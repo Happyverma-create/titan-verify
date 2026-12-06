@@ -196,28 +196,33 @@ New-Item -ItemType Directory -Force -Path "$HOME\.kaggle"
 
 
 Option B — If Kaggle downloaded a kaggle.json file:
-• On Mac or Linux, paste this line and press Enter:bash
+• On Mac or Linux, paste this line and press Enter:
+bash-
 mkdir -p ~/.kaggle && mv ~/Downloads/kaggle.json ~/.kaggle/kaggle.json && chmod 600 ~/.kaggle/kaggle.json
-Use code with caution.
-• On Windows PowerShell, paste this line and press Enter:powershell
+
+• On Windows PowerShell, paste this line and press Enter:
+powershell-
+
 New-Item -ItemType Directory -Force -Path "$HOME\.kaggle"; Move-Item "$HOME\Downloads\kaggle.json" "$HOME\.kaggle\kaggle.json" -Force
-Use code with caution.
+
 
 Step 4: One-Command Install of titan-verify
 
 Still inside that same PowerShell or Terminal window, copy-paste these 3 lines and press Enter (replace YOUR_GITHUB_USERNAME with this repo's owner):
 On Mac or Linux:
-bash
+bash-
+
 git clone https://github.com
 cd titan-verify
 pip install -e . && python3 install.py
-Use code with caution.
+
 On Windows PowerShell:
-powershell
+powershell-
+
 git clone https://github.com
 cd titan-verify
 pip install -e . ; python install.py
-Use code with caution.
+
 Wait 5 seconds until you see Setup complete! on screen.
 
 Step 5: Exact Clicks Inside Your AI Coding App
