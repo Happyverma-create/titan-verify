@@ -206,7 +206,6 @@ mkdir -p ~/.kaggle && mv ~/Downloads/kaggle.json ~/.kaggle/kaggle.json && chmod 
 ```
 • On Windows PowerShell, paste this line and press Enter:
 ```powershell-
-
 New-Item -ItemType Directory -Force -Path "$HOME\.kaggle"; Move-Item "$HOME\Downloads\kaggle.json" "$HOME\.kaggle\kaggle.json" -Force
 ```
 
@@ -215,14 +214,12 @@ Step 4: One-Command Install of titan-verify
 Still inside that same PowerShell or Terminal window, copy-paste these 3 lines and press Enter (replace YOUR_GITHUB_USERNAME with this repo's owner):
 On Mac or Linux:
 ```bash-
-
 git clone https://github.com
 cd titan-verify
 pip install -e . && python3 install.py
 ```
 On Windows PowerShell:
 ```powershell-
-
 git clone https://github.com
 cd titan-verify
 pip install -e . ; python install.py
