@@ -251,15 +251,7 @@ Type into your AI chat box depending on what you want:
 	• Start your message with @titan-max:
 	• Example: @titan-max Build a multi-threaded order book engine and live web terminal. -> Runs everything in @titan PLUS a second independent 32B/7B AI Critic on Kaggle to catch hidden bugs!
 
-How to Add This Guide to Your GitHub Page Right Now
 
-1. Open ~/titan-verify/README.md in Kate or Antigravity (kate ~/titan-verify/README.md).
-2. Paste everything from ## Complete Beginner Click-by-Click Setup Guide down to Step 6 at the bottom of README.md (remember to put your real GitHub username in place of YOUR_GITHUB_USERNAME!), and press Ctrl + S to save.
-3. Run these 3 lines in Konsole to publish it live:bash
-cd ~/titan-verify
-git add README.md
-git commit -m "docs: add beginner click-by-click setup guide for all platforms"
-git push
 
 
 
