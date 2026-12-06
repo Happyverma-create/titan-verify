@@ -1,0 +1,53 @@
+# === Credentials, Keys & Tokens (NEVER COMMIT) ===
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.secret
+*.token
+kaggle.json
+.kaggle/
+access_token
+openrouter_key
+credentials.json
+secrets.*
+*api_key*
+*secret*
+
+# === Python Build & Cache Artifacts ===
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+wheels/
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+htmlcov/
+
+# === Bridge Runtime & Backups ===
+current_job/
+.titan_kaggle_output/
+temp_audit_*.py
+*.bak
+*.log
+*.tmp
+
+# === OS / IDE Junk ===
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/

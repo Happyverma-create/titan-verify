@@ -1,0 +1,86 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "titan-verify"
+version = "0.5.0"
+description = "Zero-secret, cross-platform adversarial verification rules and Kaggle/OpenRouter cloud critic bridge for AI coding agents."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "Titan Verify Contributors" }]
+keywords = [
+    "ai-agents",
+    "verification",
+    "claude-code",
+    "antigravity",
+    "cursor",
+    "kaggle",
+    "hypothesis",
+    "playwright",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = []
+
+[project.optional-dependencies]
+cloud = ["kaggle>=1.6.0"]
+dev = [
+    "pytest>=8.0",
+    "hypothesis>=6.100",
+    "ruff>=0.4.0",
+    "mypy>=1.10.0",
+    "bandit>=1.7.8",
+]
+all = [
+    "kaggle>=1.6.0",
+    "pytest>=8.0",
+    "hypothesis>=6.100",
+    "ruff>=0.4.0",
+    "mypy>=1.10.0",
+    "bandit>=1.7.8",
+]
+
+[project.scripts]
+titan-install = "titan_verify.installer:main"
+titan-run = "titan_verify.run_on_kaggle:main"
+titan-critic = "titan_verify.kaggle_critic:main"
+
+[project.urls]
+Homepage = "https://github.com/titan-verify/titan-verify"
+Repository = "https://github.com/titan-verify/titan-verify"
+Issues = "https://github.com/titan-verify/titan-verify/issues"
+
+[tool.setuptools.packages.find]
+include = ["titan_verify*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+warn_unreachable = true
+
+[tool.bandit]
+targets = ["titan_verify"]
