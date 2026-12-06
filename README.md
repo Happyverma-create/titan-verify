@@ -182,15 +182,19 @@ Open your computer's command window first:
 Choose Option A OR Option B (Whichever Kaggle gave you in Step 2):
 
 Option A — If Kaggle gave you a KGAT_... code on screen:
-• On Mac or Linux, paste these 2 lines (replace YOUR_KGAT_CODE and YOUR_USERNAME), then press Enter:bash
+• On Mac or Linux, paste these 2 lines (replace YOUR_KGAT_CODE and YOUR_USERNAME), then press Enter:
+bash-
 mkdir -p ~/.kaggle && echo "YOUR_KGAT_CODE" > ~/.kaggle/access_token && chmod 600 ~/.kaggle/access_token
 echo "YOUR_USERNAME" > ~/.kaggle/username
-Use code with caution.
-• On Windows PowerShell, paste these 3 lines (replace YOUR_KGAT_CODE and YOUR_USERNAME), then press Enter:powershell
+
+
+• On Windows PowerShell, paste these 3 lines (replace YOUR_KGAT_CODE and YOUR_USERNAME), then press Enter: powershell
+
 New-Item -ItemType Directory -Force -Path "$HOME\.kaggle"
 "YOUR_KGAT_CODE" | Out-File -NoNewline -Encoding utf8 "$HOME\.kaggle\access_token"
 "YOUR_USERNAME" | Out-File -NoNewline -Encoding utf8 "$HOME\.kaggle\username"
-Use code with caution.
+
+
 Option B — If Kaggle downloaded a kaggle.json file:
 • On Mac or Linux, paste this line and press Enter:bash
 mkdir -p ~/.kaggle && mv ~/Downloads/kaggle.json ~/.kaggle/kaggle.json && chmod 600 ~/.kaggle/kaggle.json
