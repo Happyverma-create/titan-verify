@@ -61,9 +61,9 @@ titan-check = "titan_verify.local_runner:main"
 titan-mutate = "titan_verify.mutator:main"
 
 [project.urls]
-Homepage = "https://github.com/titan-verify/titan-verify"
-Repository = "https://github.com/titan-verify/titan-verify"
-Issues = "https://github.com/titan-verify/titan-verify/issues"
+Homepage = "https://github.com/Happyverma-create/titan-verify"
+Repository = "https://github.com/Happyverma-create/titan-verify"
+Issues = "https://github.com/Happyverma-create/titan-verify/issues"
 
 [tool.setuptools.packages.find]
 include = ["titan_verify*"]
