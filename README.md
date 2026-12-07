@@ -239,6 +239,134 @@ mypy --strict titan_verify tests
 bandit -r titan_verify
 PYTHONDONTWRITEBYTECODE=1 pytest -q -p no:cacheprovider
 ```
+UPDATE: MORE CRYSTAL CLEAR INSTALLATION AND DOWNLOAD TUTORIAL -
+
+
+Complete Beginner Click-by-Click Setup Guide (Zero Experience Needed!)
+
+Follow these exact clicks to connect your free cloud testing engine on Windows, macOS, or Linux. You do not need any credit card or paid subscription.
+
+Step 1: Install the Two Free Helper Apps (Python & Node.js)
+
+1. Install Python (Runs the cloud scripts):
+	• Click this link: python.org/downloads
+	• Click the big yellow Download Python button at the top.
+	• Double-click the downloaded installer file.
+	• IMPORTANT FOR WINDOWS: At the very bottom of the first installer window, tick the box that says Add python.exe to PATH, then click Install Now.
+2. Install Node.js (Runs the AI plugins):
+	• Click this link: nodejs.org
+	• Click the green Download Node.js (LTS) button.
+	• Double-click the downloaded file and click Next -> Next -> Install -> Finish.
+
+Step 2: Unlock Your Free Kaggle Cloud Server (2 Minutes)
+
+Kaggle is owned by Google and gives you free cloud CPUs (29 GB RAM) and Dual T4 GPUs every week so your own laptop never slows down.
+1. Sign In:
+	• Click kaggle.com -> Click Sign In (top right) -> Click Sign in with Google.
+2. Verify Your Phone (Unlocks Free Cloud Internet & GPUs):
+	• Click your circular profile picture in the top-right corner of Kaggle -> Click Settings.
+	• Scroll down to Phone Verification -> Click Phone Verify.
+	• Type your mobile number (with your country code, e.g., 91 or 1), click Send Code, type the SMS code from your phone, and click Verify.
+3. Copy Your Username:
+	• Still on the Settings page, look right at the top under Account -> Username. Write down or copy that exact username (e.g., johnsmith123).
+4. Create Your Secret Cloud Key:
+	• Scroll down to the API section on that same Settings page.
+	• Click the Create New Token (or Generate New Token) button:
+		• If a file named kaggle.json downloads to your computer: Keep it in your Downloads folder! We will move it in Step 3.
+		• If a pop-up window shows a KGAT_... key instead: Copy that KGAT_... text and keep that tab open for Step 3!
+
+Step 3: Save Your Kaggle Key on Your Computer
+
+Open your computer's command window first:
+• On Windows: Press the Windows Key, type PowerShell, and click Windows PowerShell.
+• On macOS: Press Cmd + Space, type Terminal, and press Enter.
+• On Linux: Press Ctrl + Alt + T (or open Terminal / Konsole).
+
+Choose Option A OR Option B (Whichever Kaggle gave you in Step 2):
+
+Option A — If Kaggle gave you a KGAT_... code on screen:
+• On Mac or Linux, paste these 2 lines (replace YOUR_KGAT_CODE and YOUR_USERNAME), then press Enter:
+
+```bash-
+mkdir -p ~/.kaggle && echo "YOUR_KGAT_CODE" > ~/.kaggle/access_token && chmod 600 ~/.kaggle/access_token
+echo "YOUR_USERNAME" > ~/.kaggle/username
+```
+
+
+• On Windows PowerShell, paste these 3 lines (replace YOUR_KGAT_CODE and YOUR_USERNAME), then press Enter: 
+```powershell
+
+New-Item -ItemType Directory -Force -Path "$HOME\.kaggle"
+"YOUR_KGAT_CODE" | Out-File -NoNewline -Encoding utf8 "$HOME\.kaggle\access_token"
+"YOUR_USERNAME" | Out-File -NoNewline -Encoding utf8 "$HOME\.kaggle\username"
+```
+
+
+Option B — If Kaggle downloaded a kaggle.json file:
+• On Mac or Linux, paste this line and press Enter:
+```bash-
+mkdir -p ~/.kaggle && mv ~/Downloads/kaggle.json ~/.kaggle/kaggle.json && chmod 600 ~/.kaggle/kaggle.json
+```
+• On Windows PowerShell, paste this line and press Enter:
+```powershell-
+New-Item -ItemType Directory -Force -Path "$HOME\.kaggle"; Move-Item "$HOME\Downloads\kaggle.json" "$HOME\.kaggle\kaggle.json" -Force
+```
+
+Step 4: One-Command Install of titan-verify
+
+Still inside that same PowerShell or Terminal window, copy-paste these 3 lines and press Enter (replace YOUR_GITHUB_USERNAME with this repo's owner):
+On Mac or Linux:
+```bash-
+git clone https://github.com/Happyverma-create/titan-verify
+cd titan-verify
+pip install -e . && python3 install.py
+```
+On Windows PowerShell:
+```powershell-
+git clone https://github.com/Happyverma-create/titan-verify
+cd titan-verify
+pip install -e . ; python install.py
+```
+Wait 5 seconds until you see Setup complete! on screen.
+
+Step 5: Exact Clicks Inside Your AI Coding App
+
+Close your AI coding app completely and reopen it so it loads your new plugins, then follow the clicks for whichever app you use:
+
+If You Use Google Antigravity (100% Free Tier Included!)
+
+1. Open Google Antigravity and click Open Folder to pick any empty project folder.
+2. Look at the bottom bar of the chat box:
+	• Click the Model dropdown -> Select Gemini 4 Hydrogen -> Set Thinking Effort right next to it to Extra.
+	• Click the Permissions dropdown (next to the model) -> Select Turbo (so cloud tests run automatically without pausing every 10 seconds to ask permission).
+3. Click the New Chat (+) button at the top of the chat panel.
+
+If You Use Claude Code (Terminal CLI)
+
+1. Open your terminal inside any project folder and type claude.
+2. Claude Code automatically reads your newly installed ~/.claude/CLAUDE.md rules and MCP servers!
+
+If You Use Cursor
+
+1. Open Cursor -> Click the Gear Icon (Settings) at the top right -> Click MCP on the left menu.
+2. Verify the 4 servers (playwright, context7, memory, fetch) have green dots (click Refresh if yellow).
+
+Step 6: How to Use Magic Keywords in Chat!
+
+Type into your AI chat box depending on what you want:
+1. For Quick Everyday Questions (Fast & Cheap):
+	• Just type normally without @titan:
+	• Example: Change the button color to blue. -> Finishes in 5 seconds!
+2. For Verified, Bug-Free Apps (@titan):
+	• Start your message with @titan:
+	• Example: @titan Build a responsive expense tracker dashboard with charts. -> Runs 500+ cloud fuzz tests on Kaggle CPU + visual mobile/desktop screenshot checks automatically!
+3. For Hardcore Math, Physics, or Security (@titan-max):
+	• Start your message with @titan-max:
+	• Example: @titan-max Build a multi-threaded order book engine and live web terminal. -> Runs everything in @titan PLUS a second independent 32B/7B AI Critic on Kaggle to catch hidden bugs!
+
+
+
+
 
 ## License
 
