@@ -1,186 +1,245 @@
 # Titan-Verify (Crysta v6)
 
-**Cross-platform local-first verification, AST dependency mapping, mutation testing, and multi-model code auditing for Claude Code, Google Antigravity, Gemini CLI, and Cursor (Windows, macOS, and Linux).**
+[![PyPI version](https://img.shields.io/pypi/v/titan-verify.svg)](https://pypi.org/project/titan-verify/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](https://github.com/Happyverma-create/titan-verify)
+[![Agents](https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Antigravity%20%7C%20Cursor-black.svg)](https://github.com/Happyverma-create/titan-verify)
 
-[![PyPI version](https://shields.io)](https://pypi.org)
-[![License: MIT](https://shields.io)](LICENSE)
-[![Platform](https://shields.io)](https://github.comHappyverma-create/titan-verify)
-[![Agents](https://shields.io)](https://github.comHappyverma-create/titan-verify)
-
----
-
-## Overview
-
-Single-pass code generation often misses edge-case precision limits, cross-file call contracts, duplicate-join SQL fan-out, or mobile layout clipping. Running heavy property-based fuzz suites at normal priority can also stall 8 GB and 16 GB developer laptops.
-
-**Titan-Verify (Crysta v6)** configures your coding agent with an on-demand 6-gate verification workflow:
-
-- **Zero Idle Overhead:** Everyday prompts execute normally with no extra latency. Verification gates run only when `@titan` or `@titan-max` is included in a prompt.
-- **Pre-Code Contract (`<crysta_spec>`):** Defines mathematical and domain invariants upfront and writes failing tests first (TDD) before implementation code.
-- **Fast Workspace Indexer (`titan-map`):** Maps Python AST symbols and TS/JS, Rust, C/C++, Go, and SQL definitions in `<0.2s` so multi-file edits preserve caller contracts.
-- **Low-Priority Local-First Runner (`titan-check`):** Executes static, security, and fuzz checks locally under `os.nice(19)` and half-core CPU affinity for 2–5s feedback without desktop lag, bursting to Kaggle Cloud only when tools are missing, `--cloud` is passed, or runs exceed 25s.
-- **In-Memory Mutation Harness (`titan-mutate`):** Injects operator and boundary mutants (`<` vs `<=`, `+` vs `-`, `==` vs `!=`) in an isolated temp directory and verifies the test suite kills every mutant.
-- **Fast Spec + Code Critic (`titan-critic`):** Audits `<crysta_spec>` alongside source files in `<10s` via OpenRouter free coding endpoints, falling back to Kaggle GPU (`32B`) or Kaggle CPU (`7B`) when no API key is configured.
-- **Spatial DOM & Telemetry Probe (`dom_probe.js`):** Checks Playwright renders using an `O(N log N)` sweep-line bounding-box overlap detector, text clipping checks, XSS input checks, `p95 <= 16.0ms` frame timing, and `window.__SIM_STATE__` assertions.
+Cross-platform verification protocol, AST symbol indexer, low-priority local-first test runner, AST mutation harness, spatial DOM probe, and OpenRouter/Kaggle fallback bridge for **Claude Code**, **Google Antigravity**, and **Cursor**.
 
 ---
 
-## Trigger Modes
+## Architecture Overview (Crysta v6)
 
-| Keyword | Active Gates | Typical Runtime | Recommended Use |
-| :--- | :--- | :--- | :--- |
-| *(None)* | Standard direct response | ~5–15s | Quick questions, minor edits, minimal token usage |
-| `@titan` | **Gates 1, 2, 3, 5, 6** (`<crysta_spec>`, `titan-map`, live docs, `titan-check`, `titan-mutate`, Playwright DOM probe, `Global_Bug_Ledger`) | ~60–120s | Full-stack apps, multi-file refactors, responsive UIs |
-| `@titan-max` | **All Gates 1–6** (Adds **Gate 4 `titan-critic`** independent spec + multi-file code audit) | ~90–180s | Concurrency, financial math, physics solvers, security-sensitive code |
+Titan-Verify (Crysta v6) enforces invariant-driven verification without slowing down everyday edits:
 
----
+- **Pre-Code Contract & TDD (`Gate 1` in `rules.py`)**: Queries `Global_Bug_Ledger` in `memory` MCP before designing, outputs a concise `<crysta_spec>` stating mathematical/domain invariants and boundary conditions, and writes failing tests first (TDD) before implementation code.
+- **AST Symbol & Dependency Mapper (`titan-map` / `titan_verify/repo_map.py`)**: Zero-dependency `<0.2s` workspace indexer (`ast` for Python plus compiled regex extractors for TS/JS, Rust, C/C++, Go, and SQL) emitting definitions, imports, and call edges so multi-file edits preserve caller contracts.
+- **Local-First Polyglot Runner (`titan-check` / `titan_verify/local_runner.py`)**: Executes checks locally first under `os.nice(19)` and CPU affinity capped at `max(1, cpu_count // 2)` cores to keep desktop sessions responsive. Auto-detects Python (`ruff`, `mypy --strict`, `bandit`, `pytest`), TS/JS (`tsc --noEmit --strict`, `vitest`, or `node --check`), C/C++/Rust (`-fsanitize=address,undefined`, `cargo clippy`/`test`), and `.sql` (in-memory `sqlite3` duplicate-join fan-out and NULL grain checks). Bursts to `run_on_kaggle.py` only when `--cloud` is passed, local tools are missing, or execution exceeds `25s`.
+- **In-Memory AST Mutation Harness (`titan-mutate` / `titan_verify/mutator.py`)**: Generates 5 targeted boundary, operator, and constant mutants (`<` <-> `<=`, `+` <-> `-`, `==` <-> `!=`, numeric constants) in an isolated temp workspace and runs `pytest -x -q` (5s timeout) to confirm the test suite kills every mutant.
+- **Single-Pass Spec + Code Critic (`titan-critic` / `kaggle_critic.py`)**: Audits `<crysta_spec>` and multi-file code together via OpenRouter (`qwen/qwen3-coder:free` -> `openai/gpt-oss-120b:free`, 25s timeout) for `<10s` zero-queue turnarounds, cascading to Kaggle 32B GPU -> Kaggle 7B CPU only when no API key is configured or OpenRouter is unavailable.
+- **Spatial DOM & Simulation Probe (`Gate 5` / `titan_verify/dom_probe.js`)**: Runs via Playwright `browser_evaluate` using an `O(N log N)` sweep-line overlap check to assert 0 unintended bounding-box overlaps, 0 clipped labels (`scrollWidth > clientWidth`), horizontal overflow absence, XSS input safety (`window.__xss === undefined`), `p95 <= 16.0ms` frame times, and programmatic invariants on `window.__SIM_STATE__`.
 
-## Complete Click-by-Click Setup Guide (Windows, macOS & Linux)
+### Trigger Modes
 
-Follow every click below from scratch. No paid subscriptions or credit cards are required.
-
-### Step 1: Install Python and Node.js
-
-1. **Install Python 3.10+:**
-   - Open [python.org/downloads](https://python.org) and click the yellow **Download Python** button.
-   - Run the installer.
-   - **Windows Users:** Tick **`Add python.exe to PATH`** at the bottom of the first window before clicking **Install Now**.
-2. **Install Node.js 18+ (provides `npx` for MCP tools):**
-   - Open [nodejs.org](https://nodejs.org) and click **Download Node.js (LTS)**.
-   - Run the installer and click **Next -> Install -> Finish**.
+| Prompt Keyword | Mode | Active Gates & Behavior |
+| :--- | :--- | :--- |
+| *(None)* | Standard | Minimal-turn direct answers and edits; skips cloud runs, 500-case fuzzing, and browser verification unless requested. |
+| `@titan` | Full Local + UI | Gates 1, 2, 3, 5 (when UI/HTML is present), and 6: memory recall, `<crysta_spec>` + TDD, `titan-map`, Hypothesis + extreme-corner + `titan-mutate` checks via `titan-check`, `dom_probe.js` + composite vision, and `Global_Bug_Ledger` commit. |
+| `@titan-max` | Full + Second-Model Critic | Gates 1 through 6: all `@titan` gates plus Gate 4 `titan-critic --spec` audit cascade (`OpenRouter -> Kaggle 32B GPU -> Kaggle 7B CPU`). |
 
 ---
 
-### Step 2: Get Your Free 10-Second Critic Key on OpenRouter (Recommended)
+## Click-by-Click Beginner Setup Guide
 
-OpenRouter provides free coding model endpoints (`qwen/qwen3-coder:free`) so `@titan-max` finishes its Gate 4 second-model code review in ~8 seconds without waiting on cloud GPU queues.
+### Step 1: Install Python 3.10+ and Node.js LTS
 
-1. Open [openrouter.ai](https://openrouter.ai) -> Click **Sign In** (top right) -> Sign in with Google or GitHub.
-2. Click your profile icon (top right) -> Click **Keys** (or go directly to [openrouter.ai/settings/keys](https://openrouter.ai)).
-3. Click **Create Key** -> Type `titan-verify` as the name -> Click **Create**.
-4. Copy the key starting with `sk-or-v1-...` and save it on your machine:
-
-**On macOS or Linux (open Terminal / Konsole):**
-```bash
-mkdir -p ~/.gemini && echo "PASTE_YOUR_SK_OR_KEY_HERE" > ~/.gemini/openrouter_key && chmod 600 ~/.gemini/openrouter_key
-```
-
-**On Windows (press Windows Key, type `PowerShell`, and open Windows PowerShell):**
-```powershell
-New-Item -ItemType Directory -Force -Path "$HOME\.gemini"
-"PASTE_YOUR_SK_OR_KEY_HERE" | Out-File -NoNewline -Encoding utf8 "$HOME\.gemini\openrouter_key"
-```
+- **Windows**:
+  1. Download Python 3.10+ from [python.org/downloads](https://www.python.org/downloads/).
+  2. On the first installer screen, check **Add python.exe to PATH** at the bottom before clicking **Install Now**.
+  3. Download Node.js LTS from [nodejs.org](https://nodejs.org/) (provides `npx.cmd` for MCP servers) and run the installer with defaults.
+  4. Open **PowerShell** and verify:
+     ```powershell
+     python --version
+     node --version
+     npx --version
+     ```
+- **macOS**:
+  1. Install Homebrew if needed, or download Python 3.10+ and Node.js LTS from `python.org` and `nodejs.org`:
+     ```bash
+     brew install python node
+     python3 --version && node --version && npx --version
+     ```
+- **Linux (Debian / Ubuntu)**:
+  1. Install Python, `venv`, `pip`, and Node.js:
+     ```bash
+     sudo apt update && sudo apt install -y python3 python3-pip python3-venv nodejs npm
+     python3 --version && node --version && npx --version
+     ```
 
 ---
 
-### Step 3: Connect Your Free Kaggle Cloud Account (Cloud Offload & Fallback)
+### Step 2: Set Up a Free OpenRouter API Key (Gate 4 Instant Critic)
 
-Kaggle provides free 29 GB RAM Linux CPUs and Dual T4 GPUs when heavy workloads or missing compilers need cloud execution.
+1. Sign in at [openrouter.ai](https://openrouter.ai/) and open **Settings -> Keys** ([openrouter.ai/settings/keys](https://openrouter.ai/settings/keys)).
+2. Click **Create Key**, name it `titan-verify`, and copy the key (never commit keys to git).
+3. Save the key to `~/.gemini/openrouter_key`:
 
-1. Open [kaggle.com](https://kaggle.com) -> Click **Sign In** -> **Sign in with Google**.
-2. Click your **profile picture** (top right) -> Click **Settings**.
-3. Scroll to **Phone Verification** -> Click **Phone Verify** and complete the SMS code check (unlocks outbound network and GPUs on Kaggle workers).
-4. Note your exact **Username** shown under **Account** at the top of Settings.
-5. Scroll to **API** -> Click **Create New Token** (or **Generate New Token**):
-
-**Option A — If Kaggle shows a `KGAT_...` token on screen:**
-- **macOS / Linux:**
+- **macOS / Linux (Bash)**:
   ```bash
-  mkdir -p ~/.kaggle && echo "YOUR_KGAT_TOKEN" > ~/.kaggle/access_token && chmod 600 ~/.kaggle/access_token
-  echo "YOUR_KAGGLE_USERNAME" > ~/.kaggle/username
+  mkdir -p ~/.gemini
+  printf '%s\n' 'YOUR_OPENROUTER_API_KEY' > ~/.gemini/openrouter_key
+  chmod 600 ~/.gemini/openrouter_key
   ```
-- **Windows PowerShell:**
+- **Windows (PowerShell)**:
   ```powershell
-  New-Item -ItemType Directory -Force -Path "$HOME\.kaggle"
-  "YOUR_KGAT_TOKEN" | Out-File -NoNewline -Encoding utf8 "$HOME\.kaggle\access_token"
-  "YOUR_KAGGLE_USERNAME" | Out-File -NoNewline -Encoding utf8 "$HOME\.kaggle\username"
+  New-Item -ItemType Directory -Force -Path "$HOME\.gemini" | Out-Null
+  Set-Content -NoNewline -Path "$HOME\.gemini\openrouter_key" -Value "YOUR_OPENROUTER_API_KEY"
   ```
 
-**Option B — If Kaggle downloads a `kaggle.json` file to your `Downloads` folder:**
-- **macOS / Linux:**
+*(Alternatively, export `OPENROUTER_API_KEY` in your shell environment.)*
+
+---
+
+### Step 3: Set Up Free Kaggle Phone Verification & Credentials (Cloud Fallback)
+
+1. Sign in at [kaggle.com](https://www.kaggle.com/) -> click your avatar -> **Settings**.
+2. Complete **Phone Verification** once (required by Kaggle so notebooks can use internet access and GPUs).
+3. Under **Settings -> API**, configure either the **API Access Token** (`access_token` + `username`) or legacy **`kaggle.json`**:
+
+#### Option A: API Access Token (`access_token` + `username`)
+
+Click **Generate New Token** in Kaggle **Settings -> API**, copy the generated token, and save both files:
+
+- **macOS / Linux (Bash)**:
   ```bash
-  mkdir -p ~/.kaggle && mv ~/Downloads/kaggle.json ~/.kaggle/kaggle.json && chmod 600 ~/.kaggle/kaggle.json
+  mkdir -p ~/.kaggle
+  printf '%s\n' 'YOUR_KAGGLE_USERNAME' > ~/.kaggle/username
+  printf '%s\n' 'YOUR_KAGGLE_ACCESS_TOKEN' > ~/.kaggle/access_token
+  chmod 600 ~/.kaggle/username ~/.kaggle/access_token
   ```
-- **Windows PowerShell:**
+- **Windows (PowerShell)**:
   ```powershell
-  New-Item -ItemType Directory -Force -Path "$HOME\.kaggle"; Move-Item "$HOME\Downloads\kaggle.json" "$HOME\.kaggle\kaggle.json" -Force
+  New-Item -ItemType Directory -Force -Path "$HOME\.kaggle" | Out-Null
+  Set-Content -NoNewline -Path "$HOME\.kaggle\username" -Value "YOUR_KAGGLE_USERNAME"
+  Set-Content -NoNewline -Path "$HOME\.kaggle\access_token" -Value "YOUR_KAGGLE_ACCESS_TOKEN"
+  ```
+
+#### Option B: Legacy `kaggle.json`
+
+Click **Create Legacy API Key** in Kaggle **Settings -> API** (downloads `kaggle.json`), or write it directly:
+
+- **macOS / Linux (Bash)**:
+  ```bash
+  mkdir -p ~/.kaggle
+  cat <<'EOF' > ~/.kaggle/kaggle.json
+  {"username":"YOUR_KAGGLE_USERNAME","key":"YOUR_KAGGLE_LEGACY_KEY"}
+  EOF
+  chmod 600 ~/.kaggle/kaggle.json
+  ```
+- **Windows (PowerShell)**:
+  ```powershell
+  New-Item -ItemType Directory -Force -Path "$HOME\.kaggle" | Out-Null
+  '{"username":"YOUR_KAGGLE_USERNAME","key":"YOUR_KAGGLE_LEGACY_KEY"}' | Set-Content -Encoding utf8 "$HOME\.kaggle\kaggle.json"
   ```
 
 ---
 
-### Step 4: Install `titan-verify` (1 Command via PyPI or Git)
+### Step 4: Install Titan-Verify & Write Agent Rules
 
-Open **Terminal** (macOS/Linux) or **PowerShell** (Windows) and run:
+#### Option A: From PyPI
 
-#### Method A — Direct Install from PyPI (Fastest)
+- **macOS / Linux (Bash)**:
+  ```bash
+  pip install --upgrade titan-verify && titan-install
+  # Or include Kaggle CLI support:
+  pip install --upgrade "titan-verify[cloud]" && titan-install
+  ```
+  > **Ubuntu / Debian PEP 668 note**: If `pip` reports `externally-managed-environment`, either install inside a virtual environment (`python3 -m venv ~/.titan-venv && source ~/.titan-venv/bin/activate && pip install --upgrade "titan-verify[cloud]" && titan-install`) or pass `--break-system-packages`:
+  > ```bash
+  > pip install --break-system-packages --upgrade "titan-verify[cloud]" && titan-install
+  > ```
+- **Windows (PowerShell)**:
+  ```powershell
+  pip install --upgrade titan-verify; titan-install
+  # Or include Kaggle CLI support:
+  pip install --upgrade "titan-verify[cloud]"; titan-install
+  ```
+
+#### Option B: From Source (`git clone`)
+
+- **macOS / Linux (Bash)**:
+  ```bash
+  git clone https://github.com/Happyverma-create/titan-verify.git
+  cd titan-verify
+  python3 install.py --targets auto
+  ```
+- **Windows (PowerShell)**:
+  ```powershell
+  git clone https://github.com/Happyverma-create/titan-verify.git
+  cd titan-verify
+  python install.py --targets auto
+  ```
+
+**Useful installer flags**:
 ```bash
-pip install --upgrade titan-verify
-titan-install
-```
-*(Note for Ubuntu 24.04+ / Debian Linux users: if `pip` asks for `--break-system-packages`, run `pip install --user --break-system-packages --upgrade titan-verify && ~/.local/bin/titan-install`.)*
-
-#### Method B — Install from GitHub Source
-```bash
-git clone https://github.comHappyverma-create/titan-verify.git
-cd titan-verify
-pip install -e .
-python install.py
+titan-install --targets auto          # Detect installed tools (or install all if none exist)
+titan-install --targets all           # Configure Claude Code, Antigravity, and Cursor
+titan-install --targets antigravity   # Update ~/.gemini/* and ~/kaggle_bridge/* only
+titan-install --dry-run               # Preview planned writes and .bak backups without editing disk
+titan-install --skip-mcp              # Install rules only without editing MCP JSON configs
+titan-install --skip-bridge           # Skip copying bridge scripts and dom_probe.js
 ```
 
-*(Optional flags: pass `--targets claude`, `--targets antigravity`, or `--targets cursor` to configure a single editor, or `--dry-run` to preview changes. Existing config files are backed up as `.bak` before modification.)*
+Existing rules and MCP configs receive `.bak` backups before atomic replacement, and JSON merges are validated in memory before any write occurs.
 
 ---
 
-### Step 5: Configure Your AI Coding Editor
+### Step 5: Enable Rules & Permissions in Your Coding Agent UI
 
-Close and reopen your editor once so it loads the newly installed rules and MCP servers (`playwright`, `context7`, `memory`, `fetch`):
-
-#### 1. Google Antigravity (Includes $0 Free Tier)
-1. Open **Antigravity** -> Click **File -> Open Folder** and choose your project folder.
-2. In the bottom chat composer bar:
-   - Select **`Gemini 4 Hydrogen`** and set Thinking Effort to **`Extra`**.
-   - Change the Permission dropdown to **`Turbo`** (allows `titan-check` and `titan-critic` to execute without manual confirmation prompts).
-3. Click **New Chat (`+`)** at the top of the Agent panel.
-
-#### 2. Claude Code (CLI)
-1. Open your terminal inside any workspace folder and run `claude`.
-2. Claude Code automatically loads `~/.claude/CLAUDE.md` and the configured MCP tools in `~/.claude.json`.
-
-#### 3. Cursor
-1. Open **Cursor** -> Click the **Settings Gear** (top right) -> Select **MCP**.
-2. Confirm `playwright`, `context7`, `memory`, and `fetch` show green status indicators (click **Refresh** if initializing).
+- **Google Antigravity**:
+  1. Open **Antigravity** and focus the Agent panel.
+  2. Click the model selector and switch reasoning mode from **Hydrogen** -> **Extra**.
+  3. Open **Settings** -> **Permissions** and set terminal/command execution mode to **Turbo**.
+  4. Click **New Chat** so Antigravity loads `~/.gemini/GEMINI.md`, `~/.gemini/config/GEMINI.md`, and `~/.gemini/config/mcp_config.json`.
+- **Claude Code**:
+  1. Start (or restart) `claude` in your terminal so it reads `~/.claude/CLAUDE.md` and `~/.claude.json`.
+  2. Accept the MCP server prompt on first startup if asked.
+- **Cursor**:
+  1. Open **Cursor Settings** (`Ctrl+Shift+J` on Windows/Linux, `Cmd+Shift+J` on macOS).
+  2. Go to **Rules** and confirm `titan-verify.mdc` appears with `alwaysApply: true`.
+  3. Go to **Tools & MCP** and confirm `playwright`, `context7`, `memory`, and `fetch` are enabled.
+  4. Start a **New Chat** in Agent mode.
 
 ---
 
-### Step 6: Daily Usage & CLI Tools
+### Step 6: Example Chat Prompts & Standalone CLI Usage
 
-#### Inside Your AI Chat
-- **Fast everyday prompt (no keyword):**
-  ```text
-  Add keyboard shortcuts to the settings modal.
-  ```
-- **Verified build (`@titan`):**
-  ```text
-  @titan Build a SQLite invoice analytics module and responsive HTML summary view.
-  ```
-- **Full spec + multi-model critic audit (`@titan-max`):**
-  ```text
-  @titan-max Build a thread-safe multi-currency order matching engine and live web terminal.
-  ```
+**Chat prompts**:
+- Standard edit (fast mode, skips heavy gates):
+  `Fix the typo in README.md and keep formatting consistent.`
+- `@titan` (Gates 1, 2, 3, 5, 6):
+  `@titan Implement a bounded collision solver in engine.py with an interactive HTML canvas viewer.`
+- `@titan-max` (Gates 1–6 including second-model critic):
+  `@titan-max Build the SQLite migration pipeline and verify multi-file invariants.`
 
-#### Standalone CLI Commands
+**Standalone CLI commands**:
 ```bash
-Use code with caution.
-titan-map .                          # Print workspace AST symbol & dependency map
-titan-check .                        # Run low-priority polyglot static, security & test suite
-titan-mutate src/core.py --count 5   # Verify test suite kills 5 operator/boundary mutants
-titan-critic src/core.py --spec s.md # Run OpenRouter / Kaggle independent spec + code audit
+# 1. Index symbols, imports, and call edges before multi-file edits (<0.2s)
+titan-map .
+titan-map . --symbol run_critic --json
+
+# 2. Run local-first polyglot checks (nice=19, half cores; bursts to Kaggle only on triggers)
+titan-check .
+titan-check . --cloud
+
+# 3. Verify tests kill 5 AST mutants in an isolated temp workspace
+titan-mutate . --count 5 --timeout 5
+
+# 4. Audit <crysta_spec> and multi-file code via OpenRouter -> Kaggle fallback
+titan-critic --spec spec.md src/engine.py src/solver.py
+
+# 5. Offload scripts or tar.gz bundles directly to Kaggle CPU
+titan-run --dir . --pip pytest hypothesis ruff mypy bandit --cmd "pytest -q --tb=short"
 ```
 
-Running Repository Tests
+Standalone scripts copied into `~/kaggle_bridge/` also run directly without package installation:
+```bash
+python3 ~/kaggle_bridge/run_on_kaggle.py --dir .
+python3 ~/kaggle_bridge/kaggle_critic.py --spec spec.md src/engine.py src/solver.py
+```
 
-bash pytest -q 
+---
 
-License
+## Development Checks
 
-Released under the MIT License.
+```bash
+ruff check .
+mypy --strict titan_verify tests
+bandit -r titan_verify
+PYTHONDONTWRITEBYTECODE=1 pytest -q -p no:cacheprovider
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
