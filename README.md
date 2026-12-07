@@ -1,27 +1,19 @@
-# titan-verify (v5 Omega)
+# Titan-Verify (Crysta v6)
 
-A zero-secret, cross-platform verification protocol and cloud critic bridge for **Claude Code**, **Google Antigravity**, and **Cursor**.
+Cross-platform verification protocol, AST symbol mapper, low-priority local-first test runner, AST mutation harness, and cloud fallback bridge.
 
-`titan-verify` installs the **v5 Omega (`@titan` / `@titan-max`)** engineering gates across **Windows**, **macOS**, and **Linux**, configures MCP servers (`playwright`, `context7`, `memory`, `fetch`) using OS-native `npx` / `npx.cmd` detection, and provides an automated cloud offload + multi-tier second-model critic pipeline.
+`titan-verify` installs the **Titan-Verify (Crysta v6)** rules (`@titan` / `@titan-max`) across **Windows**, **macOS**, and **Linux**, configures MCP servers (`playwright`, `context7`, `memory`, `fetch`) using detected `npx` / `npx.cmd` paths, and ships lightweight CLI tooling for pre-edit dependency mapping, local-first polyglot checks, mutation testing, DOM/simulation probing, and single-pass spec+code review.
 
 ---
 
-## Features
+## Architecture
 
-- **Cross-Platform Installer (`titan-install` / `install.py`)**:
-  - Auto-detects Windows (`nt`), macOS (`Darwin`), and Linux via `Path.home()` and `shutil.which("npx.cmd" if os.name == "nt" else "npx")`.
-  - Installs **v5 Omega** rules and merges MCP servers safely into:
-    - **Claude Code**: `~/.claude/CLAUDE.md` and `~/.claude.json`
-    - **Google Antigravity**: `~/.gemini/GEMINI.md`, `~/.gemini/config/GEMINI.md`, and `~/.gemini/config/mcp_config.json`
-    - **Cursor**: `~/.cursor/rules/titan-verify.mdc` and `~/.cursor/mcp.json`
-  - Always creates `.bak` backups before overwriting existing files and validates JSON merges in memory before writing.
-- **v5 Omega Adversarial Protocol**:
-  - `@titan`: Self-learning `Global_Bug_Ledger` memory recall/commit, `<140`-word adversarial `<blueprint>`, `pytest` + `hypothesis` (500+ cases) + `ruff` + `mypy --strict` + `bandit`, mutation sabotage check (`2e-8` synthetic violation), and Playwright 60FPS slider torture + XSS injection check + stitched Desktop (`1440x900`) & Mobile (`390x844`) composite screenshot vision.
-  - `@titan-max`: All `@titan` gates plus **Gate 4** multi-file critic cascade.
-- **Cloud Bridge (`titan-run` & `titan-critic`)**:
-  - `titan-run`: Offloads single `.py` scripts or `--dir` multi-file `tar.gz` bundles (automatically pruning `.git`, caches, and secrets) to Kaggle Cloud. Supports both `~/.kaggle/kaggle.json` and `~/.kaggle/access_token` + `~/.kaggle/username` (plus env vars).
-  - `titan-critic`: Audits one or multiple files (`nargs="+"`) across a zero-skip cascade:
-    `OpenRouter` -> `Kaggle Dual-T4 32B GPU (zstd + Ollama)` -> `Kaggle 7B CPU`.
+- **Pre-Code Contract & TDD (`Gate 1`)**: Recalls `Global_Bug_Ledger` entries from `memory` MCP, specifies explicit mathematical/domain invariants in `<crysta_spec>`, inspects callers via `titan-map`, and writes failing tests before implementation.
+- **AST Symbol & Dependency Mapper (`titan-map`)**: Zero-dependency indexer (`ast` for Python plus compiled regex extractors for TS/JS, Rust, C/C++, Go, and SQL) reporting definitions, imports, and call edges in `<0.2s`.
+- **Local-First Polyglot Runner (`titan-check`)**: Runs checks locally first with `os.nice(19)` and CPU affinity capped to `max(1, cpu_count // 2)` cores. Auto-detects Python (`ruff`, `mypy --strict`, `bandit`, `pytest`), TS/JS (`tsc --noEmit --strict`, `vitest`), C/C++/Rust (`-fsanitize=address,undefined`, `cargo clippy`), and `.sql` (in-memory `sqlite3` duplicate-join fan-out and NULL grain checks). Bursts to `run_on_kaggle.py` only when `--cloud` is passed, local tools are missing, or execution exceeds 25s.
+- **AST Mutation Harness (`titan-mutate`)**: Generates 5 targeted boundary, operator, and constant mutants (`<` <-> `<=`, `+` <-> `-`, `==` <-> `!=`, numeric constants) in an isolated temp workspace and runs `pytest -x -q` (5s timeout) to confirm tests kill every mutant.
+- **Single-Pass Spec + Code Critic (`titan-critic`)**: Audits `<crysta_spec>` and source files together via OpenRouter (`qwen/qwen3-coder:free` -> `openai/gpt-oss-120b:free`, 25s timeout), falling back to Kaggle 32B GPU -> Kaggle 7B CPU when no API key is configured or OpenRouter is unavailable.
+- **Spatial DOM & Simulation Probe (`Gate 5` / `dom_probe.js`)**: Evaluates bounding-box overlaps, clipped labels (`scrollWidth > clientWidth`), XSS input safety, `p95 <= 16.0ms` frame times, and `window.__SIM_STATE__` invariants via Playwright `browser_evaluate`.
 
 ---
 
@@ -31,11 +23,11 @@ A zero-secret, cross-platform verification protocol and cloud critic bridge for 
 
 ```bash
 pip install titan-verify
-# Or include Kaggle CLI support:
+# With Kaggle CLI support:
 pip install "titan-verify[cloud]"
 ```
 
-### From Source (GitHub)
+### From Source
 
 ```bash
 git clone https://github.com/titan-verify/titan-verify.git
@@ -44,31 +36,17 @@ cd titan-verify
 
 #### Windows (PowerShell)
 
-Requires Python 3.10+ and Node.js (`npx.cmd` on `PATH`).
-
 ```powershell
 python install.py --targets all
 # Or after pip install:
 titan-install --targets all
 ```
 
-#### macOS (Terminal)
-
-Requires Python 3.10+ and Node.js (`npx` on `PATH`).
+#### macOS / Linux
 
 ```bash
 python3 install.py --targets all
-# Or after pip install:
-titan-install --targets all
-```
-
-#### Linux
-
-Requires Python 3.10+ and Node.js (`npx` on `PATH`).
-
-```bash
-python3 install.py --targets all
-# Or auto-detect installed tools (~/.claude, ~/.gemini, ~/.cursor):
+# Or detect installed tools (~/.claude, ~/.gemini, ~/.cursor):
 python3 install.py --targets auto
 ```
 
@@ -78,63 +56,61 @@ python3 install.py --targets auto
 
 ```bash
 titan-install --targets auto          # Detect installed tools (or install all if none exist)
-titan-install --targets antigravity   # Update only ~/.gemini/* and ~/kaggle_bridge/*
+titan-install --targets antigravity   # Update ~/.gemini/* and ~/kaggle_bridge/*
 titan-install --targets claude,cursor # Update Claude Code and Cursor only
 titan-install --dry-run               # Preview planned writes and .bak backups
 titan-install --skip-mcp              # Install rules only without editing MCP JSON files
-titan-install --skip-bridge           # Skip copying scripts into ~/kaggle_bridge
+titan-install --skip-bridge           # Skip copying bridge scripts and dom_probe.js
 ```
 
----
-
-## Cloud Credentials Setup (Never Commit Keys)
-
-### 1. Kaggle Cloud (`titan-run` & fallback tiers)
-
-Choose either method:
-
-- **Legacy / Standard JSON**: Place `~/.kaggle/kaggle.json` (`%USERPROFILE%\.kaggle\kaggle.json` on Windows):
-  ```json
-  {"username": "your_kaggle_username", "key": "your_kaggle_api_key"}
-  ```
-- **Access Token + Username files**: Save your token in `~/.kaggle/access_token` and your username in `~/.kaggle/username` (with `chmod 600` on POSIX).
-- **Environment variables**: `KAGGLE_USERNAME` + `KAGGLE_API_TOKEN` (or `KAGGLE_KEY`).
-
-### 2. OpenRouter Instant Tier (Optional)
-
-Set `OPENROUTER_API_KEY` in your environment, or place the key inside `~/.gemini/openrouter_key` or `~/.config/titan-verify/openrouter_key`. If absent or unavailable, `titan-critic` automatically falls back to Kaggle 32B GPU -> Kaggle 7B CPU.
+All existing target files receive `.bak` backups before atomic replacement, and JSON merges are validated in memory prior to disk writes.
 
 ---
 
-## Cloud Bridge Usage
+## CLI Usage
 
 ```bash
-# Run a standalone script on Kaggle CPU
-titan-run path/to/script.py
+# Map symbol definitions, imports, and callers before editing
+titan-map .
+titan-map . --symbol run_critic --json
 
-# Bundle an entire project directory as tar.gz and run pytest on Kaggle CPU
+# Run local-first polyglot checks (nice=19, half cores; bursts to Kaggle only on missing tools, >25s, or --cloud)
+titan-check .
+titan-check . --cloud
+
+# Verify tests kill 5 targeted AST mutants in an isolated temp workspace
+titan-mutate . --count 5 --timeout 5
+
+# Audit <crysta_spec> and multiple source files together
+titan-critic --spec spec.md src/engine.py src/solver.py
+
+# Offload scripts or tar.gz project bundles directly to Kaggle CPU
 titan-run --dir . --pip pytest hypothesis ruff mypy bandit --cmd "pytest -q --tb=short"
-
-# Audit multiple files simultaneously (OpenRouter -> Kaggle 32B GPU -> Kaggle 7B CPU)
-titan-critic src/engine.py src/solver.py
 ```
 
 Standalone bridge scripts copied to `~/kaggle_bridge/` also run directly without package installation:
 
 ```bash
 python3 ~/kaggle_bridge/run_on_kaggle.py --dir .
-python3 ~/kaggle_bridge/kaggle_critic.py src/engine.py src/solver.py
+python3 ~/kaggle_bridge/kaggle_critic.py --spec spec.md src/engine.py src/solver.py
 ```
 
 ---
 
-## Running Tests & Security Checks
+## Credentials (Never Commit Keys)
+
+- **Kaggle (`titan-run` & fallback tiers)**: Provide `~/.kaggle/kaggle.json`, `~/.kaggle/access_token` + `~/.kaggle/username`, or `KAGGLE_USERNAME` + `KAGGLE_API_TOKEN` / `KAGGLE_KEY`.
+- **OpenRouter (`titan-critic`)**: Set `OPENROUTER_API_KEY` or place the key in `~/.gemini/openrouter_key` or `~/.config/titan-verify/openrouter_key`.
+
+---
+
+## Development Checks
 
 ```bash
-pytest -q
 ruff check .
 mypy --strict titan_verify tests
 bandit -r titan_verify
+PYTHONDONTWRITEBYTECODE=1 pytest -q -p no:cacheprovider
 ```
 
 ---

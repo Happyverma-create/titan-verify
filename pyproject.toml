@@ -4,21 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "titan-verify"
-version = "0.5.0"
-description = "Zero-secret, cross-platform adversarial verification rules and Kaggle/OpenRouter cloud critic bridge for AI coding agents."
+version = "0.6.0"
+description = "Cross-platform verification protocol, AST symbol mapper, local-first runner, mutation checker, and critic bridge."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 authors = [{ name = "Titan Verify Contributors" }]
 keywords = [
-    "ai-agents",
     "verification",
-    "claude-code",
-    "antigravity",
-    "cursor",
-    "kaggle",
+    "testing",
+    "static-analysis",
+    "mutation-testing",
     "hypothesis",
     "playwright",
+    "kaggle",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -57,6 +56,9 @@ all = [
 titan-install = "titan_verify.installer:main"
 titan-run = "titan_verify.run_on_kaggle:main"
 titan-critic = "titan_verify.kaggle_critic:main"
+titan-map = "titan_verify.repo_map:main"
+titan-check = "titan_verify.local_runner:main"
+titan-mutate = "titan_verify.mutator:main"
 
 [project.urls]
 Homepage = "https://github.com/titan-verify/titan-verify"
@@ -65,6 +67,9 @@ Issues = "https://github.com/titan-verify/titan-verify/issues"
 
 [tool.setuptools.packages.find]
 include = ["titan_verify*"]
+
+[tool.setuptools.package-data]
+titan_verify = ["dom_probe.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

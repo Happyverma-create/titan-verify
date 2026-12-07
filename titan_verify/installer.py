@@ -1,4 +1,4 @@
-"""Cross-platform installer for Titan Verify rules, MCP configs, and Kaggle cloud bridge."""
+"""Cross-platform installer for Titan-Verify (Crysta v6) rules, MCP configs, and bridge scripts."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from titan_verify.rules import V5_OMEGA_RULES, build_mcp_servers, render_cursor_mdc
+from titan_verify.rules import CRYSTA_V6_RULES, build_mcp_servers, render_cursor_mdc
 
 VALID_TARGETS: tuple[str, ...] = ("claude", "antigravity", "cursor")
 
@@ -220,12 +220,12 @@ def prepare_mcp_json(
 
 
 def get_target_paths(home: Path, target: str) -> dict[str, Any]:
-    """Return rule and MCP paths for a supported AI coding tool."""
+    """Return rule and MCP paths for a supported client."""
     if target == "claude":
         return {
             "rules": [home / ".claude" / "CLAUDE.md"],
             "mcp": home / ".claude.json",
-            "rule_content": V5_OMEGA_RULES,
+            "rule_content": CRYSTA_V6_RULES,
         }
     if target == "antigravity":
         return {
@@ -234,13 +234,13 @@ def get_target_paths(home: Path, target: str) -> dict[str, Any]:
                 home / ".gemini" / "config" / "GEMINI.md",
             ],
             "mcp": home / ".gemini" / "config" / "mcp_config.json",
-            "rule_content": V5_OMEGA_RULES,
+            "rule_content": CRYSTA_V6_RULES,
         }
     if target == "cursor":
         return {
             "rules": [home / ".cursor" / "rules" / "titan-verify.mdc"],
             "mcp": home / ".cursor" / "mcp.json",
-            "rule_content": render_cursor_mdc(V5_OMEGA_RULES),
+            "rule_content": render_cursor_mdc(CRYSTA_V6_RULES),
         }
     raise ValueError(f"Unsupported target: {target!r}")
 
@@ -256,12 +256,12 @@ def install_all(
     overwrite_mcp: bool = False,
     dry_run: bool = False,
 ) -> InstallReport:
-    """Install v5 Omega rules, MCP definitions, and Kaggle bridge scripts."""
+    """Install Crysta v6 rules, MCP definitions, and bridge assets."""
     info = detect_platform(home=home, os_name=os_name, system=system, bridge_dir=bridge_dir)
     selected = resolve_targets(targets, info.home)
     servers = build_mcp_servers(info.npx_command)
 
-    # Phase 1: Validate and stage all planned writes in memory to avoid partial updates.
+    # Validate and stage all writes in memory before touching disk so partial failures never desync configs.
     planned_writes: list[tuple[Path, str, bool]] = []
     for target in selected:
         spec = get_target_paths(info.home, target)
@@ -279,12 +279,16 @@ def install_all(
 
     if install_bridge:
         pkg_dir = Path(__file__).resolve().parent
-        for script_name in ("run_on_kaggle.py", "kaggle_critic.py"):
-            src = pkg_dir / script_name
-            dst = info.bridge_dir / script_name
-            planned_writes.append((dst, src.read_text(encoding="utf-8"), True))
+        bridge_assets = (
+            ("run_on_kaggle.py", True),
+            ("kaggle_critic.py", True),
+            ("dom_probe.js", False),
+        )
+        for asset_name, is_exec in bridge_assets:
+            src = pkg_dir / asset_name
+            dst = info.bridge_dir / asset_name
+            planned_writes.append((dst, src.read_text(encoding="utf-8"), is_exec))
 
-    # Phase 2: Commit staged writes with .bak backups.
     changes = tuple(
         write_text_with_backup(path, content, dry_run=dry_run, executable=is_exec)
         for path, content, is_exec in planned_writes
@@ -300,7 +304,7 @@ def install_all(
 def build_parser() -> argparse.ArgumentParser:
     """Build CLI argument parser for ``titan-install`` / ``install.py``."""
     parser = argparse.ArgumentParser(
-        description="Cross-platform installer for Titan Verify v5 Omega rules and Kaggle bridge."
+        description="Cross-platform installer for Titan-Verify (Crysta v6) rules and bridge scripts."
     )
     parser.add_argument(
         "--targets",
@@ -317,7 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--bridge-dir",
         type=Path,
         default=None,
-        help="Directory to install standalone cloud bridge scripts (default: ~/kaggle_bridge).",
+        help="Directory to install standalone bridge scripts (default: ~/kaggle_bridge).",
     )
     parser.add_argument(
         "--skip-mcp",
@@ -327,7 +331,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--skip-bridge",
         action="store_true",
-        help="Skip installing run_on_kaggle.py and kaggle_critic.py into bridge-dir.",
+        help="Skip installing bridge scripts and dom_probe.js into bridge-dir.",
     )
     parser.add_argument(
         "--overwrite-mcp",
@@ -343,7 +347,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint for Titan Verify cross-platform installation."""
+    """CLI entrypoint for Titan-Verify cross-platform installation."""
     args = build_parser().parse_args(argv)
     report = install_all(
         targets=args.targets,

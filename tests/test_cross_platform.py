@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from titan_verify import installer
-from titan_verify.rules import V5_OMEGA_RULES
+from titan_verify.rules import CRYSTA_V6_RULES
 
 
 def test_windows_nt_detection_and_npx_cmd(
@@ -39,7 +39,7 @@ def test_windows_nt_detection_and_npx_cmd(
     assert info.home == fake_home
     assert info.npx_command == win_npx
 
-    # Also verify implicit os.name == "nt" branch without breaking pathlib.Path
+    # Verify implicit os.name == "nt" branch without breaking pathlib.Path.
     monkeypatch.setattr(installer, "os", SimpleNamespace(name="nt", environ=os.environ))
     implicit_info = installer.detect_platform(system="Windows")
     assert implicit_info.os_name == "nt"
@@ -67,13 +67,20 @@ def test_windows_nt_detection_and_npx_cmd(
         cursor_mcp,
         fake_home / "kaggle_bridge" / "run_on_kaggle.py",
         fake_home / "kaggle_bridge" / "kaggle_critic.py",
+        fake_home / "kaggle_bridge" / "dom_probe.js",
     ):
         assert expected_file.is_file(), f"Missing installed file: {expected_file}"
 
     assert "alwaysApply: true" in cursor_mdc.read_text(encoding="utf-8")
-    assert "@titan-max" in claude_md.read_text(encoding="utf-8")
-    assert gemini_root.read_text(encoding="utf-8") == V5_OMEGA_RULES
-    assert gemini_cfg.read_text(encoding="utf-8") == V5_OMEGA_RULES
+    claude_text = claude_md.read_text(encoding="utf-8")
+    assert "@titan-max" in claude_text
+    assert "<crysta_spec>" in claude_text
+    assert "titan-map" in claude_text
+    assert "titan-check" in claude_text
+    assert "titan-mutate" in claude_text
+    assert "dom_probe.js" in claude_text
+    assert gemini_root.read_text(encoding="utf-8") == CRYSTA_V6_RULES
+    assert gemini_cfg.read_text(encoding="utf-8") == CRYSTA_V6_RULES
 
     for mcp_file in (claude_json, gemini_mcp, cursor_mcp):
         parsed = json.loads(mcp_file.read_text(encoding="utf-8"))
@@ -132,7 +139,7 @@ def test_bak_backups_preserve_previous_content_and_merge_safely(
     claude_dir = fake_home / ".claude"
     claude_dir.mkdir(parents=True)
 
-    old_rules = "# old v4 rules\n"
+    old_rules = "# old v5 rules\n"
     (fake_home / ".gemini" / "GEMINI.md").write_text(old_rules, encoding="utf-8")
     (gemini_dir / "GEMINI.md").write_text(old_rules, encoding="utf-8")
 
@@ -161,11 +168,10 @@ def test_bak_backups_preserve_previous_content_and_merge_safely(
     merged_claude = json.loads((fake_home / ".claude.json").read_text(encoding="utf-8"))
     assert merged_claude["userPreference"] == "keep-me"
     assert merged_claude["mcpServers"]["custom-db"] == {"command": "db-mcp", "args": []}
-    # Existing 'fetch' server must not be clobbered unless overwrite_mcp=True.
     assert merged_claude["mcpServers"]["fetch"]["command"] == "/custom/npx"
     assert "playwright" in merged_claude["mcpServers"]
 
-    # Second run is idempotent and does not clobber existing .bak files.
+    # Second run is idempotent and does not overwrite existing .bak files.
     (fake_home / ".gemini" / "GEMINI.md.bak").write_text("sentinel-bak", encoding="utf-8")
     second_report = installer.install_all(targets=("antigravity", "claude"))
     assert all(c.status == "unchanged" for c in second_report.changes)
@@ -189,7 +195,6 @@ def test_auto_target_detection_and_atomic_prevalidation(
     with pytest.raises(json.JSONDecodeError):
         installer.install_all(targets="auto")
 
-    # Coupled-write safeguard: GEMINI.md must stay unmodified when mcp.json parsing failed.
     assert (fake_home / ".gemini" / "GEMINI.md").read_text(encoding="utf-8") == "before"
     assert not (fake_home / ".gemini" / "GEMINI.md.bak").exists()
     assert not (fake_home / ".claude").exists()

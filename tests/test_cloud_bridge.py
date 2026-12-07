@@ -1,4 +1,4 @@
-"""Tests for Kaggle tar.gz bundling, credentials, standalone execution, and critic fallback."""
+"""Tests for Kaggle tar.gz bundling, credentials, standalone execution, and spec+code critic."""
 
 from __future__ import annotations
 
@@ -64,7 +64,6 @@ def test_build_tar_gz_bundle_excludes_secrets_and_executes_roundtrip(tmp_path: P
         "from pkg import VALUE\nfrom pathlib import Path\nPath('ok.txt').write_text(str(VALUE))\n",
         encoding="utf-8",
     )
-    # Secret & junk files that must NEVER enter the tar.gz bundle
     (proj / ".git" / "config").write_text("git-internal", encoding="utf-8")
     (proj / "__pycache__" / "x.pyc").write_bytes(b"pyc")
     (proj / "kaggle.json").write_text('{"username":"x","key":"y"}', encoding="utf-8")
@@ -121,17 +120,25 @@ def test_bootstrap_blocks_tar_slip_traversal(tmp_path: Path) -> None:
     assert not (tmp_path / "escape.txt").exists()
 
 
-def test_multi_file_critic_prompt_budget_and_zstd_ollama(tmp_path: Path) -> None:
-    """Critic accepts nargs='+' files, allocates budget to all files, and pre-installs zstd."""
+def test_multi_file_critic_prompt_spec_budget_and_zstd_ollama(tmp_path: Path) -> None:
+    """Critic bundles <crysta_spec> + nargs='+' files, allocates budgets, and pre-installs zstd."""
     f1 = tmp_path / "alpha.py"
     f2 = tmp_path / "beta.py"
     f3 = tmp_path / "gamma.py"
+    spec_file = tmp_path / "spec.md"
     f1.write_text("A" * 5000, encoding="utf-8")
     f2.write_text("B" * 200, encoding="utf-8")
     f3.write_text("C" * 5000, encoding="utf-8")
+    spec_file.write_text("<crysta_spec>Invariant: energy >= 0</crysta_spec>", encoding="utf-8")
 
-    prompt, resolved = kaggle_critic.build_multi_file_prompt([f1, f2, f3], max_total_chars=3000)
+    prompt, resolved = kaggle_critic.build_multi_file_prompt(
+        [f1, f2, f3],
+        max_total_chars=3000,
+        spec_text=spec_file.read_text(encoding="utf-8"),
+    )
     assert len(resolved) == 3
+    assert "=== SPECIFICATION ===" in prompt
+    assert "Invariant: energy >= 0" in prompt
     assert "=== FILE: alpha.py ===" in prompt
     assert "=== FILE: beta.py ===" in prompt
     assert "=== FILE: gamma.py ===" in prompt
@@ -142,8 +149,69 @@ def test_multi_file_critic_prompt_budget_and_zstd_ollama(tmp_path: Path) -> None
     assert "shell=True" not in ollama_script
     assert ollama_script.index('"zstd"') < ollama_script.index('["sh", str(INSTALL_SCRIPT)]')
 
-    parsed = kaggle_critic.build_parser().parse_args([str(f1), str(f2), str(f3)])
+    parsed = kaggle_critic.build_parser().parse_args(["--spec", str(spec_file), str(f1), str(f2), str(f3)])
     assert len(parsed.target_files) == 3
+    assert parsed.spec == str(spec_file)
+    assert parsed.openrouter_timeout == 25
+
+
+def test_critic_openrouter_dual_model_cascade_and_spec_bundle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OpenRouter cascades qwen/qwen3-coder:free -> openai/gpt-oss-120b:free with 25s timeout before Kaggle."""
+    target = tmp_path / "core.py"
+    target.write_text("def f(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
+    spec = tmp_path / "spec.md"
+    spec.write_text("<crysta_spec>Invariant: f(x) > x</crysta_spec>", encoding="utf-8")
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-dummy-key")
+    monkeypatch.delenv("TITAN_OPENROUTER_MODEL", raising=False)
+    seen_models: list[str] = []
+    seen_timeouts: list[int | float | None] = []
+    captured_prompts: list[str] = []
+
+    class _FakeResp:
+        def __init__(self, body: dict[str, Any]) -> None:
+            self._body = json.dumps(body).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._body
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+    def fake_urlopen(req: urllib.request.Request, timeout: int | None = None) -> _FakeResp:
+        assert isinstance(req.data, bytes)
+        payload = json.loads(req.data.decode("utf-8"))
+        model = str(payload["model"])
+        seen_models.append(model)
+        seen_timeouts.append(timeout)
+        captured_prompts.append(str(payload["messages"][0]["content"]))
+        if model == "qwen/qwen3-coder:free":
+            raise URLError("rate-limited")
+        return _FakeResp({"choices": [{"message": {"content": "APPROVED: ZERO FLAWS"}}]})
+
+    kaggle_called = False
+
+    def fail_if_kaggle(*args: Any, **kwargs: Any) -> run_on_kaggle.KaggleJobResult:
+        nonlocal kaggle_called
+        kaggle_called = True
+        raise AssertionError("Kaggle must not be called when OpenRouter succeeds")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(kaggle_critic, "run_kaggle_job", fail_if_kaggle)
+
+    res = kaggle_critic.run_critic([target], spec_file=spec)
+    assert res.backend == "openrouter"
+    assert res.model == "openai/gpt-oss-120b:free"
+    assert seen_models == ["qwen/qwen3-coder:free", "openai/gpt-oss-120b:free"]
+    assert seen_timeouts == [25, 25]
+    assert "Invariant: f(x) > x" in captured_prompts[0]
+    assert not kaggle_called
 
 
 def test_critic_cascade_openrouter_to_32b_gpu_to_7b_cpu(
@@ -154,7 +222,6 @@ def test_critic_cascade_openrouter_to_32b_gpu_to_7b_cpu(
     target = tmp_path / "core.py"
     target.write_text("def f(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
 
-    # 1) OpenRouter succeeds
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-dummy-key")
     orig_openrouter = kaggle_critic.run_openrouter_instant
     monkeypatch.setattr(
@@ -166,7 +233,6 @@ def test_critic_cascade_openrouter_to_32b_gpu_to_7b_cpu(
     assert res1.backend == "openrouter"
     assert "APPROVED" in res1.report
 
-    # 2) OpenRouter fails -> 32B GPU succeeds
     monkeypatch.setattr(kaggle_critic, "run_openrouter_instant", orig_openrouter)
     calls: list[tuple[bool, str]] = []
 
@@ -195,7 +261,6 @@ def test_critic_cascade_openrouter_to_32b_gpu_to_7b_cpu(
     assert res2.backend == "kaggle-32b-gpu"
     assert calls == [(True, "titan-verify-32b-critic")]
 
-    # 3) OpenRouter fails AND 32B GPU queue times out (rc=2) -> 7B CPU succeeds
     calls.clear()
 
     def fake_kaggle_gpu_timeout_then_cpu(

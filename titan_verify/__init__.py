@@ -1,11 +1,11 @@
-"""Titan Verify: zero-secret, cross-platform adversarial verification & cloud critic bridge."""
+"""Titan-Verify (Crysta v6): verification protocol, AST indexer, local runner, mutator, and critic bridge."""
 
 from __future__ import annotations
 
 import importlib
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 _EXPORTS: dict[str, tuple[str, str]] = {
     "PlatformInfo": ("titan_verify.installer", "PlatformInfo"),
@@ -13,8 +13,20 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "install_all": ("titan_verify.installer", "install_all"),
     "CriticResult": ("titan_verify.kaggle_critic", "CriticResult"),
     "run_critic": ("titan_verify.kaggle_critic", "run_critic"),
+    "CheckStepResult": ("titan_verify.local_runner", "CheckStepResult"),
+    "LocalRunReport": ("titan_verify.local_runner", "LocalRunReport"),
+    "run_local_checks": ("titan_verify.local_runner", "run_local_checks"),
+    "MutantOutcome": ("titan_verify.mutator", "MutantOutcome"),
+    "MutantSpec": ("titan_verify.mutator", "MutantSpec"),
+    "MutationReport": ("titan_verify.mutator", "MutationReport"),
+    "run_mutation_suite": ("titan_verify.mutator", "run_mutation_suite"),
+    "CallEdge": ("titan_verify.repo_map", "CallEdge"),
+    "FileIndex": ("titan_verify.repo_map", "FileIndex"),
+    "RepoMap": ("titan_verify.repo_map", "RepoMap"),
+    "SymbolDef": ("titan_verify.repo_map", "SymbolDef"),
+    "build_repo_map": ("titan_verify.repo_map", "build_repo_map"),
+    "CRYSTA_V6_RULES": ("titan_verify.rules", "CRYSTA_V6_RULES"),
     "RULES_VERSION": ("titan_verify.rules", "RULES_VERSION"),
-    "V5_OMEGA_RULES": ("titan_verify.rules", "V5_OMEGA_RULES"),
     "build_mcp_servers": ("titan_verify.rules", "build_mcp_servers"),
     "render_cursor_mdc": ("titan_verify.rules", "render_cursor_mdc"),
     "BundleResult": ("titan_verify.run_on_kaggle", "BundleResult"),
@@ -28,9 +40,12 @@ _EXPORTS: dict[str, tuple[str, str]] = {
 if TYPE_CHECKING:
     from titan_verify.installer import PlatformInfo, detect_platform, install_all
     from titan_verify.kaggle_critic import CriticResult, run_critic
+    from titan_verify.local_runner import CheckStepResult, LocalRunReport, run_local_checks
+    from titan_verify.mutator import MutantOutcome, MutantSpec, MutationReport, run_mutation_suite
+    from titan_verify.repo_map import CallEdge, FileIndex, RepoMap, SymbolDef, build_repo_map
     from titan_verify.rules import (
+        CRYSTA_V6_RULES,
         RULES_VERSION,
-        V5_OMEGA_RULES,
         build_mcp_servers,
         render_cursor_mdc,
     )
@@ -57,15 +72,25 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "CRYSTA_V6_RULES",
     "RULES_VERSION",
-    "V5_OMEGA_RULES",
     "BundleResult",
+    "CallEdge",
+    "CheckStepResult",
     "CriticResult",
+    "FileIndex",
     "KaggleAuth",
     "KaggleJobResult",
+    "LocalRunReport",
+    "MutantOutcome",
+    "MutantSpec",
+    "MutationReport",
     "PlatformInfo",
+    "RepoMap",
+    "SymbolDef",
     "__version__",
     "build_mcp_servers",
+    "build_repo_map",
     "build_tar_gz_bundle",
     "detect_platform",
     "install_all",
@@ -73,4 +98,6 @@ __all__ = [
     "resolve_kaggle_credentials",
     "run_critic",
     "run_kaggle_job",
+    "run_local_checks",
+    "run_mutation_suite",
 ]

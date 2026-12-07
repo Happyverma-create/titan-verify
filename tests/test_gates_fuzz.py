@@ -1,4 +1,4 @@
-"""Gate 3 Hypothesis fuzzing (500+ cases), extreme-corner stress, and mutation sabotage tests."""
+"""Gate 3 Hypothesis fuzzing (500+ cases), extreme-corner stress, and negative assertion tests."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from titan_verify import installer, kaggle_critic, run_on_kaggle
+from titan_verify import installer, kaggle_critic, local_runner, mutator, repo_map, run_on_kaggle
 
 
 def assert_invariant_within_tolerance(
@@ -29,7 +29,7 @@ def assert_invariant_within_tolerance(
 
 
 def assert_repo_text_clean(text: str, forbidden_markers: tuple[str, ...]) -> None:
-    """Fail if any forbidden credential or private marker exists in text."""
+    """Fail if any forbidden credential, private marker, or hype keyword exists in text."""
     lower = text.lower()
     for marker in forbidden_markers:
         if marker.lower() in lower:
@@ -100,16 +100,22 @@ def test_hypothesis_500_installer_cross_platform_idempotency(
 @given(
     raw_title=st.text(min_size=0, max_size=80),
     sizes=st.lists(st.integers(min_value=1, max_value=8000), min_size=1, max_size=12),
+    cpu_cnt=st.integers(min_value=1, max_value=256),
 )
-def test_hypothesis_500_slug_and_prompt_budget_invariants(
+def test_hypothesis_500_slug_prompt_budget_and_cpu_affinity(
     raw_title: str,
     sizes: list[int],
+    cpu_cnt: int,
 ) -> None:
-    """Fuzz 500 slug normalizations and multi-file prompt budgets."""
+    """Fuzz 500 slug normalizations, multi-file critic prompt budgets, and half-core caps."""
     slug = run_on_kaggle.sanitize_slug(raw_title)
     assert 1 <= len(slug) <= 50
     assert all(ch in "abcdefghijklmnopqrstuvwxyz0123456789-" for ch in slug)
     assert not slug.startswith("-") and not slug.endswith("-")
+
+    cores = local_runner.compute_half_cores(cpu_count=cpu_cnt)
+    assert len(cores) == max(1, cpu_cnt // 2)
+    assert len(set(cores)) == len(cores)
 
     with tempfile.TemporaryDirectory() as raw_tmp:
         root = Path(raw_tmp)
@@ -126,6 +132,38 @@ def test_hypothesis_500_slug_and_prompt_budget_invariants(
             assert f"=== FILE: {fp.name} ===" in prompt
 
 
+@settings(max_examples=500, deadline=None)
+@given(
+    a=st.integers(min_value=-10_000, max_value=10_000),
+    b=st.integers(min_value=-10_000, max_value=10_000),
+    cmp_op=st.sampled_from(["<", "<=", ">", ">=", "==", "!="]),
+    arith_op=st.sampled_from(["+", "-"]),
+)
+def test_hypothesis_500_repo_map_and_mutator_syntax_safety(
+    a: int,
+    b: int,
+    cmp_op: str,
+    arith_op: str,
+) -> None:
+    """Fuzz 500 generated functions through Python AST indexer and mutant compiler."""
+    src = (
+        f"def calc(x: int = {a}, y: int = {b}) -> bool:\n"
+        f"    val = x {arith_op} y\n"
+        f"    return val {cmp_op} 0\n"
+    )
+    with tempfile.TemporaryDirectory() as raw_tmp:
+        fp = Path(raw_tmp) / "gen.py"
+        fp.write_text(src, encoding="utf-8")
+        rmap = repo_map.build_repo_map(Path(raw_tmp))
+        assert len(rmap.files) == 1
+        assert any(s.name == "calc" for s in rmap.files[0].symbols)
+
+    muts = mutator.generate_mutants(src, "gen.py", max_mutants=5)
+    assert len(muts) >= 2
+    for m in muts:
+        compile(m.mutated_source, "<fuzz_mutant>", "exec")
+
+
 def test_simultaneous_extreme_corner_550_files_and_backups(tmp_path: Path) -> None:
     """Push 550 files + spaces + secrets + simultaneous multi-target overwrites cleanly."""
     proj = tmp_path / "extreme project dir"
@@ -134,7 +172,6 @@ def test_simultaneous_extreme_corner_550_files_and_backups(tmp_path: Path) -> No
         sub = proj / f"pkg_{i % 15}"
         sub.mkdir(exist_ok=True)
         (sub / f"file_{i}.py").write_text(f"VAL = {i}\n", encoding="utf-8")
-    # Inject secrets & caches across subdirectories
     (proj / "pkg_0" / "kaggle.json").write_text("secret", encoding="utf-8")
     (proj / "pkg_1" / ".env.prod").write_text("secret", encoding="utf-8")
     (proj / "pkg_2" / "access_token").write_text("secret", encoding="utf-8")
@@ -143,14 +180,13 @@ def test_simultaneous_extreme_corner_550_files_and_backups(tmp_path: Path) -> No
     assert len(bundle.files) == 550
     assert all("kaggle.json" not in f and ".env" not in f and "access_token" not in f for f in bundle.files)
 
-    # Verify tar.gz archive opens cleanly and has zero secret members
     with tarfile.open(fileobj=io.BytesIO(bundle.archive_bytes), mode="r:gz") as tf:
         names = tf.getnames()
         assert len(names) == 550
 
 
-def test_mutation_sabotage_check_catches_2e8_and_secret_leaks() -> None:
-    """Negative assertion proof: 2e-8 synthetic drift and synthetic secret marker MUST fail."""
+def test_negative_assertion_check_catches_2e8_and_secret_leaks() -> None:
+    """Negative assertion check: 2e-8 synthetic drift and synthetic secret marker must fail."""
     assert_invariant_within_tolerance(1.0, 1.0, tolerance=1e-9)
     with pytest.raises(AssertionError, match="Invariant violation"):
         assert_invariant_within_tolerance(1.0 + 2e-8, 1.0, tolerance=1e-9)
@@ -161,14 +197,24 @@ def test_mutation_sabotage_check_catches_2e8_and_secret_leaks() -> None:
         assert_repo_text_clean(f"token = '{synthetic_kaggle_prefix}'", (synthetic_kaggle_prefix,))
 
 
-def test_repo_zero_secret_and_no_shell_true_hygiene() -> None:
-    """Verify repository files contain zero secret tokens, shell=True, or host user markers."""
+def test_repo_zero_secret_zero_hype_and_no_shell_true_hygiene() -> None:
+    """Verify repository contains zero secrets, private markers, buzzwords, emojis, or shell=True."""
     repo_root = Path(__file__).resolve().parent.parent
-    synthetic_prefixes = (
+    forbidden = (
         "KGA" + "T_",
         "sk-" + "or-v1-",
         "ghp" + "_",
         "AIza" + "Sy",
+        "happy" + "singh",
+        "kub" + "untu",
+        "ry" + "zen",
+        "om" + "ega",
+        "sw" + "arm",
+        "dest" + "royer",
+        "ul" + "tra",
+        "gen" + "erated by",
+        "co-" + "authored-by",
+        "written" + " by ai",
     )
     active_user = Path.home().name
     check_user = (
@@ -176,13 +222,18 @@ def test_repo_zero_secret_and_no_shell_true_hygiene() -> None:
         and len(active_user) >= 4
     )
     user_re = re.compile(rf"\b{re.escape(active_user)}\b", re.IGNORECASE) if check_user else None
+    emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
 
     for sub in ("titan_verify", "tests", "README.md", "pyproject.toml", "LICENSE", ".gitignore", "install.py"):
         target = repo_root / sub
-        paths = [target] if target.is_file() else list(target.rglob("*.py"))
+        if target.is_file():
+            paths = [target]
+        else:
+            paths = [p for p in target.rglob("*") if p.is_file() and p.suffix in {".py", ".js", ".md"}]
         for path in paths:
             text = path.read_text(encoding="utf-8")
-            assert_repo_text_clean(text, synthetic_prefixes)
+            assert_repo_text_clean(text, forbidden)
+            assert not emoji_re.search(text), f"Emoji detected in {path}"
             if user_re is not None:
                 assert not user_re.search(text), f"Host username leaked in {path}"
             if path.parent.name == "titan_verify" and path.suffix == ".py":

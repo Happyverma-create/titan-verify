@@ -1,4 +1,4 @@
-"""Multi-file adversarial code critic with OpenRouter -> Kaggle 32B GPU -> Kaggle 7B CPU fallback."""
+"""Multi-file spec+code critic with OpenRouter cascade and Kaggle fallback."""
 
 from __future__ import annotations
 
@@ -28,20 +28,25 @@ else:
     run_kaggle_job = _rok.run_kaggle_job
 
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
-DEFAULT_OPENROUTER_MODEL = "qwen/qwen3-coder:free"
+DEFAULT_OPENROUTER_MODELS: tuple[str, ...] = (
+    "qwen/qwen3-coder:free",
+    "openai/gpt-oss-120b:free",
+)
+DEFAULT_OPENROUTER_MODEL = DEFAULT_OPENROUTER_MODELS[0]
+DEFAULT_OPENROUTER_TIMEOUT = 25
 GPU_CRITIC_MODEL = "qwen2.5-coder:32b"
 CPU_CRITIC_MODEL = "qwen2.5-coder:7b"
 
-PROMPT_TEMPLATE = """You are an elite Formal-Verification, Numerical-Analysis, Security & Concurrency Auditor.
-Perform an adversarial line-by-line audit across {file_count} file(s): {file_list}.
-Look specifically for:
-1. Numerical traps: 1-ULP float drift, catastrophic cancellation, NaN/Inf leaks, wrong baselines, or projection loops where constraint A undoes constraint B.
-2. Concurrency & Livelocks: lock-ordering inversions, TOCTOU races, Zeno zero-dt infinite sub-stepping, or worst-case O(N^2)/O(N^3) spikes under max load.
-3. Security & Cross-Platform bugs: path traversal, tar-slip, shell injection, XSS DOM sinks, hardcoded credentials, or OS-specific path assumptions.
-4. Silent failure modes: swallowed exceptions, off-by-one bounds, or Python-to-JS tolerance mismatches.
-Output ONLY concrete numbered defects with exact mathematical/code fixes. If truly zero defects exist, output 'APPROVED: ZERO FLAWS'.
+PROMPT_TEMPLATE = """Perform a strict line-by-line code and invariant audit across {file_count} file(s): {file_list}.
+Check:
+1. Specification conformance: verify every invariant, boundary condition, and complexity bound in the spec holds in code.
+2. Numerical stability: 1-ULP float drift, cancellation, NaN/Inf propagation, unanchored baselines, or coupled constraint contention.
+3. Concurrency and resource bounds: lock ordering, TOCTOU races, unbounded loops, or O(N^2) bottlenecks under load.
+4. Security and portability: path traversal, tar-slip, shell injection, XSS DOM sinks, hardcoded credentials, or OS-specific path bugs.
+5. Silent failures: swallowed exceptions, off-by-one bounds, or cross-language tolerance mismatches.
+Output ONLY numbered defects with exact fixes. If zero defects exist, output 'APPROVED: ZERO FLAWS'.
 
-{bundle_text}
+{spec_section}{bundle_text}
 """
 
 OLLAMA_RUNNER_TEMPLATE = """from __future__ import annotations
@@ -120,7 +125,7 @@ if __name__ == "__main__":
 
 @dataclass(frozen=True)
 class CriticResult:
-    """Outcome of a multi-tier critic audit."""
+    """Outcome of a single-pass spec+code critic audit."""
 
     backend: str  # "openrouter", "kaggle-32b-gpu", or "kaggle-7b-cpu"
     model: str
@@ -147,11 +152,32 @@ def resolve_openrouter_key(home: Path | None = None) -> str | None:
     return None
 
 
+def _resolve_spec_text(spec_text: str | None, spec_file: Path | None) -> str | None:
+    if spec_file is not None:
+        resolved = spec_file.resolve()
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Spec file not found: {resolved}")
+        return resolved.read_text(encoding="utf-8", errors="replace").strip()
+    if spec_text is None:
+        return None
+    stripped = spec_text.strip()
+    if not stripped:
+        return None
+    if stripped == "-":
+        return sys.stdin.read().strip() or None
+    if "\n" not in stripped and "<crysta_spec>" not in stripped:
+        candidate = Path(stripped)
+        if candidate.is_file():
+            return candidate.read_text(encoding="utf-8", errors="replace").strip()
+    return stripped
+
+
 def build_multi_file_prompt(
     files: Sequence[Path],
     max_total_chars: int = 48000,
+    spec_text: str | None = None,
 ) -> tuple[str, tuple[Path, ...]]:
-    """Build a bounded adversarial audit prompt spanning all target files."""
+    """Build a bounded single-pass prompt spanning optional spec and all target files."""
     if not files:
         raise ValueError("At least one target file is required.")
 
@@ -164,13 +190,21 @@ def build_multi_file_prompt(
         resolved_files.append(resolved)
         contents.append((resolved.name, resolved.read_text(encoding="utf-8", errors="replace")))
 
+    spec_section = ""
+    file_budget = max_total_chars
+    if spec_text and spec_text.strip():
+        spec_limit = max(1024, max_total_chars // 4)
+        trimmed_spec = spec_text.strip()[:spec_limit]
+        spec_section = f"=== SPECIFICATION ===\n{trimmed_spec}\n\n"
+        file_budget = max(1024, max_total_chars - len(spec_section))
+
     total_chars = sum(len(text) for _, text in contents)
     sections: list[str] = []
-    if total_chars <= max_total_chars:
+    if total_chars <= file_budget:
         for fname, text in contents:
             sections.append(f"=== FILE: {fname} ===\n{text}")
     else:
-        remaining_budget = max_total_chars
+        remaining_budget = file_budget
         remaining_files = len(contents)
         for fname, text in contents:
             fair_share = max(512, remaining_budget // remaining_files)
@@ -189,6 +223,7 @@ def build_multi_file_prompt(
     prompt = PROMPT_TEMPLATE.format(
         file_count=len(contents),
         file_list=file_list,
+        spec_section=spec_section,
         bundle_text=bundle_text,
     )
     return prompt, tuple(resolved_files)
@@ -203,9 +238,9 @@ def run_openrouter_instant(
     prompt: str,
     api_key: str,
     model: str | None = None,
-    timeout: int = 90,
+    timeout: int = DEFAULT_OPENROUTER_TIMEOUT,
 ) -> str | None:
-    """Attempt instant OpenRouter audit; return report string or None on fallback."""
+    """Attempt single-pass OpenRouter audit; return report string or None on fallback."""
     if not OPENROUTER_API_URL.startswith("https://"):
         raise ValueError("OpenRouter endpoint must use HTTPS.")
 
@@ -227,7 +262,7 @@ def run_openrouter_instant(
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "User-Agent": "titan-verify/0.5.0",
+            "User-Agent": "titan-verify/0.6.0",
             "X-Title": "titan-verify-critic",
         },
         data=payload,
@@ -242,11 +277,29 @@ def run_openrouter_instant(
             content = str(message.get("content", "")).strip()
             if content:
                 return content
-        print("Instant API returned empty response, falling back to Kaggle...", file=sys.stderr)
+        print(f"OpenRouter ({chosen_model}) returned empty response.", file=sys.stderr)
         return None
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError, KeyError) as exc:
-        print(f"Instant API unavailable ({exc}), falling back to Kaggle...", file=sys.stderr)
+        print(f"OpenRouter ({chosen_model}) unavailable ({exc}).", file=sys.stderr)
         return None
+
+
+def run_openrouter_cascade(
+    prompt: str,
+    api_key: str,
+    models: Sequence[str] | None = None,
+    timeout: int = DEFAULT_OPENROUTER_TIMEOUT,
+) -> tuple[str, str] | None:
+    """Try OpenRouter models in order and return ``(model, report)`` for the first hit."""
+    candidates = tuple(models) if models else DEFAULT_OPENROUTER_MODELS
+    for model_name in candidates:
+        if timeout == DEFAULT_OPENROUTER_TIMEOUT:
+            report = run_openrouter_instant(prompt, api_key=api_key, model=model_name)
+        else:
+            report = run_openrouter_instant(prompt, api_key=api_key, model=model_name, timeout=timeout)
+        if report is not None:
+            return model_name, report
+    return None
 
 
 def _run_kaggle_ollama_tier(
@@ -274,18 +327,23 @@ def _run_kaggle_ollama_tier(
 def run_critic(
     target_files: Sequence[Path],
     *,
+    spec_text: str | None = None,
+    spec_file: Path | None = None,
     tier: str = "auto",
     openrouter_model: str | None = None,
+    openrouter_timeout: int = DEFAULT_OPENROUTER_TIMEOUT,
     kaggle_dir: Path | None = None,
     username: str | None = None,
     home: Path | None = None,
     gpu_queue_timeout: int = 150,
     max_total_chars: int = 48000,
 ) -> CriticResult:
-    """Execute multi-file critic across OpenRouter -> Kaggle 32B GPU -> Kaggle 7B CPU."""
+    """Audit spec+code via OpenRouter cascade, falling back to Kaggle GPU/CPU when needed."""
+    resolved_spec = _resolve_spec_text(spec_text, spec_file)
     prompt, resolved_files = build_multi_file_prompt(
         target_files,
         max_total_chars=max_total_chars,
+        spec_text=resolved_spec,
     )
     chosen_tier = tier.lower()
     if chosen_tier not in {"auto", "openrouter", "gpu", "cpu"}:
@@ -294,19 +352,30 @@ def run_critic(
     if chosen_tier in {"auto", "openrouter"}:
         api_key = resolve_openrouter_key(home=home)
         if api_key:
-            model_name = (
-                openrouter_model
-                or os.environ.get("TITAN_OPENROUTER_MODEL", "").strip()
-                or DEFAULT_OPENROUTER_MODEL
+            env_model = os.environ.get("TITAN_OPENROUTER_MODEL", "").strip()
+            if openrouter_model:
+                model_chain: tuple[str, ...] = (openrouter_model,)
+            elif env_model:
+                model_chain = (env_model, *(m for m in DEFAULT_OPENROUTER_MODELS if m != env_model))
+            else:
+                model_chain = DEFAULT_OPENROUTER_MODELS
+
+            hit = run_openrouter_cascade(
+                prompt,
+                api_key=api_key,
+                models=model_chain,
+                timeout=openrouter_timeout,
             )
-            report = run_openrouter_instant(prompt, api_key=api_key, model=model_name)
-            if report is not None:
+            if hit is not None:
+                used_model, report = hit
                 return CriticResult(
                     backend="openrouter",
-                    model=model_name,
+                    model=used_model,
                     report=report,
                     files=resolved_files,
                 )
+            if chosen_tier == "openrouter":
+                raise RuntimeError("OpenRouter tier failed across all configured models.")
         elif chosen_tier == "openrouter":
             raise RuntimeError("OpenRouter tier selected but no OPENROUTER_API_KEY was found.")
 
@@ -358,13 +427,18 @@ def run_critic(
 def build_parser() -> argparse.ArgumentParser:
     """Build CLI argument parser for ``titan-critic`` / ``kaggle_critic.py``."""
     parser = argparse.ArgumentParser(
-        description="Run multi-file adversarial critic (OpenRouter -> Kaggle 32B GPU -> Kaggle 7B CPU)."
+        description="Audit <crysta_spec> and multi-file code via OpenRouter cascade or Kaggle fallback."
     )
     parser.add_argument(
         "target_files",
         nargs="+",
         type=Path,
         help="One or more source files to audit together.",
+    )
+    parser.add_argument(
+        "--spec",
+        default=None,
+        help="Optional <crysta_spec> file path, inline text, or '-' for stdin.",
     )
     parser.add_argument(
         "--tier",
@@ -375,7 +449,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--openrouter-model",
         default=None,
-        help=f"Override OpenRouter model (default: {DEFAULT_OPENROUTER_MODEL}).",
+        help=f"Override OpenRouter model (default cascade: {' -> '.join(DEFAULT_OPENROUTER_MODELS)}).",
+    )
+    parser.add_argument(
+        "--openrouter-timeout",
+        type=int,
+        default=DEFAULT_OPENROUTER_TIMEOUT,
+        help=f"OpenRouter request timeout in seconds (default: {DEFAULT_OPENROUTER_TIMEOUT}).",
     )
     parser.add_argument(
         "--kaggle-dir",
@@ -408,8 +488,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     result = run_critic(
         args.target_files,
+        spec_text=args.spec,
         tier=args.tier,
         openrouter_model=args.openrouter_model,
+        openrouter_timeout=args.openrouter_timeout,
         kaggle_dir=args.kaggle_dir,
         username=args.username,
         gpu_queue_timeout=args.gpu_queue_timeout,
