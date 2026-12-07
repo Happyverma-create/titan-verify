@@ -1,21 +1,31 @@
-"""Multi-file spec+code critic with OpenRouter cascade and Kaggle fallback."""
+"""Multi-file spec+code critic with OpenRouter cascade, Kaggle fallback, and GPU ensemble."""
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import importlib.util
 import json
 import os
+import re
+import subprocess  # nosec B404
 import sys
 import urllib.error
 import urllib.request
 from collections.abc import Sequence
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING or __package__:
-    from titan_verify.run_on_kaggle import KaggleJobResult, run_kaggle_job
+    from titan_verify.run_on_kaggle import (
+        KaggleJobResult,
+        find_kaggle_command,
+        resolve_kaggle_credentials,
+        run_kaggle_job,
+        validate_dataset_sources,
+    )
 else:
     _rok_path = Path(__file__).resolve().with_name("run_on_kaggle.py")
     _spec = importlib.util.spec_from_file_location("run_on_kaggle", _rok_path)
@@ -25,7 +35,10 @@ else:
     sys.modules[_spec.name] = _rok
     _spec.loader.exec_module(_rok)
     KaggleJobResult = _rok.KaggleJobResult
+    find_kaggle_command = _rok.find_kaggle_command
+    resolve_kaggle_credentials = _rok.resolve_kaggle_credentials
     run_kaggle_job = _rok.run_kaggle_job
+    validate_dataset_sources = _rok.validate_dataset_sources
 
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 DEFAULT_OPENROUTER_MODELS: tuple[str, ...] = (
@@ -34,8 +47,10 @@ DEFAULT_OPENROUTER_MODELS: tuple[str, ...] = (
 )
 DEFAULT_OPENROUTER_MODEL = DEFAULT_OPENROUTER_MODELS[0]
 DEFAULT_OPENROUTER_TIMEOUT = 25
+DEFAULT_GPU_QUEUE_TIMEOUT = 120
 GPU_CRITIC_MODEL = "qwen2.5-coder:32b"
 CPU_CRITIC_MODEL = "qwen2.5-coder:7b"
+CRITIC_WEIGHTS_DATASET_SLUG = "crysta-critic-weights"
 
 PROMPT_TEMPLATE = """Perform a strict line-by-line code and invariant audit across {file_count} file(s): {file_list}.
 Check:
@@ -74,6 +89,22 @@ def _wait_for_ollama(timeout_secs: int = 30) -> None:
     raise RuntimeError("Ollama server failed to become ready within timeout.")
 
 
+def _resolve_active_model() -> str:
+    input_root = Path("/kaggle/input")
+    if input_root.is_dir():
+        for modelfile in sorted(input_root.rglob("Modelfile")):
+            proc = subprocess.run(
+                ["ollama", "create", "crysta-critic", "-f", str(modelfile)],
+                cwd=modelfile.parent,
+                capture_output=True,
+                text=True,
+            )
+            if proc.returncode == 0:
+                return "crysta-critic"
+    subprocess.run(["ollama", "pull", MODEL_TAG], check=True)
+    return MODEL_TAG
+
+
 def main() -> None:
     print(f"Pre-installing zstd + curl & starting {{MODEL_TAG}} Critic on Kaggle...")
     subprocess.run(["apt-get", "update", "-qq"], check=True)
@@ -91,10 +122,10 @@ def main() -> None:
     )
     try:
         _wait_for_ollama(timeout_secs=30)
-        subprocess.run(["ollama", "pull", MODEL_TAG], check=True)
+        active_model = _resolve_active_model()
         payload = json.dumps(
             {{
-                "model": MODEL_TAG,
+                "model": active_model,
                 "prompt": PROMPT_TEXT,
                 "stream": False,
                 "options": {{"temperature": 0.1}},
@@ -108,7 +139,7 @@ def main() -> None:
         )
         with urllib.request.urlopen(req, timeout=600) as resp:
             body = json.loads(resp.read().decode("utf-8"))
-        print(f"=== KAGGLE CRITIC REPORT ({{MODEL_TAG}}) ===")
+        print(f"=== KAGGLE CRITIC REPORT ({{active_model}}) ===")
         print(body.get("response", "").strip())
     finally:
         serve_proc.terminate()
@@ -125,9 +156,9 @@ if __name__ == "__main__":
 
 @dataclass(frozen=True)
 class CriticResult:
-    """Outcome of a single-pass spec+code critic audit."""
+    """Outcome of a single-pass or ensemble spec+code critic audit."""
 
-    backend: str  # "openrouter", "kaggle-32b-gpu", or "kaggle-7b-cpu"
+    backend: str  # "openrouter", "kaggle-32b-gpu", "kaggle-7b-cpu", or "ensemble"
     model: str
     report: str
     files: tuple[Path, ...]
@@ -262,7 +293,7 @@ def run_openrouter_instant(
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "User-Agent": "titan-verify/0.6.0",
+            "User-Agent": "titan-verify/0.6.2",
             "X-Title": "titan-verify-critic",
         },
         data=payload,
@@ -310,7 +341,8 @@ def _run_kaggle_ollama_tier(
     title: str,
     kaggle_dir: Path | None = None,
     username: str | None = None,
-    gpu_queue_timeout: int = 150,
+    gpu_queue_timeout: int = DEFAULT_GPU_QUEUE_TIMEOUT,
+    dataset_sources: Sequence[str] | None = None,
 ) -> KaggleJobResult:
     runner_code = build_ollama_runner_script(model_tag=model_tag, prompt=prompt)
     return run_kaggle_job(
@@ -321,6 +353,272 @@ def _run_kaggle_ollama_tier(
         kaggle_dir=kaggle_dir,
         username=username,
         gpu_queue_timeout=gpu_queue_timeout,
+        dataset_sources=dataset_sources,
+    )
+
+
+def _discover_available_dataset_sources(
+    *,
+    kaggle_dir: Path | None = None,
+    username: str | None = None,
+    home: Path | None = None,
+) -> tuple[str, ...]:
+    """Return ``(<username>/crysta-critic-weights,)`` when cached locally or published on Kaggle."""
+    base_home = Path.home() if home is None else Path(home)
+    state_file = base_home / ".titan-verify" / "corpus_state.json"
+    if state_file.is_file():
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            published = state.get("published_dataset_id")
+            if isinstance(published, str) and "/" in published:
+                return validate_dataset_sources((published,))
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+
+    try:
+        auth = resolve_kaggle_credentials(kaggle_dir=kaggle_dir, username_override=username)
+        kaggle_cmd = find_kaggle_command()
+    except (RuntimeError, FileNotFoundError):
+        return ()
+
+    candidate = f"{auth.username}/{CRITIC_WEIGHTS_DATASET_SLUG}"
+    env = os.environ.copy()
+    env["KAGGLE_CONFIG_DIR"] = str(auth.kaggle_dir)
+    try:
+        proc = subprocess.run(  # nosec B603
+            [*kaggle_cmd, "datasets", "status", candidate],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=4,
+        )
+        if proc.returncode == 0:
+            return (candidate,)
+    except (OSError, subprocess.TimeoutExpired):
+        return ()
+    return ()
+
+
+_ITEM_PREFIX_RE = re.compile(r"^\s*(?:\d+[.)]|[-*])\s+")
+_BANNER_RE = re.compile(r"^===\s*KAGGLE CRITIC REPORT.*?===$", re.IGNORECASE)
+
+
+def _extract_findings(report_text: str) -> tuple[list[str], bool]:
+    """Parse numbered or bulleted defect findings from a critic output block."""
+    body_lines: list[str] = []
+    for raw_line in report_text.splitlines():
+        if _BANNER_RE.match(raw_line.strip()):
+            continue
+        body_lines.append(raw_line)
+
+    body = "\n".join(body_lines).strip()
+    if not body:
+        return [], False
+    if "APPROVED: ZERO FLAWS" in body.upper() and not _ITEM_PREFIX_RE.search(body):
+        return [], True
+
+    items: list[str] = []
+    current: list[str] = []
+    for line in body.splitlines():
+        if _ITEM_PREFIX_RE.match(line):
+            if current:
+                items.append(" ".join(current).strip())
+                current.clear()
+            current.append(_ITEM_PREFIX_RE.sub("", line, count=1).strip())
+        elif line.strip():
+            if current:
+                current.append(line.strip())
+            else:
+                current.append(line.strip())
+        elif current:
+            items.append(" ".join(current).strip())
+            current.clear()
+    if current:
+        items.append(" ".join(current).strip())
+
+    cleaned = [item for item in items if item and "APPROVED: ZERO FLAWS" not in item.upper()]
+    return cleaned, not cleaned
+
+
+def _normalize_for_dedupe(text: str) -> tuple[str, str, frozenset[str]]:
+    lowered = text.lower().strip()
+    heading = lowered.split(":", 1)[0] if ":" in lowered else ""
+    heading_norm = re.sub(r"[^a-z0-9\s]+", " ", heading).strip()
+    full_norm = re.sub(r"[^a-z0-9\s]+", " ", lowered)
+    full_norm = re.sub(r"\s+", " ", full_norm).strip()
+    tokens = frozenset(tok for tok in full_norm.split() if len(tok) >= 2)
+    return heading_norm, full_norm, tokens
+
+
+def _is_duplicate_finding(candidate: str, accepted: Sequence[str]) -> bool:
+    cand_head, cand_full, cand_tokens = _normalize_for_dedupe(candidate)
+    for prev in accepted:
+        prev_head, prev_full, prev_tokens = _normalize_for_dedupe(prev)
+        if cand_full == prev_full:
+            return True
+        if cand_head and prev_head and cand_head == prev_head:
+            return True
+        if SequenceMatcher(None, cand_full, prev_full).ratio() >= 0.80:
+            return True
+        if cand_tokens and prev_tokens:
+            jaccard = len(cand_tokens & prev_tokens) / len(cand_tokens | prev_tokens)
+            if jaccard >= 0.72:
+                return True
+    return False
+
+
+def merge_ensemble_reports(
+    leg_outputs: Sequence[tuple[str, str]],
+    *,
+    header_label: str = "OpenRouter + Kaggle-GPU",
+) -> str:
+    """Merge and deduplicate findings across concurrent ensemble critic legs."""
+    unique_findings: list[str] = []
+    saw_approval = False
+
+    for _leg_name, text in leg_outputs:
+        findings, approved = _extract_findings(text)
+        if approved:
+            saw_approval = True
+        for item in findings[:64]:
+            if not _is_duplicate_finding(item, unique_findings):
+                unique_findings.append(item)
+
+    header = f"=== ENSEMBLE CRITIC ({header_label}) ==="
+    if not unique_findings:
+        if saw_approval:
+            return f"{header}\nAPPROVED: ZERO FLAWS"
+        return f"{header}\nNo findings reported."
+    numbered = "\n".join(f"{idx}. {item}" for idx, item in enumerate(unique_findings, start=1))
+    return f"{header}\n{numbered}"
+
+
+def _resolve_openrouter_models(openrouter_model: str | None) -> tuple[str, ...]:
+    env_model = os.environ.get("TITAN_OPENROUTER_MODEL", "").strip()
+    if openrouter_model:
+        return (openrouter_model,)
+    if env_model:
+        return (env_model, *(m for m in DEFAULT_OPENROUTER_MODELS if m != env_model))
+    return DEFAULT_OPENROUTER_MODELS
+
+
+def _run_ensemble_critic(
+    prompt: str,
+    resolved_files: tuple[Path, ...],
+    *,
+    openrouter_model: str | None,
+    openrouter_timeout: int,
+    kaggle_dir: Path | None,
+    username: str | None,
+    home: Path | None,
+    gpu_queue_timeout: int,
+    dataset_sources: Sequence[str] | None,
+) -> CriticResult:
+    """Run OpenRouter cascade and Kaggle Dual-T4 GPU (with 7B CPU fallback) concurrently."""
+    if dataset_sources is not None:
+        resolved_ds = validate_dataset_sources(dataset_sources)
+    else:
+        resolved_ds = _discover_available_dataset_sources(
+            kaggle_dir=kaggle_dir,
+            username=username,
+            home=home,
+        )
+
+    api_key = resolve_openrouter_key(home=home)
+    model_chain = _resolve_openrouter_models(openrouter_model)
+
+    def _or_leg() -> tuple[str, str] | None:
+        if not api_key:
+            return None
+        return run_openrouter_cascade(
+            prompt,
+            api_key=api_key,
+            models=model_chain,
+            timeout=openrouter_timeout,
+        )
+
+    def _kaggle_leg() -> tuple[str, str, str]:
+        gpu_res = _run_kaggle_ollama_tier(
+            prompt,
+            model_tag=GPU_CRITIC_MODEL,
+            gpu=True,
+            title="titan-verify-32b-critic",
+            kaggle_dir=kaggle_dir,
+            username=username,
+            gpu_queue_timeout=gpu_queue_timeout,
+            dataset_sources=resolved_ds or None,
+        )
+        if gpu_res.returncode == 0 and gpu_res.log_text.strip():
+            return "Kaggle-GPU", GPU_CRITIC_MODEL, gpu_res.log_text
+
+        print(
+            f"Ensemble GPU unavailable ({gpu_res.status}) -> Falling back to Kaggle CPU Critic (7B)...",
+            file=sys.stderr,
+        )
+        cpu_res = _run_kaggle_ollama_tier(
+            prompt,
+            model_tag=CPU_CRITIC_MODEL,
+            gpu=False,
+            title="titan-verify-7b-cpu-critic",
+            kaggle_dir=kaggle_dir,
+            username=username,
+            gpu_queue_timeout=gpu_queue_timeout,
+            dataset_sources=resolved_ds or None,
+        )
+        if cpu_res.returncode != 0 or not cpu_res.log_text.strip():
+            raise RuntimeError(
+                f"Kaggle GPU+CPU critic failed (rc={cpu_res.returncode}, status={cpu_res.status})."
+            )
+        return "Kaggle-CPU", CPU_CRITIC_MODEL, cpu_res.log_text
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        or_future = pool.submit(_or_leg)
+        kaggle_future = pool.submit(_kaggle_leg)
+
+        or_hit: tuple[str, str] | None = None
+        or_err: Exception | None = None
+        try:
+            or_hit = or_future.result()
+        except Exception as exc:
+            or_err = exc
+
+        kaggle_hit: tuple[str, str, str] | None = None
+        kaggle_err: Exception | None = None
+        try:
+            kaggle_hit = kaggle_future.result()
+        except Exception as exc:
+            kaggle_err = exc
+
+    legs: list[tuple[str, str]] = []
+    models_used: list[str] = []
+    labels: list[str] = []
+
+    if or_hit is not None:
+        or_used_model, or_report = or_hit
+        legs.append(("OpenRouter", or_report))
+        models_used.append(or_used_model)
+        labels.append("OpenRouter")
+    elif or_err is not None:
+        print(f"Ensemble OpenRouter leg unavailable ({or_err}).", file=sys.stderr)
+
+    if kaggle_hit is not None:
+        kg_label, kg_model, kg_report = kaggle_hit
+        legs.append((kg_label, kg_report))
+        models_used.append(kg_model)
+        labels.append(kg_label)
+    elif kaggle_err is not None:
+        print(f"Ensemble Kaggle leg unavailable ({kaggle_err}).", file=sys.stderr)
+
+    if not legs:
+        raise RuntimeError("All ensemble critic backends (OpenRouter and Kaggle GPU/CPU) failed.")
+
+    header_label = " + ".join(labels)
+    merged = merge_ensemble_reports(legs, header_label=header_label)
+    return CriticResult(
+        backend=f"ensemble ({header_label})",
+        model=" + ".join(models_used),
+        report=merged,
+        files=resolved_files,
     )
 
 
@@ -335,16 +633,31 @@ def run_critic(
     kaggle_dir: Path | None = None,
     username: str | None = None,
     home: Path | None = None,
-    gpu_queue_timeout: int = 150,
+    gpu_queue_timeout: int = DEFAULT_GPU_QUEUE_TIMEOUT,
     max_total_chars: int = 48000,
+    gpu_ensemble: bool = False,
+    dataset_sources: Sequence[str] | None = None,
 ) -> CriticResult:
-    """Audit spec+code via OpenRouter cascade, falling back to Kaggle GPU/CPU when needed."""
+    """Audit spec+code via OpenRouter cascade, Kaggle fallback, or concurrent GPU ensemble."""
     resolved_spec = _resolve_spec_text(spec_text, spec_file)
     prompt, resolved_files = build_multi_file_prompt(
         target_files,
         max_total_chars=max_total_chars,
         spec_text=resolved_spec,
     )
+    if gpu_ensemble:
+        return _run_ensemble_critic(
+            prompt,
+            resolved_files,
+            openrouter_model=openrouter_model,
+            openrouter_timeout=openrouter_timeout,
+            kaggle_dir=kaggle_dir,
+            username=username,
+            home=home,
+            gpu_queue_timeout=gpu_queue_timeout,
+            dataset_sources=dataset_sources,
+        )
+
     chosen_tier = tier.lower()
     if chosen_tier not in {"auto", "openrouter", "gpu", "cpu"}:
         raise ValueError(f"Invalid tier {tier!r}. Choose auto, openrouter, gpu, or cpu.")
@@ -352,14 +665,7 @@ def run_critic(
     if chosen_tier in {"auto", "openrouter"}:
         api_key = resolve_openrouter_key(home=home)
         if api_key:
-            env_model = os.environ.get("TITAN_OPENROUTER_MODEL", "").strip()
-            if openrouter_model:
-                model_chain: tuple[str, ...] = (openrouter_model,)
-            elif env_model:
-                model_chain = (env_model, *(m for m in DEFAULT_OPENROUTER_MODELS if m != env_model))
-            else:
-                model_chain = DEFAULT_OPENROUTER_MODELS
-
+            model_chain = _resolve_openrouter_models(openrouter_model)
             hit = run_openrouter_cascade(
                 prompt,
                 api_key=api_key,
@@ -388,6 +694,7 @@ def run_critic(
             kaggle_dir=kaggle_dir,
             username=username,
             gpu_queue_timeout=gpu_queue_timeout,
+            dataset_sources=dataset_sources,
         )
         if gpu_res.returncode == 0 and gpu_res.log_text.strip():
             return CriticResult(
@@ -471,14 +778,26 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--gpu-queue-timeout",
         type=int,
-        default=150,
-        help="Seconds before GPU queue falls back to Kaggle 7B CPU (default: 150).",
+        default=DEFAULT_GPU_QUEUE_TIMEOUT,
+        help=f"Seconds before GPU queue falls back to Kaggle 7B CPU (default: {DEFAULT_GPU_QUEUE_TIMEOUT}).",
     )
     parser.add_argument(
         "--max-chars",
         type=int,
         default=48000,
         help="Maximum combined source characters in critic prompt (default: 48000).",
+    )
+    parser.add_argument(
+        "--gpu-ensemble",
+        action="store_true",
+        help="Run OpenRouter cascade and Kaggle Dual-T4 GPU concurrently and merge findings.",
+    )
+    parser.add_argument(
+        "--dataset",
+        action="append",
+        dest="datasets",
+        default=None,
+        help="Kaggle dataset source (user/slug) mounted via dataset_sources; repeatable.",
     )
     return parser
 
@@ -496,6 +815,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         username=args.username,
         gpu_queue_timeout=args.gpu_queue_timeout,
         max_total_chars=args.max_chars,
+        gpu_ensemble=args.gpu_ensemble,
+        dataset_sources=args.datasets,
     )
     print(f"=== CRITIC REPORT ({result.backend} | {result.model}) ===")
     print(result.report)

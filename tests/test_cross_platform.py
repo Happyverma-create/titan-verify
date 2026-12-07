@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from titan_verify import installer
-from titan_verify.rules import CRYSTA_V6_RULES
+from titan_verify.rules import CRYSTA_V6_RULES, RULES_VERSION
 
 
 def test_windows_nt_detection_and_npx_cmd(
@@ -73,11 +73,16 @@ def test_windows_nt_detection_and_npx_cmd(
 
     assert "alwaysApply: true" in cursor_mdc.read_text(encoding="utf-8")
     claude_text = claude_md.read_text(encoding="utf-8")
+    assert RULES_VERSION == "crysta-v6.2"
     assert "@titan-max" in claude_text
+    assert "@titan-gpu" in claude_text
     assert "<crysta_spec>" in claude_text
     assert "titan-map" in claude_text
     assert "titan-check" in claude_text
     assert "titan-mutate" in claude_text
+    assert "titan-critic --gpu-ensemble" in claude_text
+    assert "titan-corpus record" in claude_text
+    assert "titan-train --auto" in claude_text
     assert "dom_probe.js" in claude_text
     assert gemini_root.read_text(encoding="utf-8") == CRYSTA_V6_RULES
     assert gemini_cfg.read_text(encoding="utf-8") == CRYSTA_V6_RULES

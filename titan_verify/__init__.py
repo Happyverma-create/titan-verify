@@ -1,13 +1,22 @@
-"""Titan-Verify (Crysta v6): verification protocol, AST indexer, local runner, mutator, and critic bridge."""
+"""Titan-Verify (Crysta v6.2): verification protocol, AST indexer, local runner, mutator, critic, corpus, and QLoRA trainer."""
 
 from __future__ import annotations
 
 import importlib
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.6.0"
+__version__ = "0.6.2"
 
 _EXPORTS: dict[str, tuple[str, str]] = {
+    "CorpusRecord": ("titan_verify.corpus", "CorpusRecord"),
+    "anonymize_text": ("titan_verify.corpus", "anonymize_text"),
+    "append_record": ("titan_verify.corpus", "append_record"),
+    "make_record": ("titan_verify.corpus", "make_record"),
+    "seed_corpus": ("titan_verify.corpus", "seed_corpus"),
+    "TrainConfig": ("titan_verify.gpu_trainer", "TrainConfig"),
+    "TrainResult": ("titan_verify.gpu_trainer", "TrainResult"),
+    "publish_kaggle_dataset": ("titan_verify.gpu_trainer", "publish_kaggle_dataset"),
+    "run_qlora_training": ("titan_verify.gpu_trainer", "run_qlora_training"),
     "PlatformInfo": ("titan_verify.installer", "PlatformInfo"),
     "detect_platform": ("titan_verify.installer", "detect_platform"),
     "install_all": ("titan_verify.installer", "install_all"),
@@ -25,6 +34,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "RepoMap": ("titan_verify.repo_map", "RepoMap"),
     "SymbolDef": ("titan_verify.repo_map", "SymbolDef"),
     "build_repo_map": ("titan_verify.repo_map", "build_repo_map"),
+    "CRYSTA_V6_2_RULES": ("titan_verify.rules", "CRYSTA_V6_2_RULES"),
     "CRYSTA_V6_RULES": ("titan_verify.rules", "CRYSTA_V6_RULES"),
     "RULES_VERSION": ("titan_verify.rules", "RULES_VERSION"),
     "build_mcp_servers": ("titan_verify.rules", "build_mcp_servers"),
@@ -35,15 +45,30 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "build_tar_gz_bundle": ("titan_verify.run_on_kaggle", "build_tar_gz_bundle"),
     "resolve_kaggle_credentials": ("titan_verify.run_on_kaggle", "resolve_kaggle_credentials"),
     "run_kaggle_job": ("titan_verify.run_on_kaggle", "run_kaggle_job"),
+    "validate_dataset_sources": ("titan_verify.run_on_kaggle", "validate_dataset_sources"),
 }
 
 if TYPE_CHECKING:
+    from titan_verify.corpus import (
+        CorpusRecord,
+        anonymize_text,
+        append_record,
+        make_record,
+        seed_corpus,
+    )
+    from titan_verify.gpu_trainer import (
+        TrainConfig,
+        TrainResult,
+        publish_kaggle_dataset,
+        run_qlora_training,
+    )
     from titan_verify.installer import PlatformInfo, detect_platform, install_all
     from titan_verify.kaggle_critic import CriticResult, run_critic
     from titan_verify.local_runner import CheckStepResult, LocalRunReport, run_local_checks
     from titan_verify.mutator import MutantOutcome, MutantSpec, MutationReport, run_mutation_suite
     from titan_verify.repo_map import CallEdge, FileIndex, RepoMap, SymbolDef, build_repo_map
     from titan_verify.rules import (
+        CRYSTA_V6_2_RULES,
         CRYSTA_V6_RULES,
         RULES_VERSION,
         build_mcp_servers,
@@ -56,6 +81,7 @@ if TYPE_CHECKING:
         build_tar_gz_bundle,
         resolve_kaggle_credentials,
         run_kaggle_job,
+        validate_dataset_sources,
     )
 
 
@@ -72,11 +98,13 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "CRYSTA_V6_2_RULES",
     "CRYSTA_V6_RULES",
     "RULES_VERSION",
     "BundleResult",
     "CallEdge",
     "CheckStepResult",
+    "CorpusRecord",
     "CriticResult",
     "FileIndex",
     "KaggleAuth",
@@ -88,16 +116,25 @@ __all__ = [
     "PlatformInfo",
     "RepoMap",
     "SymbolDef",
+    "TrainConfig",
+    "TrainResult",
     "__version__",
+    "anonymize_text",
+    "append_record",
     "build_mcp_servers",
     "build_repo_map",
     "build_tar_gz_bundle",
     "detect_platform",
     "install_all",
+    "make_record",
+    "publish_kaggle_dataset",
     "render_cursor_mdc",
     "resolve_kaggle_credentials",
     "run_critic",
     "run_kaggle_job",
     "run_local_checks",
     "run_mutation_suite",
+    "run_qlora_training",
+    "seed_corpus",
+    "validate_dataset_sources",
 ]

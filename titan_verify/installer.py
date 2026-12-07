@@ -1,4 +1,4 @@
-"""Cross-platform installer for Titan-Verify (Crysta v6) rules, MCP configs, and bridge scripts."""
+"""Cross-platform installer for Titan-Verify (Crysta v6.2) rules, MCP configs, and bridge scripts."""
 
 from __future__ import annotations
 
@@ -304,7 +304,7 @@ def install_all(
 def build_parser() -> argparse.ArgumentParser:
     """Build CLI argument parser for ``titan-install`` / ``install.py``."""
     parser = argparse.ArgumentParser(
-        description="Cross-platform installer for Titan-Verify (Crysta v6) rules and bridge scripts."
+        description="Cross-platform installer for Titan-Verify (Crysta v6.2) rules and bridge scripts."
     )
     parser.add_argument(
         "--targets",

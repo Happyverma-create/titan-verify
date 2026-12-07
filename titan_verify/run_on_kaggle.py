@@ -103,6 +103,25 @@ def sanitize_slug(title: str) -> str:
     return cleaned[:50].rstrip("-") or "titan-verify-job"
 
 
+_DATASET_SOURCE_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def validate_dataset_sources(dataset_sources: Sequence[str] | None) -> tuple[str, ...]:
+    """Validate Kaggle ``dataset_sources`` entries strictly as ``user/slug`` identifiers."""
+    if not dataset_sources:
+        return ()
+    validated: list[str] = []
+    for raw in dataset_sources:
+        cleaned = raw.strip()
+        if not _DATASET_SOURCE_RE.match(cleaned) or ".." in cleaned:
+            raise ValueError(
+                f"Invalid dataset source {raw!r}: expected 'user/slug' format."
+            )
+        if cleaned not in validated:
+            validated.append(cleaned)
+    return tuple(validated)
+
+
 def is_excluded_dir(dirname: str) -> bool:
     """Return True if a directory should be pruned during bundle traversal."""
     return dirname in EXCLUDED_DIRS or dirname.endswith(".egg-info")
@@ -423,8 +442,11 @@ def run_kaggle_job(
     gpu_queue_timeout: int = 150,
     max_wait: int = 1200,
     script_code_override: str | None = None,
+    dataset_sources: Sequence[str] | None = None,
+    async_push: bool = False,
 ) -> KaggleJobResult:
-    """Push a script and/or ``--dir`` ``tar.gz`` bundle to Kaggle and wait for outputs."""
+    """Push a script and/or ``--dir`` ``tar.gz`` bundle to Kaggle and optionally poll outputs."""
+    validated_sources = validate_dataset_sources(dataset_sources)
     auth = resolve_kaggle_credentials(kaggle_dir=kaggle_dir, username_override=username)
     kaggle_cmd = find_kaggle_command()
     slug = sanitize_slug(title)
@@ -469,7 +491,7 @@ def run_kaggle_job(
 
     (resolved_job_dir / "main.py").write_text(main_py, encoding="utf-8")
     kernel_id = f"{auth.username}/{slug}"
-    metadata = {
+    metadata: dict[str, object] = {
         "id": kernel_id,
         "title": slug,
         "code_file": "main.py",
@@ -480,6 +502,8 @@ def run_kaggle_job(
         "enable_tpu": "false",
         "enable_internet": "true",
     }
+    if validated_sources:
+        metadata["dataset_sources"] = list(validated_sources)
     (resolved_job_dir / "kernel-metadata.json").write_text(
         json.dumps(metadata, indent=2) + "\n",
         encoding="utf-8",
@@ -490,12 +514,24 @@ def run_kaggle_job(
 
     mode_desc = "GPU T4 x2" if gpu else "CPU"
     bundle_desc = f" + {bundle_count}-file tar.gz" if bundle_bytes else ""
-    print(f"Pushing {kernel_id} to Kaggle ({mode_desc}{bundle_desc}, auth={auth.auth_mode})...")
-    subprocess.run(  # nosec B603
+    ds_desc = f" + {len(validated_sources)} dataset(s)" if validated_sources else ""
+    print(f"Pushing {kernel_id} to Kaggle ({mode_desc}{bundle_desc}{ds_desc}, auth={auth.auth_mode})...")
+    push_proc = subprocess.run(  # nosec B603
         [*kaggle_cmd, "kernels", "push", "-p", str(resolved_job_dir)],
         env=env,
+        capture_output=True,
+        text=True,
         check=True,
     )
+    if async_push:
+        push_log = (push_proc.stdout or push_proc.stderr or "Kernel pushed asynchronously.").strip()
+        return KaggleJobResult(
+            returncode=0,
+            status="pushed_async",
+            kernel_id=kernel_id,
+            output_dir=resolved_out_dir,
+            log_text=push_log,
+        )
 
     queued_secs = 0
     elapsed_secs = 0
@@ -644,6 +680,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=150,
         help="Max seconds to wait in GPU queue before returning exit code 2 (default: 150).",
     )
+    parser.add_argument(
+        "--dataset",
+        action="append",
+        dest="datasets",
+        default=None,
+        help="Kaggle dataset source (user/slug) to mount under /kaggle/input; repeatable.",
+    )
+    parser.add_argument(
+        "--async-push",
+        action="store_true",
+        help="Push kernel to Kaggle and return immediately without polling.",
+    )
     return parser
 
 
@@ -666,6 +714,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_dir=args.output_dir,
         poll_interval=args.poll_interval,
         gpu_queue_timeout=args.gpu_queue_timeout,
+        dataset_sources=args.datasets,
+        async_push=args.async_push,
     )
     if result.log_text:
         print("\n--- KAGGLE LOG OUTPUT ---")

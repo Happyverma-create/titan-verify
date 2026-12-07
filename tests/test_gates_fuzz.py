@@ -14,7 +14,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from titan_verify import installer, kaggle_critic, local_runner, mutator, repo_map, run_on_kaggle
+from titan_verify import corpus, installer, kaggle_critic, local_runner, mutator, repo_map, run_on_kaggle
 
 
 def assert_invariant_within_tolerance(
@@ -162,6 +162,50 @@ def test_hypothesis_500_repo_map_and_mutator_syntax_safety(
     assert len(muts) >= 2
     for m in muts:
         compile(m.mutated_source, "<fuzz_mutant>", "exec")
+
+
+@settings(max_examples=500, deadline=None)
+@given(
+    uname=st.text(
+        alphabet="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_",
+        min_size=5,
+        max_size=14,
+    ).filter(
+        lambda s: s.lower() not in {"home", "users", "user", "work", "file", "dev", "cfg", "redacted", "token"}
+    ),
+    slug=st.text(
+        alphabet="abcdefghijklmnopqrstuvwxyz0123456789-",
+        min_size=2,
+        max_size=16,
+    ).filter(lambda s: s[0].isalnum() and s[-1].isalnum()),
+    tok_suffix=st.text(
+        alphabet="abcdefghijklmnopqrstuvwxyz0123456789",
+        min_size=6,
+        max_size=12,
+    ),
+)
+def test_hypothesis_500_corpus_anonymizer_and_dataset_slug_validation(
+    uname: str,
+    slug: str,
+    tok_suffix: str,
+) -> None:
+    """Fuzz 500 path/token redactions and Kaggle dataset_sources slug invariants."""
+    fake_tok = "KGA" + "T_" + tok_suffix
+    raw = f"/home/{uname}/work/file.py /Users/{uname}/dev C:\\Users\\{uname}\\cfg {fake_tok}"
+    cleaned = corpus.anonymize_text(raw, extra_tokens=(uname,))
+    assert fake_tok not in cleaned
+    assert "/Users/" not in cleaned
+    assert f"C:\\Users\\{uname}" not in cleaned
+    assert uname.lower() not in cleaned.lower()
+
+    rec_a = corpus.make_record("spec", raw, "defect", "fixed", category="security", source="cli")
+    rec_b = corpus.make_record("spec", raw, "defect", "fixed", category="security", source="cli")
+    assert rec_a.fingerprint == rec_b.fingerprint
+
+    valid_ds = f"{uname}/{slug}"
+    assert run_on_kaggle.validate_dataset_sources((valid_ds,)) == (valid_ds,)
+    with pytest.raises(ValueError, match="user/slug"):
+        run_on_kaggle.validate_dataset_sources((slug,))
 
 
 def test_simultaneous_extreme_corner_550_files_and_backups(tmp_path: Path) -> None:

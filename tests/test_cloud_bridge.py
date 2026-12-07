@@ -311,3 +311,291 @@ def test_standalone_bridge_scripts_execute_outside_package(tmp_path: Path) -> No
             check=True,
         )
         assert "usage:" in proc.stdout.lower()
+
+
+def test_run_on_kaggle_dataset_sources_in_kernel_metadata(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--dataset <user/slug> populates dataset_sources in kernel-metadata.json and rejects bad slugs."""
+    kaggle_dir = tmp_path / ".kaggle"
+    kaggle_dir.mkdir()
+    (kaggle_dir / "kaggle.json").write_text(
+        json.dumps({"username": "alice", "key": "dummy"}),
+        encoding="utf-8",
+    )
+    script = tmp_path / "job.py"
+    script.write_text("print('ok')\n", encoding="utf-8")
+    job_dir = tmp_path / "job_meta"
+
+    monkeypatch.setattr(run_on_kaggle, "find_kaggle_command", lambda: ["kaggle"])
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if "status" in cmd:
+            return subprocess.CompletedProcess(cmd, returncode=0, stdout="complete", stderr="")
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    res = run_on_kaggle.run_kaggle_job(
+        script_path=script,
+        gpu=True,
+        title="cached-job",
+        kaggle_dir=kaggle_dir,
+        job_dir=job_dir,
+        poll_interval=0,
+        dataset_sources=("alice/crysta-critic-weights", "org/qwen-cache"),
+    )
+    assert res.returncode == 0
+    meta = json.loads((job_dir / "kernel-metadata.json").read_text(encoding="utf-8"))
+    assert meta["dataset_sources"] == ["alice/crysta-critic-weights", "org/qwen-cache"]
+    assert meta["enable_gpu"] == "true"
+
+    with pytest.raises(ValueError, match="user/slug"):
+        run_on_kaggle.run_kaggle_job(
+            script_path=script,
+            kaggle_dir=kaggle_dir,
+            job_dir=job_dir,
+            dataset_sources=("invalid-no-slash",),
+        )
+
+    parsed = run_on_kaggle.build_parser().parse_args(
+        ["job.py", "--dataset", "alice/crysta-critic-weights", "--dataset", "bob/models"]
+    )
+    assert parsed.datasets == ["alice/crysta-critic-weights", "bob/models"]
+
+
+def test_critic_gpu_ensemble_runs_concurrently_and_deduplicates_findings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--gpu-ensemble runs OpenRouter + Kaggle GPU concurrently, merges & deduplicates, while default stays fast."""
+    target = tmp_path / "solver.py"
+    target.write_text("def step(x: float) -> float:\n    return x\n", encoding="utf-8")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-dummy-key")
+
+    def fake_or_cascade(*args: Any, **kwargs: Any) -> tuple[str, str]:
+        return (
+            "qwen/qwen3-coder:free",
+            "1. Missing finite check: reject NaN/Inf at solver entry.\n"
+            "2. Unanchored PE baseline: anchor potential energy to lowest polygon vertex.",
+        )
+
+    gpu_calls: list[dict[str, Any]] = []
+
+    def fake_kaggle_gpu(*args: Any, **kwargs: Any) -> run_on_kaggle.KaggleJobResult:
+        gpu_calls.append(kwargs)
+        return run_on_kaggle.KaggleJobResult(
+            returncode=0,
+            status="complete",
+            kernel_id="alice/titan-gpu",
+            output_dir=tmp_path,
+            log_text=(
+                "=== KAGGLE CRITIC REPORT (qwen2.5-coder:32b) ===\n"
+                "1. Missing finite check: reject NaN/Inf at solver entry!\n"
+                "2. Zeno livelock: bound collision events per step with PGS remainder."
+            ),
+        )
+
+    monkeypatch.setattr(kaggle_critic, "run_openrouter_cascade", fake_or_cascade)
+    monkeypatch.setattr(kaggle_critic, "run_kaggle_job", fake_kaggle_gpu)
+
+    # Default mode (@titan-max) must stay OpenRouter-only and never invoke Kaggle GPU.
+    fast_res = kaggle_critic.run_critic([target])
+    assert fast_res.backend == "openrouter"
+    assert gpu_calls == []
+
+    # Ensemble mode (@titan-gpu) runs both concurrently and deduplicates overlapping finding #1.
+    ens_res = kaggle_critic.run_critic(
+        [target],
+        gpu_ensemble=True,
+        dataset_sources=("alice/crysta-critic-weights",),
+    )
+    assert "ensemble" in ens_res.backend
+    assert len(gpu_calls) == 1
+    assert gpu_calls[0]["gpu"] is True
+    assert gpu_calls[0]["dataset_sources"] == ("alice/crysta-critic-weights",)
+    assert ens_res.report.count("Missing finite check") == 1
+    assert "Unanchored PE baseline" in ens_res.report
+    assert "Zeno livelock" in ens_res.report
+    assert "OpenRouter + Kaggle-GPU" in ens_res.report
+
+    parsed = kaggle_critic.build_parser().parse_args(
+        ["--gpu-ensemble", "--dataset", "alice/crysta-critic-weights", str(target)]
+    )
+    assert parsed.gpu_ensemble is True
+    assert parsed.datasets == ["alice/crysta-critic-weights"]
+
+
+def test_run_on_kaggle_async_push_skips_polling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--async-push pushes the kernel and exits immediately without polling kernels status."""
+    kaggle_dir = tmp_path / ".kaggle"
+    kaggle_dir.mkdir()
+    (kaggle_dir / "kaggle.json").write_text(
+        json.dumps({"username": "alice", "key": "dummy"}),
+        encoding="utf-8",
+    )
+    script = tmp_path / "train.py"
+    script.write_text("print('async')\n", encoding="utf-8")
+    job_dir = tmp_path / "async_job"
+
+    monkeypatch.setattr(run_on_kaggle, "find_kaggle_command", lambda: ["kaggle"])
+    cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        cmds.append(cmd)
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="pushed", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    res = run_on_kaggle.run_kaggle_job(
+        script_path=script,
+        gpu=True,
+        title="async-train",
+        kaggle_dir=kaggle_dir,
+        job_dir=job_dir,
+        async_push=True,
+    )
+    assert res.returncode == 0
+    assert res.status == "pushed_async"
+    assert len(cmds) == 1
+    assert "push" in cmds[0]
+    assert all("status" not in c for c in cmds)
+
+    parsed = run_on_kaggle.build_parser().parse_args(["train.py", "--async-push", "--gpu"])
+    assert parsed.async_push is True
+    assert parsed.gpu is True
+
+
+def test_critic_gpu_ensemble_falls_back_to_7b_cpu_on_queue_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When T4 GPUs queue >120s in ensemble mode, Kaggle leg falls back to 7B CPU and merges findings."""
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("KAGGLE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("KAGGLE_USERNAME", raising=False)
+    monkeypatch.delenv("KAGGLE_KEY", raising=False)
+    monkeypatch.delenv("KAGGLE_API_TOKEN", raising=False)
+
+    titan_dir = tmp_path / ".titan-verify"
+    titan_dir.mkdir()
+    (titan_dir / "corpus_state.json").write_text(
+        json.dumps({"published_dataset_id": "alice/crysta-critic-weights"}),
+        encoding="utf-8",
+    )
+
+    target = tmp_path / "solver.py"
+    target.write_text("def step(x: float) -> float:\n    return x\n", encoding="utf-8")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-dummy-key")
+
+    def fake_or_cascade(*args: Any, **kwargs: Any) -> tuple[str, str]:
+        return ("qwen/qwen3-coder:free", "1. Missing NaN guard: reject non-finite inputs.")
+
+    calls: list[tuple[bool, int, Any]] = []
+
+    def fake_kaggle(
+        *args: Any,
+        gpu: bool = False,
+        gpu_queue_timeout: int = 120,
+        dataset_sources: Any = None,
+        **kwargs: Any,
+    ) -> run_on_kaggle.KaggleJobResult:
+        calls.append((gpu, gpu_queue_timeout, dataset_sources))
+        if gpu:
+            return run_on_kaggle.KaggleJobResult(
+                returncode=2,
+                status="gpu_queue_timeout",
+                kernel_id="alice/titan-gpu",
+                output_dir=tmp_path,
+                log_text="",
+            )
+        return run_on_kaggle.KaggleJobResult(
+            returncode=0,
+            status="complete",
+            kernel_id="alice/titan-cpu",
+            output_dir=tmp_path,
+            log_text="=== KAGGLE CRITIC REPORT (qwen2.5-coder:7b) ===\n1. Missing NaN guard: reject non-finite inputs!\n2. Off-by-one loop bound: verify <= vs <.",
+        )
+
+    monkeypatch.setattr(kaggle_critic, "run_openrouter_cascade", fake_or_cascade)
+    monkeypatch.setattr(kaggle_critic, "run_kaggle_job", fake_kaggle)
+
+    ens_res = kaggle_critic.run_critic([target], gpu_ensemble=True)
+    assert calls == [
+        (True, 120, ("alice/crysta-critic-weights",)),
+        (False, 120, ("alice/crysta-critic-weights",)),
+    ]
+    assert "ensemble" in ens_res.backend
+    assert ens_res.report.count("Missing NaN guard") == 1
+    assert "Off-by-one loop bound" in ens_res.report
+
+
+def test_boundary_slug_bundle_limits_and_critic_prompt_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify exact boundary invariants for slug length, bundle limits, CLI lookup, stdin spec, and prompt budgets."""
+    from types import SimpleNamespace
+
+    assert len(run_on_kaggle.sanitize_slug("a" * 60)) == 50
+
+    import importlib.util as imp_util
+    import os as std_os
+
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "which", lambda cmd: None)
+        mp.setattr(imp_util, "find_spec", lambda name: None)
+        mp.setattr("titan_verify.run_on_kaggle.os", SimpleNamespace(name="nt", environ=std_os.environ))
+        mp.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        fake_bin = tmp_path / ".local" / "bin"
+        fake_bin.mkdir(parents=True)
+        (fake_bin / "kaggle.exe").write_text("", encoding="utf-8")
+        assert run_on_kaggle.find_kaggle_command() == [str(fake_bin / "kaggle.exe")]
+
+    bundle_dir = tmp_path / "b_limits"
+    bundle_dir.mkdir()
+    (bundle_dir / "a.txt").write_text("a" * 512, encoding="utf-8")
+    (bundle_dir / "b.txt").write_text("b" * 512, encoding="utf-8")
+    exact_res = run_on_kaggle.build_tar_gz_bundle(bundle_dir, max_bytes=256, max_files=2)
+    assert exact_res.raw_bytes == 1024
+    assert len(exact_res.files) == 2
+    with pytest.raises(ValueError, match="Uncompressed bundle"):
+        run_on_kaggle.build_tar_gz_bundle(bundle_dir, max_bytes=255, max_files=2)
+    (bundle_dir / "c.txt").write_text("1", encoding="utf-8")
+    with pytest.raises(ValueError, match="file count"):
+        run_on_kaggle.build_tar_gz_bundle(bundle_dir, max_bytes=1024, max_files=2)
+
+    assert kaggle_critic.DEFAULT_OPENROUTER_MODEL == "qwen/qwen3-coder:free"
+    monkeypatch.setattr(sys, "stdin", io.StringIO("Stdin Spec Invariant"))
+    assert kaggle_critic._resolve_spec_text("-", None) == "Stdin Spec Invariant"
+
+    # Exact prompt budget boundary: total_chars == file_budget with asymmetric files avoids truncation.
+    spec_text = "S" * 100
+    spec_section_len = len(f"=== SPECIFICATION ===\n{spec_text}\n\n")
+    file_budget = 2500 - spec_section_len
+    f_exact_big = tmp_path / "exact_big.py"
+    f_exact_tiny = tmp_path / "exact_tiny.py"
+    f_exact_big.write_text("X" * (file_budget - 10), encoding="utf-8")
+    f_exact_tiny.write_text("T" * 10, encoding="utf-8")
+    p_exact, _ = kaggle_critic.build_multi_file_prompt(
+        [f_exact_big, f_exact_tiny], max_total_chars=2500, spec_text=spec_text
+    )
+    assert "TRUNCATED BY CRITIC BUDGET" not in p_exact
+
+    # Over file_budget by 10 chars must truncate even though total_chars < max_total_chars + len(spec_section).
+    f_over = tmp_path / "over.py"
+    f_over.write_text("Q" * (file_budget + 10), encoding="utf-8")
+    p_over, _ = kaggle_critic.build_multi_file_prompt([f_over], max_total_chars=2500, spec_text=spec_text)
+    assert "TRUNCATED BY CRITIC BUDGET" in p_over
+
+    f_small = tmp_path / "small.py"
+    f_large = tmp_path / "large.py"
+    f_small.write_text("Y" * (file_budget // 2), encoding="utf-8")
+    f_large.write_text("Z" * (file_budget + 200), encoding="utf-8")
+    p_split, _ = kaggle_critic.build_multi_file_prompt([f_small, f_large], max_total_chars=2500, spec_text=spec_text)
+    assert f"=== FILE: {f_small.name} ===\n{'Y' * (file_budget // 2)}" in p_split
+    assert "TRUNCATED BY CRITIC BUDGET" in p_split

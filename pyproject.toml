@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "titan-verify"
-version = "0.6.0"
-description = "Cross-platform verification protocol, AST symbol mapper, local-first runner, mutation checker, and critic bridge."
+version = "0.6.2"
+description = "Cross-platform verification protocol, AST symbol mapper, local-first runner, mutation checker, GPU ensemble critic, and QLoRA trainer."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -59,6 +59,8 @@ titan-critic = "titan_verify.kaggle_critic:main"
 titan-map = "titan_verify.repo_map:main"
 titan-check = "titan_verify.local_runner:main"
 titan-mutate = "titan_verify.mutator:main"
+titan-corpus = "titan_verify.corpus:main"
+titan-train = "titan_verify.gpu_trainer:main"
 
 [project.urls]
 Homepage = "https://github.com/Happyverma-create/titan-verify"

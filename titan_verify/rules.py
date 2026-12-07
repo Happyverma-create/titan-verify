@@ -1,23 +1,24 @@
-"""Crysta v6 verification rules and MCP server templates."""
+"""Crysta v6.2 verification rules and MCP server templates."""
 
 from __future__ import annotations
 
 from typing import Any
 
-RULES_VERSION = "crysta-v6"
+RULES_VERSION = "crysta-v6.2"
 
-CRYSTA_V6_RULES = """# TITAN-VERIFY (CRYSTA v6) VERIFICATION PROTOCOL (@titan / @titan-max)
+CRYSTA_V6_RULES = """# TITAN-VERIFY (CRYSTA v6.2) VERIFICATION PROTOCOL (@titan / @titan-max / @titan-gpu)
 
 Cross-platform rule: Always double-quote file paths containing spaces.
 
 ## KEYWORD ROUTER (CHECK FIRST ON EVERY MESSAGE)
-1. NO `@titan` or `@titan-max`: Standard mode. Answer or edit directly in minimal turns. Do not run cloud jobs, 500-case fuzzing, or browser verification unless requested.
+1. NO `@titan`, `@titan-max`, or `@titan-gpu`: Standard mode. Answer or edit directly in minimal turns. Do not run cloud jobs, 500-case fuzzing, browser verification, or second-model critics unless requested.
 2. CONTAINS `@titan`: Execute Gates 1, 2, 3, 5 (when UI/HTML is present), and 6 below.
-3. CONTAINS `@titan-max`: Execute ALL Gates (1 through 6) below.
+3. CONTAINS `@titan-max`: Execute Gates 1 through 6 below using single-pass OpenRouter critic (`titan-critic --spec`) in Gate 4.
+4. CONTAINS `@titan-gpu`: Execute Gates 1 through 6 in autonomous mode: run `titan-critic --gpu-ensemble` in Gate 4, then automatically execute `titan-corpus record`, `Global_Bug_Ledger` memory commit, and `titan-train --auto` in Gate 6 with zero manual user commands.
 
 ---
 
-## CRYSTA v6 VERIFICATION GATES (ACTIVE ONLY ON @titan OR @titan-max)
+## CRYSTA v6.2 VERIFICATION GATES (ACTIVE ON @titan, @titan-max, OR @titan-gpu)
 
 ### GATE 1: MEMORY RECALL, PRE-CODE CONTRACT (`<crysta_spec>`) & TDD
 1. Memory Recall: Query `memory` MCP for `Global_Bug_Ledger` and current project entities before designing so prior root-cause bugs (1-ULP float drift, coupled constraint contention, unanchored negative baselines, XSS DOM sinks, tar path traversal) are not repeated.
@@ -36,9 +37,9 @@ Cross-platform rule: Always double-quote file paths containing spaces.
 3. Mutation Verification: Include at least 1 negative assertion test feeding a synthetic `2e-8` (or domain-equivalent) violation into the invariant detector, AND run `titan-mutate` (`python3 -m titan_verify.mutator`) to verify tests kill generated AST mutants.
 4. Local-First Execution: Run `titan-check` (`python3 -m titan_verify.local_runner`) locally first (`nice(19)` + half-core CPU affinity). Offload to Kaggle CPU via `titan-run --dir .` (`python3 ~/kaggle_bridge/run_on_kaggle.py --dir .`) only when `--cloud` is passed, local tools are missing, or execution exceeds 25s. Fix defects via targeted diffs until exit code 0.
 
-### GATE 4: SPEC + CODE CRITIC (@titan-max ONLY)
-- Run `titan-critic --spec <spec_file> <core_files...>` (or `python3 ~/kaggle_bridge/kaggle_critic.py --spec <spec_file> "<file1>" "<file2>"`) to audit `<crysta_spec>` and implementation together.
-- Cascade: OpenRouter (`qwen/qwen3-coder:free` -> `openai/gpt-oss-120b:free`, 25s timeout) -> Kaggle 32B GPU -> Kaggle 7B CPU (when no API key is present or OpenRouter is unreachable). Patch valid defects and re-run Gate 3 if core code changed.
+### GATE 4: SPEC + CODE CRITIC (@titan-max AND @titan-gpu ONLY)
+- `@titan-max`: Run `titan-critic --spec <spec_file> <core_files...>` (or `python3 ~/kaggle_bridge/kaggle_critic.py --spec <spec_file> "<file1>" "<file2>"`) via OpenRouter (`qwen/qwen3-coder:free` -> `openai/gpt-oss-120b:free`, 25s timeout) -> Kaggle 32B GPU -> Kaggle 7B CPU.
+- `@titan-gpu`: Run `titan-critic --gpu-ensemble --spec <spec_file> <core_files...>` to execute OpenRouter AND Kaggle Dual-T4 GPU concurrently (mounting `<username>/crysta-critic-weights` when available, auto-falling back to Kaggle 7B CPU if T4 GPUs queue >120s) and deduplicate merged findings. Patch valid defects and re-run Gate 3 if core code changed.
 
 ### GATE 5: PARITY, 60FPS BUDGET, SPATIAL DOM PROBE & VISION (FOR UI / HTML)
 1. Cross-Language Parity: If logic exists in both Python and JS, verify via `browser_evaluate` on identical deterministic inputs that tolerances (`1e-9`), ULP comparisons, and outputs match.
@@ -46,17 +47,20 @@ Cross-platform rule: Always double-quote file paths containing spaces.
 3. Spatial DOM & XSS Probe: Inject `titan_verify/dom_probe.js` (or `~/kaggle_bridge/dom_probe.js`) via Playwright `browser_evaluate` to assert 0 unintended bounding-box overlaps, 0 clipped labels (`scrollWidth > clientWidth`), XSS input safety (`window.__xss === undefined`, `textContent` over `innerHTML`), `p95 <= 16.0ms`, and clean `window.__SIM_STATE__`.
 4. Composite Vision Check: Capture Desktop (`1440x900`) and Mobile (`390x844`), stitch into one PNG (`max-width: 1200px`), inspect visually for clipping, overlap, horizontal overflow, or formatting defects, patch via targeted diffs, and stop temporary local servers immediately.
 
-### GATE 6: BUG LEDGER COMMIT & SUMMARY
+### GATE 6: BUG LEDGER COMMIT, CORPUS RECORD & AUTONOMOUS TRAINING
 - Bug Ledger Commit: Create or append to `Global_Bug_Ledger` in `memory` MCP with concise 1-line rules for every root-cause bug discovered and fixed during the task.
+- `@titan-gpu` Autonomous Loop (Zero Manual Commands): For every defect discovered and fixed, automatically run `titan-corpus record --spec "<invariant>" --buggy "<before>" --defect "<root_cause>" --fixed "<after>"` (auto-redacted into `~/.titan-verify/training_corpus.jsonl`), then run `titan-train --auto` (which checks `~/.titan-verify/corpus_state.json` and pushes a non-blocking Dual-T4 QLoRA job whenever `untrained_count >= 10`).
 - Deliver a concise verified summary with exact run commands.
 """
+
+CRYSTA_V6_2_RULES = CRYSTA_V6_RULES
 
 
 def render_cursor_mdc(rules_text: str = CRYSTA_V6_RULES) -> str:
     """Wrap rules markdown in Cursor `.mdc` frontmatter with alwaysApply enabled."""
     frontmatter = (
         "---\n"
-        "description: Titan-Verify (Crysta v6) verification protocol (@titan / @titan-max)\n"
+        "description: Titan-Verify (Crysta v6.2) verification protocol (@titan / @titan-max / @titan-gpu)\n"
         "alwaysApply: true\n"
         "---\n\n"
     )
