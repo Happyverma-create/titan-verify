@@ -31,9 +31,9 @@ DEFAULT_OPENROUTER_MODELS: tuple[str, ...] = (
 )
 
 DEFAULT_NVIDIA_MODELS: tuple[str, ...] = (
-    "moonshotai/kimi-k3.1-pro",
-    "deepseek-ai/deepseek-v4-flash",
-    "openai/gpt-oss-120b",
+    "mistralai/mistral-large-4-1t-a52b",
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "nvidia/nemotron-3-ultra-550b-a55b",
 )
 
 VERIFICATION_AXES: dict[str, str] = {
@@ -187,7 +187,7 @@ def _post_chat(
     model: str,
     system_prompt: str,
     user_prompt: str,
-    timeout_s: int = 60,
+    timeout_s: int = 120,
     temperature: float = 0.1,
 ) -> str:
     """Issue an OpenAI-compatible chat completion request."""
