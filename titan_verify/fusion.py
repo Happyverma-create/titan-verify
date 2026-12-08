@@ -203,11 +203,27 @@ def build_premortem_checklist(spec: str) -> list[str]:
     return checks
 
 
+def _load_keyfile(path: Path | None = None) -> dict[str, str]:
+    """Load KEY=VALUE pairs from ~/.titan-verify/keys.env for GUI agent shells."""
+    kf = path or (Path.home() / ".titan-verify" / "keys.env")
+    if not kf.is_file():
+        return {}
+    out: dict[str, str] = {}
+    for line in kf.read_text(encoding="utf-8", errors="ignore").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
 def _active_candidates() -> list[Candidate]:
     """Build an interleaved list of (provider, model) candidates for all configured API keys."""
     per_provider: list[list[Candidate]] = []
+    saved = _load_keyfile()
     for spec in PROVIDERS:
-        key = os.environ.get(spec.env_var, "").strip()
+        key = os.environ.get(spec.env_var, "").strip() or saved.get(spec.env_var, "").strip()
         if key:
             per_provider.append(
                 [

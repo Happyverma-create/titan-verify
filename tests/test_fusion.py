@@ -63,3 +63,19 @@ def test_proven_red_team_failure_blocks_approval_and_logs_corpus(tmp_path: Path,
     assert report.approved is False
     assert "zero division" in report.proven_red_team_failures[0]
     assert corpus.exists()
+
+
+def test_rules_include_intelligence_mode() -> None:
+    rules_text = Path("titan_verify/rules.py").read_text(encoding="utf-8")
+    assert "@intelligence" in rules_text
+    assert "titan-fusion" in rules_text
+
+
+def test_keyfile_loader_reads_saved_keys(tmp_path: Path) -> None:
+    from titan_verify.fusion import _load_keyfile
+
+    kf = tmp_path / "keys.env"
+    kf.write_text('NVIDIA_API_KEY="nvapi-abc"\n# comment\nGROQ_API_KEY=gsk_123\n', encoding="utf-8")
+    loaded = _load_keyfile(kf)
+    assert loaded["NVIDIA_API_KEY"] == "nvapi-abc"
+    assert loaded["GROQ_API_KEY"] == "gsk_123"

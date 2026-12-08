@@ -51,6 +51,13 @@ Cross-platform rule: Always double-quote file paths containing spaces.
 - Bug Ledger Commit: Create or append to `Global_Bug_Ledger` in `memory` MCP with concise 1-line rules for every root-cause bug discovered and fixed during the task.
 - `@titan-gpu` Autonomous Loop (Zero Manual Commands): For every defect discovered and fixed, automatically run `titan-corpus record --spec "<invariant>" --buggy "<before>" --defect "<root_cause>" --fixed "<after>"` (auto-redacted into `~/.titan-verify/training_corpus.jsonl`), then run `titan-train --auto` (which checks `~/.titan-verify/corpus_state.json` and pushes a non-blocking Dual-T4 QLoRA job whenever `untrained_count >= 10`).
 - Deliver a concise verified summary with exact run commands.
+
+
+### @intelligence (Frixion v7 — Copilot Fusion + Executable Red-Team)
+- Strict superset of `@titan-gpu` (inherits Gates 1-6, Kaggle Dual-T4 ensemble, corpus logging, and auto-QLoRA).
+- **Gate 0 (Pre-Mortem):** Before editing code, list input shapes/boundaries, Docker/environment parity, and host RAM/timeout caps.
+- **Gate 4 (Copilot Fusion + Red-Team):** After `titan-check` passes, run `titan-fusion <target> --spec '<concise spec>' --gpu --corpus ~/.titan-verify/training_corpus.jsonl` (omit `--gpu` if Kaggle is unavailable).
+- **Execution-Grounded Fix Loop:** Fix all `proven_red_team_failures` first, then `arbiter_patch_plan` items, and re-run `titan-fusion` until `approved` is `true` (exit code 0).
 """
 
 CRYSTA_V6_2_RULES = CRYSTA_V6_RULES
