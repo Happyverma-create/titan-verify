@@ -11,7 +11,10 @@ import argparse
 import concurrent.futures
 import json
 import os
-import resource
+try:
+    import resource
+except ImportError:
+    resource = None  # type: ignore[assignment]
 import subprocess
 import sys
 import tempfile
@@ -62,7 +65,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         name="groq",
         env_var="GROQ_API_KEY",
         url="https://api.groq.com/openai/v1/chat/completions",
-        models=("openai/gpt-oss-120b", "llama-3.3-70b-versatile"),
+        models=("openai/gpt-oss-120b",),
         timeout_s=30,
     ),
 )
@@ -232,9 +235,12 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     start = cleaned.find("{")
     end = cleaned.rfind("}")
     if start != -1 and end != -1 and end > start:
-        return dict(json.loads(cleaned[start : end + 1]))
-    approved = "APPROVED: ZERO FLAWS" in text.upper()
-    return {"approved": approved, "defects": [] if approved else [text[:240]]}
+        try:
+            return dict(json.loads(cleaned[start : end + 1]))
+        except json.JSONDecodeError:
+            pass
+    approved = cleaned.upper().startswith("APPROVED: ZERO FLAWS")
+    return {"approved": approved, "defects": [] if approved else [cleaned[:240]]}
 
 
 def _extract_python_code(text: str) -> str:
@@ -259,6 +265,7 @@ def _post_chat_single(
     payload = {
         "model": cand.model,
         "temperature": temperature,
+        "max_tokens": 1200,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -322,7 +329,7 @@ def _run_capped_subprocess(
         capture_output=True,
         text=True,
         timeout=timeout_s,
-        preexec_fn=_set_limits if sys.platform.startswith("linux") else None,
+        preexec_fn=_set_limits if (resource is not None and sys.platform.startswith("linux")) else None,
         check=False,
     )
 
@@ -476,7 +483,7 @@ def run_fusion_tournament(
         ]
         rt_futs = []
         if enable_red_team and candidates:
-            rt_count = min(2, len({c.provider for c in candidates}))
+            rt_count = 1
             for rt_idx in range(rt_count):
                 rt_futs.append(
                     pool.submit(
