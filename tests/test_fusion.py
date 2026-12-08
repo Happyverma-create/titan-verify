@@ -79,3 +79,31 @@ def test_keyfile_loader_reads_saved_keys(tmp_path: Path) -> None:
     loaded = _load_keyfile(kf)
     assert loaded["NVIDIA_API_KEY"] == "nvapi-abc"
     assert loaded["GROQ_API_KEY"] == "gsk_123"
+
+
+def test_null_content_triggers_failover() -> None:
+    import io
+    import json
+
+    reset_circuit_breaker()
+    c1 = Candidate("nvidia-nim", "https://example.com", "k1", "m1", 10)
+    c2 = Candidate("cohere", "https://example.com", "k2", "m2", 10)
+    responses = [
+        {"choices": [{"finish_reason": "length", "message": {"content": None}}]},
+        {"choices": [{"finish_reason": "stop", "message": {"content": '{"approved": true, "defects": []}'}}]},
+    ]
+
+    class FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def fake_urlopen(*_args, **_kwargs):
+        return FakeResp(json.dumps(responses.pop(0)).encode("utf-8"))
+
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        used, content = _post_chat_with_failover([c1, c2], "sys", "usr")
+    assert used.provider == "cohere"
+    assert '"approved": true' in content

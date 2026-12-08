@@ -281,7 +281,7 @@ def _post_chat_single(
     payload = {
         "model": cand.model,
         "temperature": temperature,
-        "max_tokens": 1200,
+        "max_tokens": 4096,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -290,7 +290,7 @@ def _post_chat_single(
     headers = {
         "Authorization": f"Bearer {cand.api_key}",
         "Content-Type": "application/json",
-        "User-Agent": "titan-verify/0.7.0",
+        "User-Agent": "titan-verify/0.7.2",
     }
     if cand.provider == "openrouter":
         headers["HTTP-Referer"] = "[https://github.com/titan-verify](https://github.com/titan-verify)"
@@ -304,7 +304,20 @@ def _post_chat_single(
     )
     with urllib.request.urlopen(req, timeout=cand.timeout_s) as resp:
         body = json.loads(resp.read().decode("utf-8"))
-    return str(body["choices"][0]["message"]["content"]).strip()
+    choice = body["choices"][0]
+    finish = choice.get("finish_reason", "unknown")
+    raw_content = choice["message"].get("content")
+    if isinstance(raw_content, list):
+        raw_content = "".join(
+            str(part.get("text", "")) for part in raw_content if isinstance(part, dict)
+        )
+    content = raw_content.strip() if isinstance(raw_content, str) else ""
+    if not content:
+        raise ValueError(f"Empty/null content (finish_reason={finish})")
+    cleaned_check = content.replace("```json", "").replace("```", "").strip()
+    if finish == "length" and cleaned_check.startswith("{") and not cleaned_check.endswith("}"):
+        raise ValueError("Truncated JSON output (finish_reason=length)")
+    return content
 
 
 def _post_chat_with_failover(
