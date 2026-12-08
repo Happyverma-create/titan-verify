@@ -39,31 +39,10 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         url="https://integrate.api.nvidia.com/v1/chat/completions",
         models=(
             "mistralai/mistral-large-4-1t-a52b",
-            "nvidia/nemotron-3.5-lightning-30b-a3b",
             "nvidia/nemotron-3-ultra-550b-a55b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
         ),
         timeout_s=75,
-    ),
-    ProviderSpec(
-        name="gemini",
-        env_var="GEMINI_API_KEY",
-        url="https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-        models=("gemini-2.5-flash", "gemini-2.5-pro"),
-        timeout_s=45,
-    ),
-    ProviderSpec(
-        name="groq",
-        env_var="GROQ_API_KEY",
-        url="https://api.groq.com/openai/v1/chat/completions",
-        models=("openai/gpt-oss-120b", "llama-3.3-70b-versatile"),
-        timeout_s=30,
-    ),
-    ProviderSpec(
-        name="mistral",
-        env_var="MISTRAL_API_KEY",
-        url="https://api.mistral.ai/v1/chat/completions",
-        models=("codestral-latest", "mistral-large-latest"),
-        timeout_s=45,
     ),
     ProviderSpec(
         name="cohere",
@@ -73,22 +52,18 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         timeout_s=45,
     ),
     ProviderSpec(
-        name="openrouter",
-        env_var="OPENROUTER_API_KEY",
-        url="https://openrouter.ai/api/v1/chat/completions",
-        models=(
-            "nvidia/nemotron-3-ultra-550b-a55b:free",
-            "nvidia/nemotron-3.5-lightning:free",
-            "openrouter/free",
-        ),
-        timeout_s=60,
-    ),
-    ProviderSpec(
         name="requesty",
         env_var="REQUESTY_API_KEY",
         url="https://router.requesty.ai/v1/chat/completions",
         models=("google/gemma-4-31b-it", "nvidia/nemotron-3-ultra-550b-a55b"),
         timeout_s=45,
+    ),
+    ProviderSpec(
+        name="groq",
+        env_var="GROQ_API_KEY",
+        url="https://api.groq.com/openai/v1/chat/completions",
+        models=("openai/gpt-oss-120b", "llama-3.3-70b-versatile"),
+        timeout_s=30,
     ),
 )
 
@@ -292,6 +267,7 @@ def _post_chat_single(
     headers = {
         "Authorization": f"Bearer {cand.api_key}",
         "Content-Type": "application/json",
+        "User-Agent": "titan-verify/0.7.0",
     }
     if cand.provider == "openrouter":
         headers["HTTP-Referer"] = "[https://github.com/titan-verify](https://github.com/titan-verify)"
@@ -320,10 +296,12 @@ def _post_chat_with_failover(
         if _is_tripped(cand.provider, cand.model):
             continue
         try:
+            print(f"[fusion] -> {cand.provider}/{cand.model}", file=sys.stderr, flush=True)
             content = _post_chat_single(cand, system_prompt, user_prompt, temperature=temperature)
             return cand, content
         except (urllib.error.URLError, TimeoutError, KeyError, ValueError, OSError) as exc:
             _trip_model(cand.provider, cand.model)
+            print(f"[fusion] !! {cand.provider}/{cand.model} failed ({exc}), switching...", file=sys.stderr, flush=True)
             errors.append(f"{cand.provider}/{cand.model}: {exc}")
     raise RuntimeError("All failover candidates exhausted: " + " | ".join(errors or ["no API keys set"]))
 
