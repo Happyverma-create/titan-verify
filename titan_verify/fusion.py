@@ -51,7 +51,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         name="cohere",
         env_var="COHERE_API_KEY",
         url="https://api.cohere.ai/compatibility/v1/chat/completions",
-        models=("command-a-plus-05-2026", "command-a-03-2025"),
+        models=("command-a-03-2025", "command-a-plus-05-2026"),
         timeout_s=45,
     ),
     ProviderSpec(
@@ -290,7 +290,7 @@ def _post_chat_single(
     headers = {
         "Authorization": f"Bearer {cand.api_key}",
         "Content-Type": "application/json",
-        "User-Agent": "titan-verify/0.7.2",
+        "User-Agent": "titan-verify/0.7.3",
     }
     if cand.provider == "openrouter":
         headers["HTTP-Referer"] = "[https://github.com/titan-verify](https://github.com/titan-verify)"
@@ -314,9 +314,8 @@ def _post_chat_single(
     content = raw_content.strip() if isinstance(raw_content, str) else ""
     if not content:
         raise ValueError(f"Empty/null content (finish_reason={finish})")
-    cleaned_check = content.replace("```json", "").replace("```", "").strip()
-    if finish == "length" and cleaned_check.startswith("{") and not cleaned_check.endswith("}"):
-        raise ValueError("Truncated JSON output (finish_reason=length)")
+    if finish == "length":
+        raise ValueError("Truncated output (finish_reason=length)")
     return content
 
 
@@ -325,6 +324,7 @@ def _post_chat_with_failover(
     system_prompt: str,
     user_prompt: str,
     temperature: float = 0.1,
+    require_json: bool = False,
 ) -> tuple[Candidate, str]:
     """Try candidates in order; trip circuit breaker and fail over on 429/410/5xx/timeout."""
     errors: list[str] = []
@@ -334,6 +334,20 @@ def _post_chat_with_failover(
         try:
             print(f"[fusion] -> {cand.provider}/{cand.model}", file=sys.stderr, flush=True)
             content = _post_chat_single(cand, system_prompt, user_prompt, temperature=temperature)
+            if require_json:
+                _cleaned = content.strip()
+                if "```" in _cleaned:
+                    for _part in _cleaned.split("```"):
+                        _cj = _part.removeprefix("json").strip()
+                        if _cj.startswith("{") and _cj.endswith("}"):
+                            _cleaned = _cj
+                            break
+                _s, _e = _cleaned.find("{"), _cleaned.rfind("}")
+                if _s == -1 or _e <= _s:
+                    raise ValueError("Model returned non-JSON prose instead of strict JSON")
+                _parsed = json.loads(_cleaned[_s : _e + 1])
+                if not isinstance(_parsed, dict) or "approved" not in _parsed:
+                    raise ValueError("JSON response missing required approved field")
             return cand, content
         except (urllib.error.URLError, TimeoutError, KeyError, ValueError, OSError) as exc:
             _trip_model(cand.provider, cand.model)
@@ -379,7 +393,7 @@ def _query_axis_verifier(
                 "Set approved=true only when zero concrete defects remain."
             ),
             user_prompt=f"Axis: {axis}\nDirective: {axis_prompt}\n\nCode/Diff:\n{code_context}",
-        )
+        require_json=True,)
         parsed = _extract_json_object(content)
         return VerifierResult(
             provider=used.provider,
