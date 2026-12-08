@@ -1,8 +1,8 @@
-"""Frixion v7 (@intelligence): Test-Time Compute Reasoning Engine.
+"""Frixion v7 (@intelligence): 7-Provider Failover & Test-Time Compute Engine.
 
-Combines Gate 0 Pre-Mortem, Executable Red-Team Counterexample Synthesis,
-Dual-Provider BoN-MAV (OpenRouter + NVIDIA NIM), Kaggle Dual-T4 GPU critique,
-and an Execution-Grounded Arbiter with Linux RLIMIT_AS memory safety.
+Supports NVIDIA NIM, Google Gemini (OpenAI-compat), Groq, Mistral, Cohere,
+OpenRouter, and Requesty with automatic circuit-breaker failover on
+rate limits (429), retired models (410/404), server errors (5xx), or timeouts.
 """
 
 from __future__ import annotations
@@ -15,25 +15,81 @@ import resource
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-NVIDIA_NIM_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 
-DEFAULT_OPENROUTER_MODELS: tuple[str, ...] = (
-    "nvidia/nemotron-3-ultra-550b-a55b:free",
-    "nvidia/nemotron-3.5-lightning:free",
-    "openrouter/free",
-)
+@dataclass(frozen=True)
+class ProviderSpec:
+    name: str
+    env_var: str
+    url: str
+    models: tuple[str, ...]
+    timeout_s: int = 45
 
-DEFAULT_NVIDIA_MODELS: tuple[str, ...] = (
-    "mistralai/mistral-large-4-1t-a52b",
-    "nvidia/nemotron-3.5-lightning-30b-a3b",
-    "nvidia/nemotron-3-ultra-550b-a55b",
+
+PROVIDERS: tuple[ProviderSpec, ...] = (
+    ProviderSpec(
+        name="nvidia-nim",
+        env_var="NVIDIA_API_KEY",
+        url="https://integrate.api.nvidia.com/v1/chat/completions",
+        models=(
+            "mistralai/mistral-large-4-1t-a52b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "nvidia/nemotron-3-ultra-550b-a55b",
+        ),
+        timeout_s=75,
+    ),
+    ProviderSpec(
+        name="gemini",
+        env_var="GEMINI_API_KEY",
+        url="https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        models=("gemini-2.5-flash", "gemini-2.5-pro"),
+        timeout_s=45,
+    ),
+    ProviderSpec(
+        name="groq",
+        env_var="GROQ_API_KEY",
+        url="https://api.groq.com/openai/v1/chat/completions",
+        models=("openai/gpt-oss-120b", "llama-3.3-70b-versatile"),
+        timeout_s=30,
+    ),
+    ProviderSpec(
+        name="mistral",
+        env_var="MISTRAL_API_KEY",
+        url="https://api.mistral.ai/v1/chat/completions",
+        models=("codestral-latest", "mistral-large-latest"),
+        timeout_s=45,
+    ),
+    ProviderSpec(
+        name="cohere",
+        env_var="COHERE_API_KEY",
+        url="https://api.cohere.ai/compatibility/v1/chat/completions",
+        models=("command-a-plus-05-2026", "command-a-03-2025"),
+        timeout_s=45,
+    ),
+    ProviderSpec(
+        name="openrouter",
+        env_var="OPENROUTER_API_KEY",
+        url="https://openrouter.ai/api/v1/chat/completions",
+        models=(
+            "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "nvidia/nemotron-3.5-lightning:free",
+            "openrouter/free",
+        ),
+        timeout_s=60,
+    ),
+    ProviderSpec(
+        name="requesty",
+        env_var="REQUESTY_API_KEY",
+        url="https://router.requesty.ai/v1/chat/completions",
+        models=("google/gemma-4-31b-it", "nvidia/nemotron-3-ultra-550b-a55b"),
+        timeout_s=45,
+    ),
 )
 
 VERIFICATION_AXES: dict[str, str] = {
@@ -87,11 +143,37 @@ KEYWORD_ROUTES: dict[str, list[str]] = {
     ],
 }
 
+_TRIPPED_LOCK = threading.Lock()
+_TRIPPED_MODELS: set[tuple[str, str]] = set()
+
+
+def reset_circuit_breaker() -> None:
+    """Clear tripped models (primarily for tests or long-running daemons)."""
+    with _TRIPPED_LOCK:
+        _TRIPPED_MODELS.clear()
+
+
+def _is_tripped(provider: str, model: str) -> bool:
+    with _TRIPPED_LOCK:
+        return (provider, model) in _TRIPPED_MODELS
+
+
+def _trip_model(provider: str, model: str) -> None:
+    with _TRIPPED_LOCK:
+        _TRIPPED_MODELS.add((provider, model))
+
+
+@dataclass(frozen=True)
+class Candidate:
+    provider: str
+    url: str
+    api_key: str
+    model: str
+    timeout_s: int
+
 
 @dataclass(frozen=True)
 class VerifierResult:
-    """Single-axis verification output from one provider/model or local critic."""
-
     provider: str
     axis: str
     model: str
@@ -103,8 +185,6 @@ class VerifierResult:
 
 @dataclass(frozen=True)
 class RedTeamResult:
-    """Executable adversarial counterexample result."""
-
     provider: str
     model: str
     reproducer_code: str
@@ -117,8 +197,6 @@ class RedTeamResult:
 
 @dataclass(frozen=True)
 class FusionReport:
-    """Aggregated Frixion v7 (@intelligence) reasoning and verification verdict."""
-
     approved: bool
     approval_ratio: float
     premortem_checks: list[str]
@@ -130,12 +208,10 @@ class FusionReport:
 
 
 def resolve_route(keyword: str) -> list[str]:
-    """Return ordered execution gates for a router keyword."""
     return list(KEYWORD_ROUTES.get(keyword.strip().lower(), []))
 
 
 def build_premortem_checklist(spec: str) -> list[str]:
-    """Gate 0: Deterministic baseline pre-mortem checklist."""
     checks = [
         "Verify all input shapes, types, and empty/boundary conditions.",
         "Confirm fresh Docker/environment parity with no host-only paths.",
@@ -149,8 +225,28 @@ def build_premortem_checklist(spec: str) -> list[str]:
     return checks
 
 
+def _active_candidates() -> list[Candidate]:
+    """Build an interleaved list of (provider, model) candidates for all configured API keys."""
+    per_provider: list[list[Candidate]] = []
+    for spec in PROVIDERS:
+        key = os.environ.get(spec.env_var, "").strip()
+        if key:
+            per_provider.append(
+                [
+                    Candidate(spec.name, spec.url, key, model, spec.timeout_s)
+                    for model in spec.models
+                ]
+            )
+    interleaved: list[Candidate] = []
+    max_len = max((len(lst) for lst in per_provider), default=0)
+    for idx in range(max_len):
+        for lst in per_provider:
+            if idx < len(lst):
+                interleaved.append(lst[idx])
+    return interleaved
+
+
 def _extract_json_object(text: str) -> dict[str, Any]:
-    """Extract a JSON object even if wrapped in Markdown fences or prose."""
     cleaned = text.strip()
     if "```" in cleaned:
         for part in cleaned.split("```"):
@@ -167,7 +263,6 @@ def _extract_json_object(text: str) -> dict[str, Any]:
 
 
 def _extract_python_code(text: str) -> str:
-    """Extract Python code from fenced markdown or return raw text."""
     if "```" not in text:
         return text.strip()
     for part in text.split("```"):
@@ -180,19 +275,14 @@ def _extract_python_code(text: str) -> str:
     return parts[1].strip() if len(parts) > 1 else text.strip()
 
 
-def _post_chat(
-    provider: str,
-    url: str,
-    api_key: str,
-    model: str,
+def _post_chat_single(
+    cand: Candidate,
     system_prompt: str,
     user_prompt: str,
-    timeout_s: int = 120,
     temperature: float = 0.1,
 ) -> str:
-    """Issue an OpenAI-compatible chat completion request."""
     payload = {
-        "model": model,
+        "model": cand.model,
         "temperature": temperature,
         "messages": [
             {"role": "system", "content": system_prompt},
@@ -200,22 +290,42 @@ def _post_chat(
         ],
     }
     headers = {
-        "Authorization": f"Bearer {api_key}",
+        "Authorization": f"Bearer {cand.api_key}",
         "Content-Type": "application/json",
     }
-    if provider == "openrouter":
+    if cand.provider == "openrouter":
         headers["HTTP-Referer"] = "[https://github.com/titan-verify](https://github.com/titan-verify)"
         headers["X-Title"] = "titan-verify-frixion-v7"
 
     req = urllib.request.Request(
-        url,
+        cand.url,
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+    with urllib.request.urlopen(req, timeout=cand.timeout_s) as resp:
         body = json.loads(resp.read().decode("utf-8"))
     return str(body["choices"][0]["message"]["content"]).strip()
+
+
+def _post_chat_with_failover(
+    candidates: list[Candidate],
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float = 0.1,
+) -> tuple[Candidate, str]:
+    """Try candidates in order; trip circuit breaker and fail over on 429/410/5xx/timeout."""
+    errors: list[str] = []
+    for cand in candidates:
+        if _is_tripped(cand.provider, cand.model):
+            continue
+        try:
+            content = _post_chat_single(cand, system_prompt, user_prompt, temperature=temperature)
+            return cand, content
+        except (urllib.error.URLError, TimeoutError, KeyError, ValueError, OSError) as exc:
+            _trip_model(cand.provider, cand.model)
+            errors.append(f"{cand.provider}/{cand.model}: {exc}")
+    raise RuntimeError("All failover candidates exhausted: " + " | ".join(errors or ["no API keys set"]))
 
 
 def _run_capped_subprocess(
@@ -224,8 +334,6 @@ def _run_capped_subprocess(
     timeout_s: int = 30,
     max_ram_mb: int = 2048,
 ) -> subprocess.CompletedProcess[str]:
-    """Execute a subprocess with hard Linux virtual-memory and timeout caps."""
-
     def _set_limits() -> None:
         limit_bytes = max_ram_mb * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_AS, (limit_bytes, limit_bytes))
@@ -242,29 +350,14 @@ def _run_capped_subprocess(
 
 
 def _query_axis_verifier(
-    provider: str,
-    url: str,
-    api_key: str,
-    model: str,
+    candidates: list[Candidate],
     axis: str,
     axis_prompt: str,
     code_context: str,
 ) -> VerifierResult:
-    """Run one BoN-MAV verification axis against OpenRouter or NVIDIA NIM."""
-    if not api_key:
-        return VerifierResult(
-            provider=provider,
-            axis=axis,
-            model=model,
-            approved=False,
-            error=f"API key not set for {provider}",
-        )
     try:
-        content = _post_chat(
-            provider=provider,
-            url=url,
-            api_key=api_key,
-            model=model,
+        used, content = _post_chat_with_failover(
+            candidates=candidates,
             system_prompt=(
                 "You are a senior systems verifier. Reason carefully through invariants, "
                 "state transitions, and failure modes. Return strict JSON: "
@@ -275,48 +368,32 @@ def _query_axis_verifier(
         )
         parsed = _extract_json_object(content)
         return VerifierResult(
-            provider=provider,
+            provider=used.provider,
             axis=axis,
-            model=model,
+            model=used.model,
             approved=bool(parsed.get("approved", False)),
             defects=[str(d) for d in parsed.get("defects", []) if str(d).strip()],
             raw_output=content,
         )
-    except (urllib.error.URLError, TimeoutError, KeyError, ValueError) as exc:
+    except RuntimeError as exc:
         return VerifierResult(
-            provider=provider,
+            provider="failover-exhausted",
             axis=axis,
-            model=model,
+            model="none",
             approved=False,
             error=str(exc),
         )
 
 
 def _run_red_team_attack(
-    provider: str,
-    url: str,
-    api_key: str,
-    model: str,
+    candidates: list[Candidate],
     code_context: str,
     spec: str,
     workdir: Path | None = None,
 ) -> RedTeamResult:
-    """Synthesize and execute an adversarial Python counterexample script."""
-    if not api_key:
-        return RedTeamResult(
-            provider=provider,
-            model=model,
-            reproducer_code="",
-            triggered_failure=False,
-            exit_code=0,
-            error=f"API key not set for {provider}",
-        )
     try:
-        raw = _post_chat(
-            provider=provider,
-            url=url,
-            api_key=api_key,
-            model=model,
+        used, raw = _post_chat_with_failover(
+            candidates=candidates,
             system_prompt=(
                 "You are an adversarial red-team engineer. Write a self-contained Python 3 "
                 "test script that attempts to break the target code via edge cases, boundary "
@@ -329,19 +406,11 @@ def _run_red_team_attack(
         )
         script = _extract_python_code(raw)
         if not script:
-            return RedTeamResult(
-                provider=provider,
-                model=model,
-                reproducer_code="",
-                triggered_failure=False,
-                exit_code=0,
-                error="Empty red-team script",
-            )
+            return RedTeamResult(used.provider, used.model, "", False, 0, error="Empty red-team script")
 
         with tempfile.NamedTemporaryFile("w", suffix="_redteam.py", delete=False, encoding="utf-8") as tf:
             tf.write(script)
             script_path = Path(tf.name)
-
         try:
             proc = _run_capped_subprocess(
                 [sys.executable, str(script_path)],
@@ -353,8 +422,8 @@ def _run_red_team_attack(
             env_noise = any(tok in stderr for tok in ("ModuleNotFoundError", "SyntaxError"))
             proven = proc.returncode != 0 and not env_noise
             return RedTeamResult(
-                provider=provider,
-                model=model,
+                provider=used.provider,
+                model=used.model,
                 reproducer_code=script,
                 triggered_failure=proven,
                 exit_code=proc.returncode,
@@ -363,44 +432,24 @@ def _run_red_team_attack(
             )
         finally:
             script_path.unlink(missing_ok=True)
-    except (urllib.error.URLError, TimeoutError, subprocess.TimeoutExpired, OSError, KeyError, ValueError) as exc:
-        return RedTeamResult(
-            provider=provider,
-            model=model,
-            reproducer_code="",
-            triggered_failure=False,
-            exit_code=0,
-            error=str(exc),
-        )
+    except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
+        return RedTeamResult("failover-exhausted", "none", "", False, 0, error=str(exc))
 
 
 def _run_arbiter_synthesis(
+    candidates: list[Candidate],
     proven_failures: list[str],
     ranked_defects: list[str],
-    or_key: str,
-    nv_key: str,
 ) -> str:
-    """Execution-Grounded Arbiter: fuse proven tracebacks and critic defects into one patch plan."""
     if not proven_failures and not ranked_defects:
         return "APPROVED: ZERO FLAWS — No proven counterexamples or verifier defects."
-
-    provider, url, key, model = (
-        ("nvidia-nim", NVIDIA_NIM_URL, nv_key, DEFAULT_NVIDIA_MODELS[0])
-        if nv_key
-        else ("openrouter", OPENROUTER_URL, or_key, DEFAULT_OPENROUTER_MODELS[0])
-    )
-    if not key:
-        lines = ["Arbiter unavailable (no API key). Raw prioritized defects:"]
-        lines.extend(f"- [PROVEN] {f}" for f in proven_failures)
-        lines.extend(f"- [CRITIC] {d}" for d in ranked_defects)
-        return "\n".join(lines)
-
+    if not candidates:
+        return "\n".join(
+            [*(f"[PROVEN] {f}" for f in proven_failures), *(f"[CRITIC] {d}" for d in ranked_defects)]
+        )
     try:
-        return _post_chat(
-            provider=provider,
-            url=url,
-            api_key=key,
-            model=model,
+        _, plan = _post_chat_with_failover(
+            candidates=candidates,
             system_prompt=(
                 "You are the Principal Arbiter. Deduplicate overlapping findings, discard "
                 "speculative nitpicks, prioritize PROVEN execution failures first, and output "
@@ -412,58 +461,54 @@ def _run_arbiter_synthesis(
             ),
             temperature=0.0,
         )
-    except (urllib.error.URLError, TimeoutError, KeyError, ValueError):
+        return plan
+    except RuntimeError:
         return "\n".join(
             [*(f"[PROVEN] {f}" for f in proven_failures), *(f"[CRITIC] {d}" for d in ranked_defects)]
         )
 
 
+def _rotated(candidates: list[Candidate], offset: int) -> list[Candidate]:
+    if not candidates:
+        return []
+    shift = offset % len(candidates)
+    return candidates[shift:] + candidates[:shift]
+
+
 def run_fusion_tournament(
     code_context: str,
     spec: str = "",
-    openrouter_models: tuple[str, ...] = DEFAULT_OPENROUTER_MODELS,
-    nvidia_models: tuple[str, ...] = DEFAULT_NVIDIA_MODELS,
     include_gpu_critic: bool = False,
     enable_red_team: bool = True,
     workdir: Path | None = None,
     corpus_path: Path | None = None,
 ) -> FusionReport:
-    """Execute full Frixion v7 (@intelligence) reasoning & verification loop."""
+    """Execute Frixion v7 (@intelligence) with automatic multi-provider failover."""
     premortem = build_premortem_checklist(spec)
+    candidates = _active_candidates()
     results: list[VerifierResult] = []
     red_team_results: list[RedTeamResult] = []
 
-    or_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    nv_key = os.environ.get("NVIDIA_API_KEY", "").strip()
-
-    axis_tasks: list[tuple[str, str, str, str, str, str]] = []
-    for idx, (axis, prompt) in enumerate(VERIFICATION_AXES.items()):
-        if or_key or not nv_key:
-            axis_tasks.append(
-                ("openrouter", OPENROUTER_URL, or_key, openrouter_models[idx % len(openrouter_models)], axis, prompt)
-            )
-        if nv_key:
-            axis_tasks.append(
-                ("nvidia-nim", NVIDIA_NIM_URL, nv_key, nvidia_models[idx % len(nvidia_models)], axis, prompt)
-            )
-
-    red_team_tasks: list[tuple[str, str, str, str]] = []
-    if enable_red_team:
-        if nv_key:
-            red_team_tasks.append(("nvidia-nim", NVIDIA_NIM_URL, nv_key, nvidia_models[0]))
-        if or_key:
-            red_team_tasks.append(("openrouter", OPENROUTER_URL, or_key, openrouter_models[0]))
-
-    max_workers = max(1, len(axis_tasks) + len(red_team_tasks))
+    axis_items = list(VERIFICATION_AXES.items())
+    max_workers = max(1, len(axis_items) + (2 if enable_red_team else 0))
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
         axis_futs = [
-            pool.submit(_query_axis_verifier, p, u, k, m, a, pr, code_context)
-            for p, u, k, m, a, pr in axis_tasks
+            pool.submit(_query_axis_verifier, _rotated(candidates, idx), axis, prompt, code_context)
+            for idx, (axis, prompt) in enumerate(axis_items)
         ]
-        rt_futs = [
-            pool.submit(_run_red_team_attack, p, u, k, m, code_context, spec, workdir)
-            for p, u, k, m in red_team_tasks
-        ]
+        rt_futs = []
+        if enable_red_team and candidates:
+            rt_count = min(2, len({c.provider for c in candidates}))
+            for rt_idx in range(rt_count):
+                rt_futs.append(
+                    pool.submit(
+                        _run_red_team_attack,
+                        _rotated(candidates, rt_idx),
+                        code_context,
+                        spec,
+                        workdir,
+                    )
+                )
         for fut in concurrent.futures.as_completed(axis_futs):
             results.append(fut.result())
         for fut in concurrent.futures.as_completed(rt_futs):
@@ -489,13 +534,7 @@ def run_fusion_tournament(
             )
         except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
             results.append(
-                VerifierResult(
-                    provider="kaggle-gpu",
-                    axis="gpu_ensemble",
-                    model="kaggle-dual-t4",
-                    approved=False,
-                    error=str(exc),
-                )
+                VerifierResult("kaggle-gpu", "gpu_ensemble", "kaggle-dual-t4", False, error=str(exc))
             )
 
     proven_failures = [
@@ -518,7 +557,7 @@ def run_fusion_tournament(
         d for d, _ in sorted(defect_counts.items(), key=lambda item: (-item[1], item[0]))
     ]
 
-    arbiter_plan = _run_arbiter_synthesis(proven_failures, ranked_defects, or_key, nv_key)
+    arbiter_plan = _run_arbiter_synthesis(candidates, proven_failures, ranked_defects)
     final_approved = (
         bool(valid)
         and approved_count == len(valid)
@@ -546,31 +585,22 @@ def run_fusion_tournament(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entrypoint for `titan-fusion` (@intelligence mode)."""
     parser = argparse.ArgumentParser(
         prog="titan-fusion",
-        description="Frixion v7 (@intelligence): Red-Team + OpenRouter/NVIDIA NIM Fusion Verifier.",
+        description="Frixion v7 (@intelligence): 7-Provider Failover + Red-Team Verifier.",
     )
     parser.add_argument("target", type=Path, help="File or directory to verify.")
     parser.add_argument("--spec", default="", help="Optional task specification for Gate 0.")
     parser.add_argument("--gpu", action="store_true", help="Include Kaggle Dual-T4 GPU critic.")
-    parser.add_argument(
-        "--no-red-team",
-        action="store_true",
-        help="Disable executable adversarial counterexample synthesis.",
-    )
-    parser.add_argument(
-        "--corpus",
-        type=Path,
-        default=None,
-        help="Optional training_corpus.jsonl path for defect logging.",
-    )
+    parser.add_argument("--no-red-team", action="store_true", help="Disable Red-Team execution.")
+    parser.add_argument("--corpus", type=Path, default=None, help="Optional corpus JSONL path.")
     args = parser.parse_args(argv)
 
     if args.target.is_dir():
-        chunks = []
-        for p in sorted(args.target.rglob("*.py"))[:20]:
-            chunks.append(f"# --- {p} ---\n{p.read_text(encoding='utf-8', errors='ignore')}")
+        chunks = [
+            f"# --- {p} ---\n{p.read_text(encoding='utf-8', errors='ignore')}"
+            for p in sorted(args.target.rglob("*.py"))[:20]
+        ]
         context = "\n\n".join(chunks)
         workdir = args.target
     else:
