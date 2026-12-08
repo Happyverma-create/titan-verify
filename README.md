@@ -9,7 +9,7 @@ Cross-platform verification protocol, AST symbol indexer, low-priority local-fir
 
 ---
 
-## Architecture Overview (Frixion v7 / `v0.7.0`)
+## Architecture Overview (Frixion v7 / `v0.7.1`)
 
 Titan-Verify (Frixion v7) enforces invariant-driven verification across five keyword-routed rigor levels without slowing down everyday edits:
 
@@ -94,6 +94,9 @@ setx REQUESTY_API_KEY "..."
 setx GROQ_API_KEY "gsk_..."
 setx OPENROUTER_API_KEY "sk-or-..."
 ```
+
+
+*(For GUI coding agents like Antigravity and Cursor whose shells skip `~/.bashrc`, save these `KEY=VALUE` lines in `~/.titan-verify/keys.env` with `chmod 600` — `titan-fusion` loads that file automatically.)*
 
 ### Step 3: Unlock Your Free Kaggle Cloud Server & Save Credentials
 
