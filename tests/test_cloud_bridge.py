@@ -526,8 +526,8 @@ def test_critic_gpu_ensemble_falls_back_to_7b_cpu_on_queue_timeout(
 
     ens_res = kaggle_critic.run_critic([target], gpu_ensemble=True)
     assert calls == [
-        (True, 120, ("alice/crysta-critic-weights",)),
-        (False, 120, ("alice/crysta-critic-weights",)),
+        (True, 360, ("alice/crysta-critic-weights",)),
+        (False, 360, ("alice/crysta-critic-weights",)),
     ]
     assert "ensemble" in ens_res.backend
     assert ens_res.report.count("Missing NaN guard") == 1

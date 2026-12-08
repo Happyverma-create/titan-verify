@@ -59,7 +59,7 @@ brew install python node
 python3 --version && node --version && npx --version
 ```
 
-**Linux (Debian / Ubuntu / Kubuntu):**
+**Linux (Debian / Ubuntu):**
 ```bash
 sudo apt update && sudo apt install -y python3 python3-pip python3-venv nodejs npm
 python3 --version && node --version && npx --version
