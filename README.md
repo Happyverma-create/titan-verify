@@ -9,7 +9,7 @@ Cross-platform verification protocol, AST symbol indexer, low-priority local-fir
 
 ---
 
-## Architecture Overview (Frixion v7 / `v0.7.1`)
+## Architecture Overview (Frixion v7 / `v0.7.3`)
 
 Titan-Verify (Frixion v7) enforces invariant-driven verification across five keyword-routed rigor levels without slowing down everyday edits:
 
