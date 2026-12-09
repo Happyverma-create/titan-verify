@@ -84,3 +84,7 @@ def test_mutation_harness_kills_strong_suite_and_flags_hollow_suite(tmp_path: Pa
         text=True,
     )
     assert proc_fail.returncode == 1
+
+
+def test_mutator_default_count_is_25() -> None:
+    assert mutator.build_parser().parse_args([]).count == 25

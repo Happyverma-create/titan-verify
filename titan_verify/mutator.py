@@ -198,6 +198,8 @@ def _apply_site(tree: ast.Module, site: _CandidateSite) -> ast.Module:
 
 
 def _select_stratified(sites: Sequence[_CandidateSite], max_count: int) -> list[_CandidateSite]:
+    if max_count <= 0:
+        return list(sites)
     """Select up to ``max_count`` sites evenly across operator categories."""
     if max_count <= 0 or not sites:
         return []
@@ -301,7 +303,7 @@ def _discover_source_files(root: Path, target_files: Sequence[Path] | None) -> l
 def select_project_mutants(
     root: Path,
     target_files: Sequence[Path] | None = None,
-    count: int = 5,
+    count: int = 25,
 ) -> list[MutantSpec]:
     """Select up to ``count`` mutants spread across target files in ``root``."""
     resolved_root = root.resolve()
@@ -366,7 +368,7 @@ def run_mutation_suite(
     root: Path,
     target_files: Sequence[Path] | None = None,
     *,
-    count: int = 5,
+    count: int = 25,
     timeout_secs: float = 5.0,
     test_cmd: Sequence[str] | None = None,
     test_paths: Sequence[str] | None = None,
@@ -504,8 +506,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--count",
         type=int,
-        default=5,
-        help="Number of AST mutants to generate and test (default: 5).",
+        default=25,
+        help="Number of AST mutants to generate and test (default: 25; 0 = all).",
     )
     parser.add_argument(
         "--timeout",

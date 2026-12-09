@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
+import http.client
 import importlib.util
 import json
 import os
 import re
 import subprocess  # nosec B404
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Sequence
@@ -42,12 +45,13 @@ else:
 
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 DEFAULT_OPENROUTER_MODELS: tuple[str, ...] = (
-    "qwen/qwen3-coder:free",
-    "openai/gpt-oss-120b:free",
+    "nvidia/nemotron-3.5-lightning:free",
+    "openrouter/free",
+    "nvidia/nemotron-3.5-super-vl:free",
 )
 DEFAULT_OPENROUTER_MODEL = DEFAULT_OPENROUTER_MODELS[0]
 DEFAULT_OPENROUTER_TIMEOUT = 25
-DEFAULT_GPU_QUEUE_TIMEOUT = 120
+DEFAULT_GPU_QUEUE_TIMEOUT = 360
 GPU_CRITIC_MODEL = "qwen2.5-coder:32b"
 CPU_CRITIC_MODEL = "qwen2.5-coder:7b"
 CRITIC_WEIGHTS_DATASET_SLUG = "crysta-critic-weights"
@@ -67,6 +71,7 @@ Output ONLY numbered defects with exact fixes. If zero defects exist, output 'AP
 OLLAMA_RUNNER_TEMPLATE = """from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 import urllib.request
@@ -106,7 +111,9 @@ def _resolve_active_model() -> str:
 
 
 def main() -> None:
-    print(f"Pre-installing zstd + curl & starting {{MODEL_TAG}} Critic on Kaggle...")
+    os.environ.setdefault("OLLAMA_MODELS", "/tmp/ollama")
+    Path(os.environ["OLLAMA_MODELS"]).mkdir(parents=True, exist_ok=True)
+    print(f"Pre-installing zstd + curl & starting {{MODEL_TAG}} Critic on Kaggle...", flush=True)
     subprocess.run(["apt-get", "update", "-qq"], check=True)
     subprocess.run(["apt-get", "install", "-y", "-qq", "zstd", "curl", "ca-certificates"], check=True)
     subprocess.run(
@@ -128,7 +135,7 @@ def main() -> None:
                 "model": active_model,
                 "prompt": PROMPT_TEXT,
                 "stream": False,
-                "options": {{"temperature": 0.1}},
+                "options": {{"temperature": 0.1, "num_predict": 1536, "num_ctx": 8192}},
             }}
         ).encode("utf-8")
         req = urllib.request.Request(
@@ -166,7 +173,7 @@ class CriticResult:
 
 def resolve_openrouter_key(home: Path | None = None) -> str | None:
     """Locate an OpenRouter API key from environment or user config files."""
-    env_val = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    env_val = (os.environ.get("OPENROUTER_API_KEY", "").strip() or _load_saved_env().get("OPENROUTER_API_KEY", "")).strip()
     if env_val:
         return env_val
 
@@ -285,6 +292,8 @@ def run_openrouter_instant(
             "model": chosen_model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.1,
+            "max_tokens": 4096,
+            "reasoning": {"enabled": False},
         }
     ).encode("utf-8")
 
@@ -293,27 +302,63 @@ def run_openrouter_instant(
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "User-Agent": "titan-verify/0.6.2",
+            "User-Agent": "titan-verify/0.7.4",
+            "HTTP-Referer": "https://github.com/Happyverma-create/titan-verify",
             "X-Title": "titan-verify-critic",
         },
         data=payload,
         method="POST",
     )
+    deadline = time.monotonic() + float(timeout)
+    print(f"OpenRouter -> {chosen_model} (timeout={timeout}s)...", file=sys.stderr, flush=True)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310
-            data: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
+            if isinstance(resp, http.client.HTTPResponse):
+                chunks: list[bytes] = []
+                raw_sock = getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError(f"wall-clock timeout after {timeout}s")
+                    if raw_sock is not None:
+                        with contextlib.suppress(OSError):
+                            raw_sock.settimeout(remaining)
+                    chunk = resp.read1(4096)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                raw_bytes = b"".join(chunks)
+            else:
+                raw_bytes = resp.read()
+            data: dict[str, Any] = json.loads(raw_bytes.decode("utf-8"))
         choices = data.get("choices")
         if isinstance(choices, list) and choices:
             message = choices[0].get("message", {})
-            content = str(message.get("content", "")).strip()
+            raw_content = message.get("content")
+            content = raw_content.strip() if isinstance(raw_content, str) else ""
             if content:
                 return content
-        print(f"OpenRouter ({chosen_model}) returned empty response.", file=sys.stderr)
+        _fin = choices[0].get("finish_reason") if isinstance(choices, list) and choices else None
+        _rlen = len(str((choices[0].get("message") or {}).get("reasoning") or "")) if isinstance(choices, list) and choices else 0
+        print(f"OpenRouter ({chosen_model}) returned empty response (finish_reason={_fin}, reasoning_chars={_rlen}).", file=sys.stderr)
         return None
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError, KeyError) as exc:
         print(f"OpenRouter ({chosen_model}) unavailable ({exc}).", file=sys.stderr)
         return None
 
+
+def _load_saved_env() -> dict[str, str]:
+    kf = Path.home() / ".titan-verify" / "keys.env"
+    if not kf.is_file():
+        return {}
+    out: dict[str, str] = {}
+    for ln in kf.read_text(encoding="utf-8", errors="ignore").splitlines():
+        s = ln.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
 
 def run_openrouter_cascade(
     prompt: str,

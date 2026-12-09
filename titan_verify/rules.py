@@ -25,7 +25,7 @@ Cross-platform rule: Always double-quote file paths containing spaces.
 2. Pre-Code Contract (`<crysta_spec>`): Before writing implementation code, output a concise (`<160`-word) `<crysta_spec>` defining:
    - Explicit mathematical/domain invariants and boundary conditions derived from the prompt.
    - 2 candidate designs and how the selected design handles: (a) simultaneous max-load inputs, (b) coupled constraint contention, (c) reference-frame baseline anchoring, and (d) bounded per-step complexity (`O(N log N)` or better).
-3. Dependency Map: Before multi-file edits, run `titan-map` (`python3 -m titan_verify.repo_map`) to inspect symbol definitions, imports, and call edges so changes preserve caller contracts.
+3. Dependency Map: Before multi-file edits, run `titan-map` to inspect symbol definitions, imports, and call edges so changes preserve caller contracts.
 4. TDD First: Write failing invariant, boundary, and property tests FIRST before implementing production code.
 
 ### GATE 2: API & DOCS VERIFICATION
@@ -34,17 +34,17 @@ Cross-platform rule: Always double-quote file paths containing spaces.
 ### GATE 3: LOCAL-FIRST POLYGLOT CHECKS, FUZZING & MUTATION VERIFICATION
 1. Static & Property Suite: Write `pytest` + `hypothesis` (500+ examples) + `ruff` + `mypy --strict` + `bandit` (or stack-appropriate checks for TS/JS, C/C++/Rust, and SQL).
 2. Extreme-Corner Suite: Drive all coupled parameters to simultaneous extremes for 500+ iterations, asserting 0 invariant violations after validation/projection finishes.
-3. Mutation Verification: Include at least 1 negative assertion test feeding a synthetic `2e-8` (or domain-equivalent) violation into the invariant detector, AND run `titan-mutate` (`python3 -m titan_verify.mutator`) to verify tests kill generated AST mutants.
-4. Local-First Execution: Run `titan-check` (`python3 -m titan_verify.local_runner`) locally first (`nice(19)` + half-core CPU affinity). Offload to Kaggle CPU via `titan-run --dir .` (`python3 ~/kaggle_bridge/run_on_kaggle.py --dir .`) only when `--cloud` is passed, local tools are missing, or execution exceeds 25s. Fix defects via targeted diffs until exit code 0.
+3. Mutation Verification: Include at least 1 negative assertion test feeding a synthetic `2e-8` (or domain-equivalent) violation into the invariant detector, AND run `titan-mutate` to verify tests kill generated AST mutants.
+4. Local-First Execution: Run `titan-check` locally first (`nice(19)` + half-core CPU affinity). Offload to Kaggle CPU via `titan-run --dir .` only when `--cloud` is passed, local tools are missing, or execution exceeds 25s. Fix defects via targeted diffs until exit code 0.
 
 ### GATE 4: SPEC + CODE CRITIC (@titan-max AND @titan-gpu ONLY)
-- `@titan-max`: Run `titan-critic --spec <spec_file> <core_files...>` (or `python3 ~/kaggle_bridge/kaggle_critic.py --spec <spec_file> "<file1>" "<file2>"`) via OpenRouter (`qwen/qwen3-coder:free` -> `openai/gpt-oss-120b:free`, 25s timeout) -> Kaggle 32B GPU -> Kaggle 7B CPU.
+- `@titan-max`: Run `titan-critic --spec <spec_file> <core_files...>` via OpenRouter (`nvidia/nemotron-3.5-lightning:free` -> `openrouter/free` -> `nvidia/nemotron-3.5-super-vl:free`) -> Kaggle 32B GPU -> Kaggle 7B CPU.
 - `@titan-gpu`: Run `titan-critic --gpu-ensemble --spec <spec_file> <core_files...>` to execute OpenRouter AND Kaggle Dual-T4 GPU concurrently (mounting `<username>/crysta-critic-weights` when available, auto-falling back to Kaggle 7B CPU if T4 GPUs queue >120s) and deduplicate merged findings. Patch valid defects and re-run Gate 3 if core code changed.
 
 ### GATE 5: PARITY, 60FPS BUDGET, SPATIAL DOM PROBE & VISION (FOR UI / HTML)
 1. Cross-Language Parity: If logic exists in both Python and JS, verify via `browser_evaluate` on identical deterministic inputs that tolerances (`1e-9`), ULP comparisons, and outputs match.
 2. 4-Preset Simulation & 60FPS Budget: Drive UI controls via `browser_evaluate` for 400 frames each across: (a) Default, (b) Conservative (`drift == 0`), (c) 100x Hyper-Burst, and (d) Simultaneous Max-Load Extreme. Assert 0 console errors, 0 `NaN`/`Inf` readouts, 0 violations, `p95_step_ms <= 16.0`, and valid `window.__SIM_STATE__` invariants.
-3. Spatial DOM & XSS Probe: Inject `titan_verify/dom_probe.js` (or `~/kaggle_bridge/dom_probe.js`) via Playwright `browser_evaluate` to assert 0 unintended bounding-box overlaps, 0 clipped labels (`scrollWidth > clientWidth`), XSS input safety (`window.__xss === undefined`, `textContent` over `innerHTML`), `p95 <= 16.0ms`, and clean `window.__SIM_STATE__`.
+3. Spatial DOM & XSS Probe: Inject `titan_verify/dom_probe.js` via Playwright `browser_evaluate` to assert 0 unintended bounding-box overlaps, 0 clipped labels (`scrollWidth > clientWidth`), XSS input safety (`window.__xss === undefined`, `textContent` over `innerHTML`), `p95 <= 16.0ms`, and clean `window.__SIM_STATE__`.
 4. Composite Vision Check: Capture Desktop (`1440x900`) and Mobile (`390x844`), stitch into one PNG (`max-width: 1200px`), inspect visually for clipping, overlap, horizontal overflow, or formatting defects, patch via targeted diffs, and stop temporary local servers immediately.
 
 ### GATE 6: BUG LEDGER COMMIT, CORPUS RECORD & AUTONOMOUS TRAINING

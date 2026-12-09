@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "titan-verify"
-version = "0.7.3"
+version = "0.7.4"
 description = "Cross-platform verification protocol, AST symbol mapper, local-first runner, mutation checker, GPU ensemble critic, and QLoRA trainer."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -53,6 +53,8 @@ all = [
 ]
 
 [project.scripts]
+titan-adversary = "titan_verify.adversary:main"
+titan-receipts = "titan_verify.receipts:main"
 titan-fusion = "titan_verify.fusion:main"
 titan-install = "titan_verify.installer:main"
 titan-run = "titan_verify.run_on_kaggle:main"

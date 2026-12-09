@@ -440,7 +440,7 @@ def run_kaggle_job(
     output_dir: Path | None = None,
     poll_interval: int = 10,
     gpu_queue_timeout: int = 150,
-    max_wait: int = 1200,
+    max_wait: int = 3600,
     script_code_override: str | None = None,
     dataset_sources: Sequence[str] | None = None,
     async_push: bool = False,

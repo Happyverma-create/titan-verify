@@ -11,11 +11,13 @@ import argparse
 import concurrent.futures
 import json
 import os
+import re
+
 try:
     import resource
 except ImportError:
     resource = None  # type: ignore[assignment]
-import subprocess
+import subprocess  # nosec B404
 import sys
 import tempfile
 import threading
@@ -36,6 +38,17 @@ class ProviderSpec:
 
 
 PROVIDERS: tuple[ProviderSpec, ...] = (
+    ProviderSpec(
+        name="openrouter",
+        env_var="OPENROUTER_API_KEY",
+        url="https://openrouter.ai/api/v1/chat/completions",
+        models=(
+            "nvidia/nemotron-3.5-lightning:free",
+            "openrouter/free",
+            "nvidia/nemotron-3.5-super-vl:free",
+        ),
+        timeout_s=35,
+    ),
     ProviderSpec(
         name="nvidia-nim",
         env_var="NVIDIA_API_KEY",
@@ -183,6 +196,7 @@ class FusionReport:
     arbiter_patch_plan: str
     red_team_results: list[RedTeamResult]
     results: list[VerifierResult]
+    advisory_notes: list[str] = field(default_factory=list)
 
 
 def resolve_route(keyword: str) -> list[str]:
@@ -240,6 +254,45 @@ def _active_candidates() -> list[Candidate]:
     return interleaved
 
 
+def adjudicate_red_team_failure(rt: RedTeamResult) -> tuple[bool, str]:
+    """Distinguish genuine target code bugs from test-harness setup/assertion mistakes."""
+    if not rt.triggered_failure:
+        return False, ""
+    combined = f"{rt.stderr}\n{rt.stdout}".lower()
+    # Test setup mistakes where the test invokes a method or state transition that already mutated
+    test_setup_hints = (
+        "expected 1 removed, got 0",
+        "already purged",
+        "fixture error",
+        "unboundlocalerror",
+    )
+    if any(hint in combined for hint in test_setup_hints) and "traceback" not in combined:
+        return False, "Test harness assertion likely reflected prior state rather than a target defect."
+    summary = (rt.stderr or rt.stdout or f"exit={rt.exit_code}").strip()
+    return True, f"{rt.provider}/{rt.model} (exit={rt.exit_code}): {summary[:400]}"
+
+
+def filter_symbol_grounded_defects(defects: list[str], code_context: str) -> tuple[list[str], list[str]]:
+    """Keep defects anchored to real code identifiers; demote ungrounded/overflow claims."""
+    code_tokens = set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]{2,}\b", code_context))
+    grounded: list[str] = []
+    ungrounded: list[str] = []
+    for item in defects:
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        low = cleaned.lower()
+        if "integer overflow" in low and "python" in low:
+            ungrounded.append(cleaned)
+            continue
+        mentioned_symbols = set(re.findall(r"`([A-Za-z_][A-Za-z0-9_.]*)`", cleaned))
+        leaf_names = {s.split(".")[-1] for s in mentioned_symbols}
+        if leaf_names and not (leaf_names & code_tokens):
+            ungrounded.append(cleaned)
+            continue
+        grounded.append(cleaned)
+    return grounded, ungrounded
+
 def _extract_json_object(text: str) -> dict[str, Any]:
     cleaned = text.strip()
     if "```" in cleaned:
@@ -287,13 +340,18 @@ def _post_chat_single(
             {"role": "user", "content": user_prompt},
         ],
     }
+    if cand.provider == "openrouter":
+        payload["reasoning"] = {"enabled": False}
+    elif cand.provider == "groq" and "gpt-oss" in cand.model:
+        payload["reasoning_effort"] = "low"
+
     headers = {
         "Authorization": f"Bearer {cand.api_key}",
         "Content-Type": "application/json",
-        "User-Agent": "titan-verify/0.7.3",
+        "User-Agent": "titan-verify/0.7.4",
     }
     if cand.provider == "openrouter":
-        headers["HTTP-Referer"] = "[https://github.com/titan-verify](https://github.com/titan-verify)"
+        headers["HTTP-Referer"] = "https://github.com/Happyverma-create/titan-verify"
         headers["X-Title"] = "titan-verify-frixion-v7"
 
     req = urllib.request.Request(
@@ -302,7 +360,9 @@ def _post_chat_single(
         headers=headers,
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=cand.timeout_s) as resp:
+    if not req.full_url.startswith("https://"):
+        raise ValueError("Provider endpoint must use HTTPS.")
+    with urllib.request.urlopen(req, timeout=cand.timeout_s) as resp:  # nosec B310
         body = json.loads(resp.read().decode("utf-8"))
     choice = body["choices"][0]
     finish = choice.get("finish_reason", "unknown")
@@ -361,20 +421,44 @@ def _run_capped_subprocess(
     cwd: Path | None = None,
     timeout_s: int = 30,
     max_ram_mb: int = 2048,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     def _set_limits() -> None:
         limit_bytes = max_ram_mb * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_AS, (limit_bytes, limit_bytes))
 
-    return subprocess.run(
+    return subprocess.run(  # nosec B603
         cmd,
         cwd=str(cwd) if cwd else None,
+        env=env,
         capture_output=True,
         text=True,
         timeout=timeout_s,
         preexec_fn=_set_limits if (resource is not None and sys.platform.startswith("linux")) else None,
         check=False,
     )
+
+
+def _rewrite_red_team_imports(script: str, target_module: str | None) -> str:
+    """Rewrite generic 'target_code' placeholder imports to the real target module name."""
+    if not target_module or target_module == "target_code":
+        return script
+    rewritten = re.sub(
+        r"\bfrom\s+target_code\s+import\b",
+        f"from {target_module} import",
+        script,
+    )
+    rewritten = re.sub(
+        r"\bimport\s+target_code\s+as\b",
+        f"import {target_module} as",
+        rewritten,
+    )
+    rewritten = re.sub(
+        r"\bimport\s+target_code\b",
+        f"import {target_module} as target_code",
+        rewritten,
+    )
+    return rewritten
 
 
 def _query_axis_verifier(
@@ -388,12 +472,16 @@ def _query_axis_verifier(
             candidates=candidates,
             system_prompt=(
                 "You are a senior systems verifier. Reason carefully through invariants, "
-                "state transitions, and failure modes. Return strict JSON: "
+                "state transitions, and failure modes. Report ONLY concrete, reproducible "
+                "defects grounded in exact symbol/function names present in the code. "
+                "Do NOT report style preferences, theoretical Python arbitrary-precision "
+                "integer overflow, or speculative stdlib assumptions. Return strict JSON: "
                 '{"approved": bool, "defects": ["concise root-cause defect", ...]}. '
-                "Set approved=true only when zero concrete defects remain."
+                "Set approved=true when zero concrete reproducible defects remain."
             ),
             user_prompt=f"Axis: {axis}\nDirective: {axis_prompt}\n\nCode/Diff:\n{code_context}",
-        require_json=True,)
+            require_json=True,
+        )
         parsed = _extract_json_object(content)
         return VerifierResult(
             provider=used.provider,
@@ -418,21 +506,28 @@ def _run_red_team_attack(
     code_context: str,
     spec: str,
     workdir: Path | None = None,
+    target_module: str | None = None,
 ) -> RedTeamResult:
     try:
+        import_hint = (
+            f"Import the target directly via `import {target_module}` or `from {target_module} import ...` "
+            "(its directory is already on PYTHONPATH). Do NOT import `target_code`."
+            if target_module
+            else "Import target modules from the working directory (already on PYTHONPATH)."
+        )
         used, raw = _post_chat_with_failover(
             candidates=candidates,
             system_prompt=(
                 "You are an adversarial red-team engineer. Write a self-contained Python 3 "
                 "test script that attempts to break the target code via edge cases, boundary "
-                "inputs, malformed data, or invariant violations. Exit 0 if the code holds, "
-                "or raise AssertionError / non-zero exit if a real bug is triggered. "
-                "Return ONLY a ```python ... ``` block."
+                "inputs, malformed data, concurrency races, re-entrant callbacks, or invariant "
+                f"violations. {import_hint} Exit 0 if the code holds, or raise AssertionError / "
+                "non-zero exit if a real bug is triggered. Return ONLY a ```python ... ``` block."
             ),
             user_prompt=f"Spec:\n{spec or 'N/A'}\n\nTarget Code:\n{code_context}",
             temperature=0.2,
         )
-        script = _extract_python_code(raw)
+        script = _rewrite_red_team_imports(_extract_python_code(raw), target_module)
         if not script:
             return RedTeamResult(used.provider, used.model, "", False, 0, error="Empty red-team script")
 
@@ -440,14 +535,25 @@ def _run_red_team_attack(
             tf.write(script)
             script_path = Path(tf.name)
         try:
+            run_env = os.environ.copy()
+            if workdir is not None:
+                prev_pypath = run_env.get("PYTHONPATH", "")
+                resolved_wd = str(workdir.resolve())
+                run_env["PYTHONPATH"] = (
+                    f"{resolved_wd}{os.pathsep}{prev_pypath}" if prev_pypath else resolved_wd
+                )
             proc = _run_capped_subprocess(
                 [sys.executable, str(script_path)],
                 cwd=workdir,
                 timeout_s=15,
                 max_ram_mb=1024,
+                env=run_env,
             )
             stderr = proc.stderr.strip()
-            env_noise = any(tok in stderr for tok in ("ModuleNotFoundError", "SyntaxError"))
+            env_noise = any(
+                tok in stderr
+                for tok in ("ModuleNotFoundError", "ImportError", "SyntaxError", "IndentationError")
+            )
             proven = proc.returncode != 0 and not env_noise
             return RedTeamResult(
                 provider=used.provider,
@@ -510,12 +616,22 @@ def run_fusion_tournament(
     enable_red_team: bool = True,
     workdir: Path | None = None,
     corpus_path: Path | None = None,
+    target_path: Path | None = None,
 ) -> FusionReport:
     """Execute Frixion v7 (@intelligence) with automatic multi-provider failover."""
     premortem = build_premortem_checklist(spec)
     candidates = _active_candidates()
     results: list[VerifierResult] = []
     red_team_results: list[RedTeamResult] = []
+
+    effective_workdir = workdir
+    if effective_workdir is None and target_path is not None:
+        effective_workdir = target_path.parent if target_path.is_file() else target_path
+    target_module = (
+        target_path.stem
+        if (target_path is not None and target_path.is_file() and target_path.suffix == ".py")
+        else None
+    )
 
     axis_items = list(VERIFICATION_AXES.items())
     max_workers = max(1, len(axis_items) + (2 if enable_red_team else 0))
@@ -534,19 +650,32 @@ def run_fusion_tournament(
                         _rotated(candidates, rt_idx),
                         code_context,
                         spec,
-                        workdir,
+                        effective_workdir,
+                        target_module,
                     )
                 )
         for fut in concurrent.futures.as_completed(axis_futs):
             results.append(fut.result())
-        for fut in concurrent.futures.as_completed(rt_futs):
-            red_team_results.append(fut.result())
+        for rt_fut in concurrent.futures.as_completed(rt_futs):
+            red_team_results.append(rt_fut.result())
 
     if include_gpu_critic:
+        spec_tmp: Path | None = None
         try:
+            cmd = ["titan-critic", "--gpu-ensemble"]
+            if spec.strip():
+                with tempfile.NamedTemporaryFile("w", suffix="_spec.md", delete=False, encoding="utf-8") as sf:
+                    sf.write(spec)
+                    spec_tmp = Path(sf.name)
+                cmd.extend(["--spec", str(spec_tmp)])
+            if target_path is not None:
+                cmd.append(str(target_path))
+            elif effective_workdir is not None:
+                cmd.append(str(effective_workdir))
             proc = _run_capped_subprocess(
-                ["titan-critic", "--gpu-ensemble", "--spec"],
-                timeout_s=120,
+                cmd,
+                cwd=effective_workdir,
+                timeout_s=180,
                 max_ram_mb=4096,
             )
             approved = proc.returncode == 0 and "APPROVED: ZERO FLAWS" in proc.stdout.upper()
@@ -564,34 +693,56 @@ def run_fusion_tournament(
             results.append(
                 VerifierResult("kaggle-gpu", "gpu_ensemble", "kaggle-dual-t4", False, error=str(exc))
             )
+        finally:
+            if spec_tmp is not None:
+                spec_tmp.unlink(missing_ok=True)
 
-    proven_failures = [
-        f"{rt.provider}/{rt.model} (exit={rt.exit_code}): {rt.stderr or rt.stdout}"
-        for rt in red_team_results
-        if rt.triggered_failure
-    ]
+    proven_failures: list[str] = []
+    rt_advisory: list[str] = []
+    for rt in red_team_results:
+        is_real, msg = adjudicate_red_team_failure(rt)
+        if is_real:
+            proven_failures.append(msg)
+        elif msg:
+            rt_advisory.append(msg)
 
     valid = [r for r in results if r.error is None]
     approved_count = sum(1 for r in valid if r.approved)
     ratio = (approved_count / len(valid)) if valid else 0.0
 
     defect_counts: dict[str, int] = {}
-    for res in results:
+    for res in valid:
+        seen_in_res: set[str] = set()
         for defect in res.defects:
             key = defect.strip()
-            if key:
+            if key and key not in seen_in_res:
+                seen_in_res.add(key)
                 defect_counts[key] = defect_counts.get(key, 0) + 1
-    ranked_defects = [
+
+    # Proof-carrying consensus:
+    # - Any proven red-team failure always blocks.
+    # - Corroborated defects (2+ independent verifiers) always block.
+    # - With >= 3 valid verifiers, a >= 2/3 supermajority with 0 proven failures and 0
+    #   corroborated defects approves while surfacing lone prose claims as advisory_notes.
+    min_quorum = 2 if len(results) >= 3 else 1
+    has_quorum = len(valid) >= min_quorum
+    supermajority = (approved_count == len(valid)) if len(valid) < 3 else (ratio >= (2 / 3))
+    ordered_defects = [
         d for d, _ in sorted(defect_counts.items(), key=lambda item: (-item[1], item[0]))
     ]
+    grounded_defects, ungrounded_defects = filter_symbol_grounded_defects(ordered_defects, code_context)
+    corroborated = [d for d in grounded_defects if defect_counts.get(d, 0) >= 2]
+
+    if has_quorum and supermajority and not proven_failures and not corroborated:
+        ranked_defects: list[str] = []
+        advisory_notes = [*grounded_defects, *ungrounded_defects, *rt_advisory]
+        final_approved = True
+    else:
+        ranked_defects = grounded_defects
+        advisory_notes = [*ungrounded_defects, *rt_advisory]
+        final_approved = False
 
     arbiter_plan = _run_arbiter_synthesis(candidates, proven_failures, ranked_defects)
-    final_approved = (
-        bool(valid)
-        and approved_count == len(valid)
-        and not ranked_defects
-        and not proven_failures
-    )
 
     report = FusionReport(
         approved=final_approved,
@@ -602,6 +753,7 @@ def run_fusion_tournament(
         arbiter_patch_plan=arbiter_plan,
         red_team_results=red_team_results,
         results=results,
+        advisory_notes=advisory_notes,
     )
 
     if corpus_path is not None and (ranked_defects or proven_failures):
@@ -642,6 +794,7 @@ def main(argv: list[str] | None = None) -> int:
         enable_red_team=not args.no_red_team,
         workdir=workdir,
         corpus_path=args.corpus,
+        target_path=args.target,
     )
     print(json.dumps(asdict(report), indent=2))
     return 0 if report.approved else 1

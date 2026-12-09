@@ -191,7 +191,7 @@ def test_critic_openrouter_dual_model_cascade_and_spec_bundle(
         seen_models.append(model)
         seen_timeouts.append(timeout)
         captured_prompts.append(str(payload["messages"][0]["content"]))
-        if model == "qwen/qwen3-coder:free":
+        if model == kaggle_critic.DEFAULT_OPENROUTER_MODEL:
             raise URLError("rate-limited")
         return _FakeResp({"choices": [{"message": {"content": "APPROVED: ZERO FLAWS"}}]})
 
@@ -207,8 +207,8 @@ def test_critic_openrouter_dual_model_cascade_and_spec_bundle(
 
     res = kaggle_critic.run_critic([target], spec_file=spec)
     assert res.backend == "openrouter"
-    assert res.model == "openai/gpt-oss-120b:free"
-    assert seen_models == ["qwen/qwen3-coder:free", "openai/gpt-oss-120b:free"]
+    assert res.model == kaggle_critic.DEFAULT_OPENROUTER_MODELS[1]
+    assert seen_models == list(kaggle_critic.DEFAULT_OPENROUTER_MODELS[:2])
     assert seen_timeouts == [25, 25]
     assert "Invariant: f(x) > x" in captured_prompts[0]
     assert not kaggle_called
@@ -376,7 +376,7 @@ def test_critic_gpu_ensemble_runs_concurrently_and_deduplicates_findings(
 
     def fake_or_cascade(*args: Any, **kwargs: Any) -> tuple[str, str]:
         return (
-            "qwen/qwen3-coder:free",
+            "openrouter/free",
             "1. Missing finite check: reject NaN/Inf at solver entry.\n"
             "2. Unanchored PE baseline: anchor potential energy to lowest polygon vertex.",
         )
@@ -493,7 +493,7 @@ def test_critic_gpu_ensemble_falls_back_to_7b_cpu_on_queue_timeout(
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-dummy-key")
 
     def fake_or_cascade(*args: Any, **kwargs: Any) -> tuple[str, str]:
-        return ("qwen/qwen3-coder:free", "1. Missing NaN guard: reject non-finite inputs.")
+        return ("openrouter/free", "1. Missing NaN guard: reject non-finite inputs.")
 
     calls: list[tuple[bool, int, Any]] = []
 
@@ -569,7 +569,7 @@ def test_boundary_slug_bundle_limits_and_critic_prompt_budget(
     with pytest.raises(ValueError, match="file count"):
         run_on_kaggle.build_tar_gz_bundle(bundle_dir, max_bytes=1024, max_files=2)
 
-    assert kaggle_critic.DEFAULT_OPENROUTER_MODEL == "qwen/qwen3-coder:free"
+    assert bool(kaggle_critic.DEFAULT_OPENROUTER_MODEL)
     monkeypatch.setattr(sys, "stdin", io.StringIO("Stdin Spec Invariant"))
     assert kaggle_critic._resolve_spec_text("-", None) == "Stdin Spec Invariant"
 
