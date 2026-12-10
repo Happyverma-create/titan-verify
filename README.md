@@ -9,21 +9,32 @@ Cross-platform verification protocol, AST symbol indexer, low-priority local-fir
 
 ---
 
-## Architecture Overview (Frixion v7 / `v0.7.3`)
+## Architecture Overview (Frixion v7 / `v0.7.5`)
 
 Titan-Verify (Frixion v7) enforces invariant-driven verification across five keyword-routed rigor levels without slowing down everyday edits:
 
 * **Gate 0 — Pre-Mortem & Invariant Checklist (`titan-fusion` / `titan_verify/fusion.py`):** Before implementation or patching in `@intelligence` mode, enumerates input shapes, boundary conditions, Docker/environment parity, and host RAM/timeout caps.
 * **Gate 1 — Pre-Code Contract & TDD (`rules.py`):** Queries `Global_Bug_Ledger` in memory MCP before designing, outputs a concise `<crysta_spec>` stating mathematical/domain invariants and boundary conditions, and writes failing tests first (TDD) before implementation code.
 * **Gate 2 — AST Symbol & Dependency Mapper (`titan-map` / `titan_verify/repo_map.py`):** Zero-dependency <0.2s workspace indexer (`ast` for Python plus compiled regex extractors for TS/JS, Rust, C/C++, Go, and SQL) emitting definitions, imports, and call edges so multi-file edits preserve caller contracts.
-* **Gate 3 — Local-First Polyglot Runner (`titan-check` / `titan_verify/local_runner.py`):** Executes checks locally first under `os.nice(19)` and CPU affinity capped at `max(1, cpu_count // 2)` cores to keep desktop sessions responsive. Auto-detects Python (`ruff`, `mypy --strict`, `bandit`, `pytest`), TS/JS (`tsc --noEmit --strict`, `vitest`, or `node --check`), C/C++/Rust (`-fsanitize=address,undefined`, `cargo clippy/test`), and `.sql` (in-memory `sqlite3` duplicate-join fan-out and NULL grain checks). Bursts to `run_on_kaggle.py` only when `--cloud` is passed, local tools are missing, or execution exceeds 25s.
+* **Gate 3 — Local-First Polyglot Runner (`titan-check` / `titan_verify/local_runner.py`):** Executes checks locally first under `os.nice(19)` and CPU affinity capped at `max(1, cpu_count // 2)` cores to keep desktop sessions responsive. Auto-detects Python (`ruff`, `mypy --strict`, `bandit`, `pytest`), Go (`go.mod` workspaces running `go vet ./...` and `go test ./...`), TS/JS (`tsc --noEmit --strict`, `vitest`, or `node --check`), C/C++/Rust (`-fsanitize=address,undefined`, `cargo clippy/test`), and `.sql` (in-memory `sqlite3` duplicate-join fan-out and NULL grain checks). Extracts leading `KEY=VALUE` environment assignments in `--cmd` before executable lookup and applies a 120s default per-step timeout before bursting to `run_on_kaggle.py`.
 * **Gate 4 — Multi-Provider Reasoning, Red-Team Execution & Ensemble Critic:**
-  * **Default (`@titan-max`):** Audits `<crysta_spec>` and multi-file code together via OpenRouter (`qwen/qwen3-coder:free` -> `openai/gpt-oss-120b:free`, 25s timeout), cascading to Kaggle 32B GPU -> Kaggle 7B CPU only when no API key is configured or OpenRouter is unavailable.
-  * **GPU Ensemble (`@titan-gpu` via `--gpu-ensemble`):** Executes OpenRouter and Kaggle Dual-T4 GPU concurrently (`concurrent.futures`), mounts `<username>/crysta-critic-weights` via `dataset_sources` when available, falls back to Kaggle 7B CPU if T4 GPUs queue >120s, and deduplicates merged findings.
-  * **Frixion v7 Copilot Fusion (`@intelligence` via `titan-fusion`):** Strict superset of `@titan-gpu`. Runs a concurrent Best-of-N Multi-Agent Verification (BoN-MAV) tournament across 3 orthogonal axes (`invariants`, `boundaries`, `runtime`) plus **Executable Red-Team Counterexample Synthesis** (generates and runs a standalone Python reproducer in a RAM-capped `RLIMIT_AS`, timeout-capped subprocess) and an **Execution-Grounded Arbiter** that merges proven tracebacks and critic defects into one ranked patch plan. Automatically fails over across configured free-tier providers (**NVIDIA NIM**, **Cohere**, **Requesty**, **Groq**) using an in-memory circuit breaker whenever a model hits `429`, `410`/`404`, `5xx`, or a read timeout.
-* **Gate 5 — In-Memory AST Mutation Harness (`titan-mutate` / `titan_verify/mutator.py`):** Generates targeted boundary, operator, and constant mutants (`< <-> <=`, `+ <-> -`, `== <-> !=`, numeric constants) in an isolated temp workspace and runs `pytest -x -q` (5s timeout) to confirm the test suite kills every mutant.
+  * **Default (`@titan-max`):** Audits `<crysta_spec>` and multi-file code together via OpenRouter (`openrouter/free` -> `nvidia/nemotron-3.5-super-vl:free` -> `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`), expanding directories recursively, failing closed on empty payloads, logging full HTTP error bodies, and cascading to Kaggle 32B GPU -> Kaggle 7B CPU only when no valid API key is configured or OpenRouter is unavailable.
+  * **GPU Ensemble (`@titan-gpu` via `--gpu-ensemble`):** Executes OpenRouter and Kaggle Dual-T4 GPU concurrently (`concurrent.futures`), mounts `<username>/crysta-critic-weights` via `dataset_sources` when available, falls back to Kaggle 7B CPU if T4 GPUs queue >120s or hit quota, and deduplicates merged findings.
+  * **Frixion v7 Copilot Fusion (`@intelligence` via `titan-fusion`):** Strict superset of `@titan-gpu`. Resolves all relative paths via `.expanduser().resolve()`, expands directories across supported source languages, and fails closed on empty payloads. Runs a concurrent Best-of-N Multi-Agent Verification (BoN-MAV) tournament across 3 orthogonal axes (`invariants`, `boundaries`, `runtime`) plus **Executable Language-Aware Red-Team Synthesis** (compiles and runs `*_test.go` tests via `go test -c` / `go test` for Go repos and `ast.parse`-checked Python reproducers for Python repos inside RAM/timeout-capped isolated workspaces) and an **Execution-Grounded Arbiter** that validates defect file/line citations against audited line counts. Rotates primary axes and failovers across all 5 configured providers (**OpenRouter**, **NVIDIA NIM**, **Cohere**, **Requesty**, **Groq**) with control-char key sanitization (`keys.env` fallback), NIM Nemotron `enable_thinking=False` + `reasoning_content` fallback (`8192` `max_tokens`), Requesty concurrency serialization, Groq prompt-budget bounds, and configurable `--gpu-timeout` (default 360s) with graceful cloud-quorum degradation.
+* **Gate 5 — In-Memory AST & Lexical Mutation Harness (`titan-mutate` / `titan_verify/mutator.py`):** Generates targeted boundary, operator, boolean, and constant mutants (`< <-> <=`, `+ <-> -`, `== <-> !=`, `&& <-> ||`, numeric constants) in an isolated temp workspace for Python (`pytest -x -q`) and Go (`go test ./...`), returning a structured `skipped` report for unsupported languages.
 * **Gate 5 (UI) — Spatial DOM & Simulation Probe (`titan_verify/dom_probe.js`):** Runs via Playwright `browser_evaluate` using an `O(N log N)` sweep-line overlap check to assert 0 unintended bounding-box overlaps, 0 clipped labels (`scrollWidth > clientWidth`), horizontal overflow absence, XSS input safety (`window.__xss === undefined`), `p95 <= 16.0ms` frame times, and programmatic invariants on `window.__SIM_STATE__`.
-* **Gate 6 — Self-Populating Anonymized Bug Corpus & Async QLoRA Trainer (`titan-corpus` / `titan-train`):** Maintains `~/.titan-verify/training_corpus.jsonl` (pre-seeded with 15 adversarial bug-fix pairs, auto-redacting usernames, home paths, and credential prefixes). When `titan-train --auto` detects `untrained_count >= 10` (or `--force` is passed), it pushes a non-blocking (`--async-push`) Dual-T4 4-bit QLoRA job (`Qwen/Qwen2.5-Coder-7B-Instruct` via `peft`/`trl`/`bitsandbytes`) to Kaggle and versions `<username>/crysta-critic-weights`.
+* **Gate 6 — Self-Populating Anonymized Bug Corpus, Receipts & Async QLoRA Trainer (`titan-corpus` / `titan-receipts` / `titan-train`):** Maintains `~/.titan-verify/training_corpus.jsonl` (pre-seeded with 15 adversarial bug-fix pairs, auto-redacting usernames, home paths, and credential prefixes), enforces SHA-256 on-disk gate receipts (`titan-receipts --workspace . arm` / `record` / `stop-hook`) for `@titan*` and `@intelligence` modes alongside synced `rules.py` / `~/.gemini/GEMINI.md` policies, and pushes non-blocking Dual-T4 QLoRA jobs when `untrained_count >= 10`.
+
+---
+
+## What's New in `v0.7.5`
+
+* **`titan-check` Go & Env Parsing:** Automatic `go.mod` / `.go` stack detection (`go vet ./...`, `go test ./...`), 120s per-step default timeout (preventing linter runs from starving test steps), and leading `KEY=VALUE` env-var extraction in `--cmd`.
+* **`titan-mutate` Go Support & Clean Skips:** Lexical Go mutator running `go test ./...` inside an isolated temporary workspace copy (filtering build-failed compile artifacts) plus structured `status="skipped"` reporting on unsupported languages.
+* **`titan-fusion` & `titan-critic` Path & Payload Hardening:** Recursive source directory expansion skipping VCS/build/`vendor` dirs, `.expanduser().resolve()` path normalization to eliminate relative path doubling when invoking `titan-critic`, and fail-closed empty-payload guards.
+* **5-Provider Rotation, Reasoning-Model & HTTP 400 Fixes:** Control-character env-key sanitization with `~/.titan-verify/keys.env` fallback, full `HTTPError` response body logging with automatic parameter-stripped 400 retry, removal of retired `nvidia/nemotron-3.5-lightning:free`, NVIDIA NIM Nemotron `enable_thinking=False` + `reasoning_content` fallback (`8192` `max_tokens`), true 5-provider primary rotation (`openrouter`, `nvidia-nim`, `cohere`, `requesty`, `groq`) with Requesty concurrency=1 cooldown and Groq input bounds, and Kaggle 32B GPU -> 7B CPU fallback with `--gpu-timeout` (default 360s) and graceful cloud-quorum degradation.
+* **Go-Aware Red-Team & File/Line Grounding:** Generates and compile-checks runnable Go `*_test.go` tests for Go repositories, prevents mid-string truncation via `8192` `max_tokens` and pre-execution syntax checks, and downgrades speculative critic citations to nonexistent files or out-of-range lines.
+* **Synced Rules & Receipt Enforcement:** Synced `titan_verify/rules.py`, `~/.gemini/GEMINI.md`, and `~/.gemini/config/hooks.json` with auto-decide environment policy, updated 5-provider pool documentation, and SHA-256 `titan-receipts` enforcement.
 
 ---
 
@@ -71,11 +82,11 @@ python3 --version && node --version && npx --version
 
 | Provider | Environment Variable | Hosted Models in Default Pool |
 | :--- | :--- | :--- |
-| **NVIDIA NIM** | `NVIDIA_API_KEY` | `mistralai/mistral-large-4-1t-a52b`, `nvidia/nemotron-3-ultra-550b-a55b`, `nvidia/nemotron-3.5-lightning-30b-a3b` |
-| **Cohere** | `COHERE_API_KEY` | `command-a-plus-05-2026`, `command-a-03-2025` |
-| **Requesty** | `REQUESTY_API_KEY` | `google/gemma-4-31b-it`, `nvidia/nemotron-3-ultra-550b-a55b` |
-| **Groq** | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
-| **OpenRouter** *(for `@titan-max` / `@titan-gpu`)* | `OPENROUTER_API_KEY` (or `~/.gemini/openrouter_key`) | `qwen/qwen3-coder:free`, `openai/gpt-oss-120b:free` |
+| **OpenRouter** | `OPENROUTER_API_KEY` (or `~/.gemini/openrouter_key`) | `openrouter/free`, `nvidia/nemotron-3.5-super-vl:free`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` |
+| **NVIDIA NIM** | `NVIDIA_API_KEY` | `nvidia/nemotron-3.5-super-vl-120b-a12b`, `nvidia/nemotron-3.5-lightning-30b-a3b`, `nvidia/nemotron-3-ultra-550b-a55b` |
+| **Cohere** | `COHERE_API_KEY` | `command-a-03-2025`, `command-a-plus-05-2026` |
+| **Requesty** | `REQUESTY_API_KEY` | `google/gemma-4-31b-it`, `nvidia/nemotron-3.5-lightning-30b-a3b` |
+| **Groq** | `GROQ_API_KEY` | `openai/gpt-oss-120b`, `qwen/qwen3.8-27b` |
 
 **macOS / Linux (Bash):**
 ```bash
@@ -144,9 +155,12 @@ pip install -e ".[cloud]" && python3 install.py --targets auto
 ```bash
 titan-map .
 titan-check .
-titan-mutate . --count 5 --timeout 5
-titan-fusion path/to/target.py --spec "Verify invariants and boundary conditions"
-titan-critic --gpu-ensemble --spec spec.md src/engine.py
+titan-check --cmd "ENV_VAR=value go test ./..." .
+titan-mutate . --count 5
+titan-fusion path/to/target_or_dir --spec "Verify invariants and boundary conditions" --gpu-timeout 360
+titan-critic --gpu-ensemble --spec spec.md src/
+titan-receipts --workspace . arm --prompt "@intelligence"
+titan-receipts --workspace . stop-hook
 titan-corpus stats --json
 titan-train --auto
 ```

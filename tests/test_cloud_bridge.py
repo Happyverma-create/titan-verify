@@ -599,3 +599,116 @@ def test_boundary_slug_bundle_limits_and_critic_prompt_budget(
     p_split, _ = kaggle_critic.build_multi_file_prompt([f_small, f_large], max_total_chars=2500, spec_text=spec_text)
     assert f"=== FILE: {f_small.name} ===\n{'Y' * (file_budget // 2)}" in p_split
     assert "TRUNCATED BY CRITIC BUDGET" in p_split
+
+
+def test_critic_directory_expansion_empty_payload_guard_and_key_sanitization(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Expands mixed language dirs, fails closed on empty payloads, and falls back from corrupt env keys."""
+    proj = tmp_path / "go_repo"
+    (proj / "internal").mkdir(parents=True)
+    (proj / "vendor").mkdir()
+    (proj / ".git").mkdir()
+    (proj / "internal" / "core.go").write_text("package core\nfunc F() int { return 1 }\n", encoding="utf-8")
+    (proj / "vendor" / "dep.go").write_text("package dep\n", encoding="utf-8")
+    (proj / ".git" / "hooks.sh").write_text("echo skip\n", encoding="utf-8")
+
+    prompt, resolved = kaggle_critic.build_multi_file_prompt([proj])
+    assert resolved == ((proj / "internal" / "core.go").resolve(),)
+    assert "func F() int" in prompt
+
+    empty_dir = tmp_path / "empty_dir"
+    empty_dir.mkdir()
+    (empty_dir / "README.txt").write_text("docs only\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="At least one"):
+        kaggle_critic.build_multi_file_prompt([empty_dir])
+
+    zero_file = tmp_path / "blank.go"
+    zero_file.write_text("   \n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Empty code payload"):
+        kaggle_critic.build_multi_file_prompt([zero_file])
+
+    # Corrupt env key with terminal escape chars must fall back to clean keys.env entry.
+    fake_home = tmp_path / "home_key"
+    (fake_home / ".titan-verify").mkdir(parents=True)
+    (fake_home / ".titan-verify" / "keys.env").write_text("OPENROUTER_API_KEY=sk-or-clean-key\n", encoding="utf-8")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "\x1bw\x1bwsk-or-clean-key")
+    assert kaggle_critic.resolve_openrouter_key(home=fake_home) == "sk-or-clean-key"
+
+
+def test_openrouter_400_logs_body_and_retries_without_reasoning_and_no_retired_lightning(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """HTTP 400 logs server response body and retries once without reasoning field."""
+    from urllib.error import HTTPError
+
+    assert "nvidia/nemotron-3.5-lightning:free" not in kaggle_critic.DEFAULT_OPENROUTER_MODELS
+    payloads: list[dict[str, Any]] = []
+
+    class _FakeResp:
+        def __init__(self, body: dict[str, Any]) -> None:
+            self._body = json.dumps(body).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._body
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+    def fake_urlopen(req: urllib.request.Request, timeout: int | None = None) -> _FakeResp:
+        assert isinstance(req.data, bytes)
+        data = json.loads(req.data.decode("utf-8"))
+        payloads.append(data)
+        if "reasoning" in data:
+            raise HTTPError(
+                req.full_url,
+                400,
+                "Bad Request",
+                hdrs=None,  # type: ignore[arg-type]
+                fp=io.BytesIO(b'{"error":{"message":"Unsupported parameter: reasoning"}}'),
+            )
+        return _FakeResp({"choices": [{"message": {"content": "APPROVED: ZERO FLAWS"}}]})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    report = kaggle_critic.run_openrouter_instant("audit", api_key="sk-or-test", model="openrouter/free")
+    assert report == "APPROVED: ZERO FLAWS"
+    assert len(payloads) == 2
+    assert "reasoning" in payloads[0]
+    assert "reasoning" not in payloads[1]
+    assert "Unsupported parameter: reasoning" in capsys.readouterr().err
+
+
+def test_critic_gpu_tier_falls_back_to_7b_cpu_on_quota_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When Dual-T4 GPU push raises CalledProcessError (e.g. quota), critic falls back to 7B CPU."""
+    target = tmp_path / "solver.py"
+    target.write_text("def step(x: float) -> float:\n    return x\n", encoding="utf-8")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-dummy-key")
+    monkeypatch.setattr(kaggle_critic, "run_openrouter_cascade", lambda *a, **k: ("openrouter/free", "APPROVED: ZERO FLAWS"))
+
+    calls: list[bool] = []
+
+    def fake_kaggle(*_a: Any, gpu: bool = False, **_k: Any) -> run_on_kaggle.KaggleJobResult:
+        calls.append(gpu)
+        if gpu:
+            raise subprocess.CalledProcessError(1, ["kaggle", "kernels", "push"], stderr="GPU quota exceeded")
+        return run_on_kaggle.KaggleJobResult(
+            returncode=0,
+            status="complete",
+            kernel_id="alice/titan-cpu",
+            output_dir=tmp_path,
+            log_text="=== KAGGLE CRITIC REPORT (qwen2.5-coder:7b) ===\nAPPROVED: ZERO FLAWS",
+        )
+
+    monkeypatch.setattr(kaggle_critic, "run_kaggle_job", fake_kaggle)
+    ens_res = kaggle_critic.run_critic([target], gpu_ensemble=True)
+    assert calls == [True, False]
+    assert "Kaggle-CPU" in ens_res.backend
+    assert "APPROVED: ZERO FLAWS" in ens_res.report

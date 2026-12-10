@@ -45,9 +45,9 @@ else:
 
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 DEFAULT_OPENROUTER_MODELS: tuple[str, ...] = (
-    "nvidia/nemotron-3.5-lightning:free",
     "openrouter/free",
     "nvidia/nemotron-3.5-super-vl:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
 )
 DEFAULT_OPENROUTER_MODEL = DEFAULT_OPENROUTER_MODELS[0]
 DEFAULT_OPENROUTER_TIMEOUT = 25
@@ -63,6 +63,7 @@ Check:
 3. Concurrency and resource bounds: lock ordering, TOCTOU races, unbounded loops, or O(N^2) bottlenecks under load.
 4. Security and portability: path traversal, tar-slip, shell injection, XSS DOM sinks, hardcoded credentials, or OS-specific path bugs.
 5. Silent failures: swallowed exceptions, off-by-one bounds, or cross-language tolerance mismatches.
+Do NOT report code snippet truncation markers as defects.
 Output ONLY numbered defects with exact fixes. If zero defects exist, output 'APPROVED: ZERO FLAWS'.
 
 {spec_section}{bundle_text}
@@ -171,11 +172,25 @@ class CriticResult:
     files: tuple[Path, ...]
 
 
+def _is_clean_api_key(val: str) -> bool:
+    """Return True if key is non-empty and free of control chars/whitespace."""
+    return bool(val) and not any(ord(c) < 32 or ord(c) >= 127 or c.isspace() for c in val)
+
+
 def resolve_openrouter_key(home: Path | None = None) -> str | None:
-    """Locate an OpenRouter API key from environment or user config files."""
-    env_val = (os.environ.get("OPENROUTER_API_KEY", "").strip() or _load_saved_env().get("OPENROUTER_API_KEY", "")).strip()
-    if env_val:
-        return env_val
+    """Locate a valid OpenRouter API key from environment, keys.env, or user config files."""
+    raw_env = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if _is_clean_api_key(raw_env):
+        return raw_env
+    if raw_env:
+        print(
+            "WARN: OPENROUTER_API_KEY in environment contains invalid control/whitespace chars; checking keys.env fallback.",
+            file=sys.stderr,
+        )
+
+    saved_env = _load_saved_env(home=home).get("OPENROUTER_API_KEY", "").strip()
+    if _is_clean_api_key(saved_env):
+        return saved_env
 
     base_home = Path.home() if home is None else home
     candidates = (
@@ -185,14 +200,14 @@ def resolve_openrouter_key(home: Path | None = None) -> str | None:
     for key_file in candidates:
         if key_file.is_file():
             val = key_file.read_text(encoding="utf-8").strip()
-            if val:
+            if _is_clean_api_key(val):
                 return val
     return None
 
 
 def _resolve_spec_text(spec_text: str | None, spec_file: Path | None) -> str | None:
     if spec_file is not None:
-        resolved = spec_file.resolve()
+        resolved = spec_file.expanduser().resolve()
         if not resolved.is_file():
             raise FileNotFoundError(f"Spec file not found: {resolved}")
         return resolved.read_text(encoding="utf-8", errors="replace").strip()
@@ -204,29 +219,95 @@ def _resolve_spec_text(spec_text: str | None, spec_file: Path | None) -> str | N
     if stripped == "-":
         return sys.stdin.read().strip() or None
     if "\n" not in stripped and "<crysta_spec>" not in stripped:
-        candidate = Path(stripped)
+        candidate = Path(stripped).expanduser()
         if candidate.is_file():
             return candidate.read_text(encoding="utf-8", errors="replace").strip()
     return stripped
 
 
+SOURCE_EXTS: frozenset[str] = frozenset(
+    {
+        ".py",
+        ".go",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".rs",
+        ".c",
+        ".cc",
+        ".cpp",
+        ".h",
+        ".hpp",
+        ".java",
+        ".rb",
+        ".sh",
+    }
+)
+SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "vendor",
+        "node_modules",
+        "__pycache__",
+        ".titan-verify",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        "dist",
+        "build",
+    }
+)
+
+
+def expand_target_paths(paths: Sequence[str | Path]) -> list[Path]:
+    """Recursively expand directory targets to sorted source files while skipping non-source dirs."""
+    expanded: list[Path] = []
+    seen: set[Path] = set()
+    for item in paths:
+        p = Path(item).expanduser().resolve()
+        if p.is_dir():
+            for child in sorted(p.rglob("*")):
+                if child.is_symlink():
+                    continue
+                rel_parts = child.relative_to(p).parts
+                if any(part in SKIP_DIRS for part in rel_parts):
+                    continue
+                if child.is_file() and child.suffix.lower() in SOURCE_EXTS and child not in seen:
+                    seen.add(child)
+                    expanded.append(child)
+        elif p not in seen:
+            seen.add(p)
+            expanded.append(p)
+    return expanded
+
+
+def _expand_target_paths(paths: Sequence[str | Path]) -> list[Path]:
+    return expand_target_paths(paths)
+
+
 def build_multi_file_prompt(
-    files: Sequence[Path],
+    files: Sequence[str | Path],
     max_total_chars: int = 48000,
     spec_text: str | None = None,
 ) -> tuple[str, tuple[Path, ...]]:
     """Build a bounded single-pass prompt spanning optional spec and all target files."""
-    if not files:
+    expanded_files = expand_target_paths(files)
+    if not expanded_files:
         raise ValueError("At least one target file is required.")
 
     resolved_files: list[Path] = []
     contents: list[tuple[str, str]] = []
-    for raw_path in files:
-        resolved = Path(raw_path).resolve()
+    for resolved in expanded_files:
         if not resolved.is_file():
             raise FileNotFoundError(f"Target file not found: {resolved}")
         resolved_files.append(resolved)
         contents.append((resolved.name, resolved.read_text(encoding="utf-8", errors="replace")))
+
+    if not any(text.strip() for _, text in contents):
+        raise ValueError("Empty code payload: resolved target files contain 0 bytes of code.")
 
     spec_section = ""
     file_budget = max_total_chars
@@ -252,6 +333,9 @@ def build_multi_file_prompt(
             else:
                 marker = "\n... [TRUNCATED BY CRITIC BUDGET] ...\n"
                 take = max(256, fair_share - len(marker))
+                nl = text.rfind("\n", 0, take)
+                if nl >= take // 2:
+                    take = nl
                 sections.append(f"=== FILE: {fname} ===\n{text[:take]}{marker}")
                 remaining_budget = max(0, remaining_budget - fair_share)
             remaining_files -= 1
@@ -287,68 +371,98 @@ def run_openrouter_instant(
         or os.environ.get("TITAN_OPENROUTER_MODEL", "").strip()
         or DEFAULT_OPENROUTER_MODEL
     )
-    payload = json.dumps(
+    payload_attempts: list[dict[str, Any]] = [
         {
             "model": chosen_model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.1,
-            "max_tokens": 4096,
+            "max_tokens": 8192,
             "reasoning": {"enabled": False},
-        }
-    ).encode("utf-8")
-
-    req = urllib.request.Request(
-        OPENROUTER_API_URL,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "User-Agent": "titan-verify/0.7.4",
-            "HTTP-Referer": "https://github.com/Happyverma-create/titan-verify",
-            "X-Title": "titan-verify-critic",
         },
-        data=payload,
-        method="POST",
-    )
-    deadline = time.monotonic() + float(timeout)
-    print(f"OpenRouter -> {chosen_model} (timeout={timeout}s)...", file=sys.stderr, flush=True)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310
-            if isinstance(resp, http.client.HTTPResponse):
-                chunks: list[bytes] = []
-                raw_sock = getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)
-                while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError(f"wall-clock timeout after {timeout}s")
-                    if raw_sock is not None:
-                        with contextlib.suppress(OSError):
-                            raw_sock.settimeout(remaining)
-                    chunk = resp.read1(4096)
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                raw_bytes = b"".join(chunks)
-            else:
-                raw_bytes = resp.read()
-            data: dict[str, Any] = json.loads(raw_bytes.decode("utf-8"))
-        choices = data.get("choices")
-        if isinstance(choices, list) and choices:
-            message = choices[0].get("message", {})
-            raw_content = message.get("content")
-            content = raw_content.strip() if isinstance(raw_content, str) else ""
-            if content:
-                return content
-        _fin = choices[0].get("finish_reason") if isinstance(choices, list) and choices else None
-        _rlen = len(str((choices[0].get("message") or {}).get("reasoning") or "")) if isinstance(choices, list) and choices else 0
-        print(f"OpenRouter ({chosen_model}) returned empty response (finish_reason={_fin}, reasoning_chars={_rlen}).", file=sys.stderr)
-        return None
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError, KeyError) as exc:
-        print(f"OpenRouter ({chosen_model}) unavailable ({exc}).", file=sys.stderr)
-        return None
+        {
+            "model": chosen_model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.1,
+            "max_tokens": 8192,
+        },
+    ]
+
+    for attempt_idx, payload_dict in enumerate(payload_attempts):
+        payload = json.dumps(payload_dict).encode("utf-8")
+        req = urllib.request.Request(
+            OPENROUTER_API_URL,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "titan-verify/0.7.5",
+                "HTTP-Referer": "https://github.com/Happyverma-create/titan-verify",
+                "X-Title": "titan-verify-critic",
+            },
+            data=payload,
+            method="POST",
+        )
+        deadline = time.monotonic() + float(timeout)
+        print(f"OpenRouter -> {chosen_model} (timeout={timeout}s)...", file=sys.stderr, flush=True)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310
+                if isinstance(resp, http.client.HTTPResponse):
+                    chunks: list[bytes] = []
+                    raw_sock = getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(f"wall-clock timeout after {timeout}s")
+                        if raw_sock is not None:
+                            with contextlib.suppress(OSError):
+                                raw_sock.settimeout(remaining)
+                        chunk = resp.read1(4096)
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                    raw_bytes = b"".join(chunks)
+                else:
+                    raw_bytes = resp.read()
+                data: dict[str, Any] = json.loads(raw_bytes.decode("utf-8"))
+            choices = data.get("choices")
+            if isinstance(choices, list) and choices:
+                message = choices[0].get("message", {})
+                raw_content = message.get("content")
+                if isinstance(raw_content, list):
+                    raw_content = "".join(
+                        str(part.get("text", "")) for part in raw_content if isinstance(part, dict)
+                    )
+                content = raw_content.strip() if isinstance(raw_content, str) else ""
+                if content:
+                    return content
+                reasoning_raw = message.get("reasoning_content") or message.get("reasoning") or ""
+                reasoning_text = reasoning_raw.strip() if isinstance(reasoning_raw, str) else ""
+                if "APPROVED: ZERO FLAWS" in reasoning_text.upper() or "\n1. " in reasoning_text:
+                    return reasoning_text
+            _fin = choices[0].get("finish_reason") if isinstance(choices, list) and choices else None
+            _rlen = len(str((choices[0].get("message") or {}).get("reasoning") or "")) if isinstance(choices, list) and choices else 0
+            print(
+                f"OpenRouter ({chosen_model}) returned empty response (finish_reason={_fin}, reasoning_chars={_rlen}).",
+                file=sys.stderr,
+            )
+            return None
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            with contextlib.suppress(Exception):
+                err_body = exc.read().decode("utf-8", errors="replace").strip()
+            detail = f"HTTP {exc.code} {exc.reason}" + (f": {err_body[:500]}" if err_body else "")
+            print(f"OpenRouter ({chosen_model}) error: {detail}", file=sys.stderr)
+            if exc.code == 400 and attempt_idx == 0:
+                continue
+            return None
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError, KeyError) as exc:
+            print(f"OpenRouter ({chosen_model}) unavailable ({exc}).", file=sys.stderr)
+            return None
+    return None
 
 
-def _load_saved_env() -> dict[str, str]:
-    kf = Path.home() / ".titan-verify" / "keys.env"
+def _load_saved_env(home: Path | None = None) -> dict[str, str]:
+    base_home = Path.home() if home is None else Path(home)
+    kf = base_home / ".titan-verify" / "keys.env"
     if not kf.is_file():
         return {}
     out: dict[str, str] = {}
@@ -583,21 +697,26 @@ def _run_ensemble_critic(
         )
 
     def _kaggle_leg() -> tuple[str, str, str]:
-        gpu_res = _run_kaggle_ollama_tier(
-            prompt,
-            model_tag=GPU_CRITIC_MODEL,
-            gpu=True,
-            title="titan-verify-32b-critic",
-            kaggle_dir=kaggle_dir,
-            username=username,
-            gpu_queue_timeout=gpu_queue_timeout,
-            dataset_sources=resolved_ds or None,
-        )
-        if gpu_res.returncode == 0 and gpu_res.log_text.strip():
-            return "Kaggle-GPU", GPU_CRITIC_MODEL, gpu_res.log_text
+        gpu_err_msg = ""
+        try:
+            gpu_res = _run_kaggle_ollama_tier(
+                prompt,
+                model_tag=GPU_CRITIC_MODEL,
+                gpu=True,
+                title="titan-verify-32b-critic",
+                kaggle_dir=kaggle_dir,
+                username=username,
+                gpu_queue_timeout=gpu_queue_timeout,
+                dataset_sources=resolved_ds or None,
+            )
+            if gpu_res.returncode == 0 and gpu_res.log_text.strip():
+                return "Kaggle-GPU", GPU_CRITIC_MODEL, gpu_res.log_text
+            gpu_err_msg = gpu_res.status
+        except (RuntimeError, subprocess.CalledProcessError, OSError) as exc:
+            gpu_err_msg = str(exc)
 
         print(
-            f"Ensemble GPU unavailable ({gpu_res.status}) -> Falling back to Kaggle CPU Critic (7B)...",
+            f"Ensemble GPU unavailable ({gpu_err_msg}) -> Falling back to Kaggle CPU Critic (7B)...",
             file=sys.stderr,
         )
         cpu_res = _run_kaggle_ollama_tier(
@@ -668,7 +787,7 @@ def _run_ensemble_critic(
 
 
 def run_critic(
-    target_files: Sequence[Path],
+    target_files: Sequence[str | Path],
     *,
     spec_text: str | None = None,
     spec_file: Path | None = None,
@@ -731,27 +850,32 @@ def run_critic(
             raise RuntimeError("OpenRouter tier selected but no OPENROUTER_API_KEY was found.")
 
     if chosen_tier in {"auto", "gpu"}:
-        gpu_res = _run_kaggle_ollama_tier(
-            prompt,
-            model_tag=GPU_CRITIC_MODEL,
-            gpu=True,
-            title="titan-verify-32b-critic",
-            kaggle_dir=kaggle_dir,
-            username=username,
-            gpu_queue_timeout=gpu_queue_timeout,
-            dataset_sources=dataset_sources,
-        )
-        if gpu_res.returncode == 0 and gpu_res.log_text.strip():
-            return CriticResult(
-                backend="kaggle-32b-gpu",
-                model=GPU_CRITIC_MODEL,
-                report=gpu_res.log_text,
-                files=resolved_files,
+        gpu_status = ""
+        try:
+            gpu_res = _run_kaggle_ollama_tier(
+                prompt,
+                model_tag=GPU_CRITIC_MODEL,
+                gpu=True,
+                title="titan-verify-32b-critic",
+                kaggle_dir=kaggle_dir,
+                username=username,
+                gpu_queue_timeout=gpu_queue_timeout,
+                dataset_sources=dataset_sources,
             )
+            if gpu_res.returncode == 0 and gpu_res.log_text.strip():
+                return CriticResult(
+                    backend="kaggle-32b-gpu",
+                    model=GPU_CRITIC_MODEL,
+                    report=gpu_res.log_text,
+                    files=resolved_files,
+                )
+            gpu_status = gpu_res.status
+        except (RuntimeError, subprocess.CalledProcessError, OSError) as exc:
+            gpu_status = str(exc)
         if chosen_tier == "gpu":
-            raise RuntimeError(f"Kaggle 32B GPU critic failed (status={gpu_res.status}).")
+            raise RuntimeError(f"Kaggle 32B GPU critic failed (status={gpu_status}).")
         print(
-            f"GPU tier unavailable ({gpu_res.status}) -> Switching to Kaggle CPU Critic (7B)...",
+            f"GPU tier unavailable ({gpu_status}) -> Switching to Kaggle CPU Critic (7B)...",
             file=sys.stderr,
         )
 
@@ -850,19 +974,23 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for ``titan-critic``."""
     args = build_parser().parse_args(argv)
-    result = run_critic(
-        args.target_files,
-        spec_text=args.spec,
-        tier=args.tier,
-        openrouter_model=args.openrouter_model,
-        openrouter_timeout=args.openrouter_timeout,
-        kaggle_dir=args.kaggle_dir,
-        username=args.username,
-        gpu_queue_timeout=args.gpu_queue_timeout,
-        max_total_chars=args.max_chars,
-        gpu_ensemble=args.gpu_ensemble,
-        dataset_sources=args.datasets,
-    )
+    try:
+        result = run_critic(
+            args.target_files,
+            spec_text=args.spec,
+            tier=args.tier,
+            openrouter_model=args.openrouter_model,
+            openrouter_timeout=args.openrouter_timeout,
+            kaggle_dir=args.kaggle_dir,
+            username=args.username,
+            gpu_queue_timeout=args.gpu_queue_timeout,
+            max_total_chars=args.max_chars,
+            gpu_ensemble=args.gpu_ensemble,
+            dataset_sources=args.datasets,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     print(f"=== CRITIC REPORT ({result.backend} | {result.model}) ===")
     print(result.report)
     return 0

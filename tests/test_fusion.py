@@ -160,3 +160,240 @@ def test_quorum_blocks_approval_when_majority_axes_error(monkeypatch: pytest.Mon
     ):
         report = run_fusion_tournament(code_context="def f(x): return x + 1")
     assert report.approved is False
+
+
+def test_fusion_fails_closed_on_empty_payload_and_expands_go_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Empty payloads fail closed without calling providers; directory targets expand Go sources."""
+    from titan_verify import fusion
+
+    called = False
+
+    def fail_if_called(*_a: Any, **_k: Any) -> Any:
+        nonlocal called
+        called = True
+        raise AssertionError("Must not dispatch critics on empty payload")
+
+    monkeypatch.setattr(fusion, "_query_axis_verifier", fail_if_called)
+    empty_report = run_fusion_tournament(code_context="   \n")
+    assert empty_report.approved is False
+    assert not called
+
+    empty_dir = tmp_path / "empty_go"
+    empty_dir.mkdir()
+    assert fusion.main([str(empty_dir), "--no-red-team"]) == 1
+    assert not called
+
+    go_dir = tmp_path / "zbench_mini"
+    (go_dir / "internal" / "cmark").mkdir(parents=True)
+    (go_dir / "vendor").mkdir()
+    (go_dir / "go.mod").write_text("module mini\n\ngo 1.22\n", encoding="utf-8")
+    (go_dir / "internal" / "cmark" / "blocks.go").write_text(
+        "package cmark\n\nfunc Parse(x int) int { return x + 1 }\n", encoding="utf-8"
+    )
+    (go_dir / "vendor" / "skip.go").write_text("package skip\n", encoding="utf-8")
+
+    captured_contexts: list[str] = []
+
+    def fake_axis(_cands: Any, axis: str, _prompt: str, code_context: str) -> VerifierResult:
+        captured_contexts.append(code_context)
+        return VerifierResult("groq", axis, "openai/gpt-oss-120b", True)
+
+    with patch("titan_verify.fusion._query_axis_verifier", side_effect=fake_axis):
+        rc = fusion.main([str(go_dir), "--no-red-team"])
+    assert rc == 0
+    assert captured_contexts and "blocks.go" in captured_contexts[0]
+    assert "skip.go" not in captured_contexts[0]
+
+
+def test_fusion_resolves_relative_paths_for_titan_critic_and_5_provider_rotation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Relative target paths resolve to absolute paths before invoking titan-critic; all 5 providers rotate."""
+    from titan_verify import fusion
+
+    reset_circuit_breaker()
+    for var, val in (
+        ("OPENROUTER_API_KEY", "sk-or-1"),
+        ("NVIDIA_API_KEY", "nvapi-1"),
+        ("COHERE_API_KEY", "cohere-1"),
+        ("REQUESTY_API_KEY", "rqst-1"),
+        ("GROQ_API_KEY", "gsk_1"),
+    ):
+        monkeypatch.setenv(var, val)
+
+    proj = tmp_path / "repo"
+    sub = proj / "internal" / "cmark"
+    sub.mkdir(parents=True)
+    (proj / "go.mod").write_text("module demo\n\ngo 1.22\n", encoding="utf-8")
+    target = sub / "blocks.go"
+    target.write_text("package cmark\n\nfunc Ok() int { return 1 }\n", encoding="utf-8")
+
+    # Verify primary provider rotation covers all 5 configured providers across tasks.
+    seen_primary_providers: list[str] = []
+
+    def fake_axis(cands: list[Candidate], axis: str, _prompt: str, _code: str) -> VerifierResult:
+        seen_primary_providers.append(cands[0].provider)
+        return VerifierResult(cands[0].provider, axis, cands[0].model, True)
+
+    def fake_rt(cands: list[Candidate], *_a: Any, **_k: Any) -> RedTeamResult:
+        seen_primary_providers.append(cands[0].provider)
+        return RedTeamResult(cands[0].provider, cands[0].model, "// ok", False, 0)
+
+    seen_critic_cmds: list[tuple[list[str], Path | None, int]] = []
+
+    def fake_subproc(cmd: list[str], cwd: Path | None = None, timeout_s: int = 30, **_kw: Any) -> Any:
+        import subprocess
+
+        seen_critic_cmds.append((cmd, cwd, timeout_s))
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="APPROVED: ZERO FLAWS", stderr="")
+
+    monkeypatch.chdir(proj)
+    with (
+        patch("titan_verify.fusion._query_axis_verifier", side_effect=fake_axis),
+        patch("titan_verify.fusion._run_red_team_attack", side_effect=fake_rt),
+        patch("titan_verify.fusion._run_capped_subprocess", side_effect=fake_subproc),
+    ):
+        rc = fusion.main(["internal/cmark/blocks.go", "--gpu"])
+
+    assert rc == 0
+    assert set(seen_primary_providers) == {"openrouter", "nvidia-nim", "cohere", "requesty", "groq"}
+    assert len(seen_critic_cmds) == 1
+    cmd_args, _, gpu_timeout = seen_critic_cmds[0]
+    assert gpu_timeout == 360
+    assert str(target.resolve()) in cmd_args
+    assert "internal/cmark/blocks.go" not in cmd_args
+
+
+def test_fusion_reasoning_content_fallback_400_body_and_gpu_timeout_degradation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Extracts JSON from reasoning_content if content empty, logs 400 body, and degrades gracefully on GPU timeout."""
+    import io
+    import json
+    import subprocess
+    from urllib.error import HTTPError
+
+    reset_circuit_breaker()
+    c_bad = Candidate("openrouter", "https://example.com", "k1", "m1", 10)
+    c_nim = Candidate("nvidia-nim", "https://example.com", "k2", "nvidia/nemotron-3.5-super-vl-120b-a12b", 60, max_tokens=8192)
+
+    def fake_urlopen(req: Any, timeout: int | None = None) -> Any:
+        payload = json.loads(req.data.decode("utf-8"))
+        if payload["model"] == "m1":
+            raise HTTPError(
+                req.full_url,
+                400,
+                "Bad Request",
+                hdrs=None,  # type: ignore[arg-type]
+                fp=io.BytesIO(b'{"error":"bad payload field"}'),
+            )
+        assert payload["max_tokens"] == 8192
+        body = {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {
+                        "content": "",
+                        "reasoning_content": 'Analyzing...\n{"approved": true, "defects": []}',
+                    },
+                }
+            ]
+        }
+        return io.BytesIO(json.dumps(body).encode("utf-8"))
+
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        used, content = _post_chat_with_failover([c_bad, c_nim], "sys", "usr", require_json=True)
+    assert used.provider == "nvidia-nim"
+    assert '"approved": true' in content
+
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    ok_axis = VerifierResult("groq", "invariants", "openai/gpt-oss-120b", True)
+    passing_rt = RedTeamResult("groq", "openai/gpt-oss-120b", "assert True", False, 0)
+
+    def timeout_gpu(*_a: Any, **_k: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd=["titan-critic"], timeout=360)
+
+    with (
+        patch("titan_verify.fusion._query_axis_verifier", return_value=ok_axis),
+        patch("titan_verify.fusion._run_red_team_attack", return_value=passing_rt),
+        patch("titan_verify.fusion._run_capped_subprocess", side_effect=timeout_gpu),
+    ):
+        report = run_fusion_tournament(
+            code_context="def f(x): return x + 1",
+            include_gpu_critic=True,
+            gpu_timeout_s=360,
+        )
+    assert report.approved is True
+    assert any(r.provider == "kaggle-gpu" and r.error and "timed out" in r.error.lower() for r in report.results)
+
+
+def test_fusion_go_red_team_and_file_line_defect_grounding(tmp_path: Path) -> None:
+    """Go targets generate Go tests (never Python) and filter nonexistent files / out-of-range lines."""
+    from titan_verify import fusion
+
+    reset_circuit_breaker()
+    (tmp_path / "go.mod").write_text("module sample\n\ngo 1.22\n", encoding="utf-8")
+    pkg = tmp_path / "internal" / "cmark"
+    pkg.mkdir(parents=True)
+    go_file = pkg / "blocks.go"
+    go_file.write_text(
+        "package cmark\n\nfunc Double(x int) int {\n\treturn x * 2\n}\n",
+        encoding="utf-8",
+    )
+
+    seen_sys_prompts: list[str] = []
+    cand = Candidate("groq", "https://example.com", "k1", "openai/gpt-oss-120b", 30)
+
+    def fake_post(
+        candidates: list[Candidate],
+        system_prompt: str,
+        user_prompt: str,
+        **_kw: Any,
+    ) -> tuple[Candidate, str]:
+        seen_sys_prompts.append(system_prompt)
+        return (
+            cand,
+            "```go\npackage cmark\n\nimport \"testing\"\n\n"
+            "func TestRedTeamDouble(t *testing.T) {\n"
+            "\tif Double(2) != 5 { t.Fatalf(\"intentional red-team demo\") }\n"
+            "}\n```",
+        )
+
+    with patch("titan_verify.fusion._post_chat_with_failover", side_effect=fake_post):
+        rt = fusion._run_red_team_attack(
+            [cand],
+            code_context=go_file.read_text(encoding="utf-8"),
+            spec="Double returns 2*x",
+            workdir=tmp_path,
+            target_files=(go_file,),
+            target_language="go",
+        )
+
+    assert any("Go test" in sp and "Do NOT use Python" in sp for sp in seen_sys_prompts)
+    assert rt.triggered_failure is True
+    assert "intentional red-team demo" in (rt.stdout + rt.stderr)
+
+    # Defect grounding must keep valid file/line citations and demote nonexistent files or out-of-range lines.
+    grounded, ungrounded = fusion.filter_symbol_grounded_defects(
+        [
+            "In `blocks.go:3`, `Double` lacks overflow check.",
+            "In `cmark.go:10`, parser leaks state.",
+            "In `blocks.go:999`, `Double` panics.",
+            "At line 420, `Double` returns wrong value.",
+        ],
+        code_context=go_file.read_text(encoding="utf-8"),
+        audited_files={"blocks.go": 5, "internal/cmark/blocks.go": 5},
+    )
+    assert grounded == ["In `blocks.go:3`, `Double` lacks overflow check."]
+    assert len(ungrounded) == 3
+
+    parsed = fusion.build_parser().parse_args(["blocks.go"])
+    assert parsed.gpu_timeout == 360
+    bounded = fusion._fit_user_prompt("line1\n" + ("x" * 20000), max_input_chars=14000)
+    assert len(bounded) <= 14000
+    assert "TRIMMED TO PROVIDER TOKEN BUDGET" in bounded
+

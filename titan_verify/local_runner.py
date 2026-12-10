@@ -22,7 +22,8 @@ from typing import Any
 
 from titan_verify.run_on_kaggle import KaggleJobResult, is_excluded_dir, run_kaggle_job
 
-_EXTRA_SKIP_DIRS: frozenset[str] = frozenset({"target", ".cargo", "coverage"})
+_EXTRA_SKIP_DIRS: frozenset[str] = frozenset({"target", ".cargo", "coverage", "vendor"})
+_ENV_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
 _SQL_FROM_RE = re.compile(
     r"""\bFROM[ \t]+([A-Za-z_"][A-Za-z0-9_."$]*)(?:[ \t]+(?:AS[ \t]+)?([A-Za-z_][A-Za-z0-9_]*))?""",
@@ -57,6 +58,7 @@ class StackDetection:
     c_cpp_files: tuple[Path, ...]
     rust_files: tuple[Path, ...]
     sql_files: tuple[Path, ...]
+    go_files: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -182,9 +184,10 @@ def _resolve_project_python(root: Path) -> str:
 
 
 def detect_stacks(root: Path) -> StackDetection:
-    """Walk ``root`` once to detect Python, TS/JS, C/C++, Rust, and SQL stacks."""
+    """Walk ``root`` once to detect Python, Go, TS/JS, C/C++, Rust, and SQL stacks."""
     resolved = root.resolve()
     py_files: list[Path] = []
+    go_files: list[Path] = []
     ts_js_files: list[Path] = []
     c_cpp_files: list[Path] = []
     rust_files: list[Path] = []
@@ -201,6 +204,8 @@ def detect_stacks(root: Path) -> StackDetection:
             ext = full.suffix.lower()
             if ext in {".py", ".pyi"}:
                 py_files.append(full)
+            elif ext == ".go":
+                go_files.append(full)
             elif ext in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}:
                 ts_js_files.append(full)
             elif ext in {".c", ".cc", ".cpp", ".cxx"}:
@@ -213,6 +218,8 @@ def detect_stacks(root: Path) -> StackDetection:
     stacks: list[str] = []
     if py_files or (resolved / "pyproject.toml").is_file():
         stacks.append("python")
+    if go_files or (resolved / "go.mod").is_file():
+        stacks.append("go")
     if ts_js_files or (resolved / "package.json").is_file() or (resolved / "tsconfig.json").is_file():
         stacks.append("ts_js")
     if c_cpp_files:
@@ -229,6 +236,7 @@ def detect_stacks(root: Path) -> StackDetection:
         c_cpp_files=tuple(c_cpp_files),
         rust_files=tuple(rust_files),
         sql_files=tuple(sql_files),
+        go_files=tuple(go_files),
     )
 
 
@@ -573,6 +581,16 @@ def _plan_stack_commands(root: Path, detected: StackDetection) -> list[tuple[str
             for js_file in detected.ts_js_files:
                 planned.append((f"node_check:{js_file.name}", "ts_js", node_cmd, ["--check", str(js_file)]))
 
+    if "go" in detected.stacks:
+        go_cmd = _resolve_tool(root, "go")
+        if (root / "go.mod").is_file():
+            planned.append(("go_vet", "go", go_cmd, ["vet", "./..."]))
+            planned.append(("go_test", "go", go_cmd, ["test", "./..."]))
+        elif detected.go_files:
+            planned.append(("go_vet", "go", go_cmd, ["vet", "."]))
+            if any(p.name.endswith("_test.go") for p in detected.go_files):
+                planned.append(("go_test", "go", go_cmd, ["test", "."]))
+
     if "rust" in detected.stacks:
         cargo_cmd = _resolve_tool(root, "cargo")
         if (root / "Cargo.toml").is_file():
@@ -667,12 +685,25 @@ def _run_c_cpp_checks(
     return steps, False, None
 
 
+def _split_env_and_cmd(tokens: Sequence[str]) -> tuple[dict[str, str], list[str]]:
+    """Extract leading shell-style KEY=VALUE assignments from a command token sequence."""
+    inline_env: dict[str, str] = {}
+    idx = 0
+    for token in tokens:
+        match = _ENV_ASSIGN_RE.match(token)
+        if match is None:
+            break
+        inline_env[match.group(1)] = match.group(2)
+        idx += 1
+    return inline_env, list(tokens[idx:])
+
+
 def run_local_checks(
     root: Path,
     *,
     cloud: bool = False,
     allow_cloud_burst: bool = True,
-    timeout_secs: float = 25.0,
+    timeout_secs: float = 120.0,
     custom_cmd: Sequence[str] | None = None,
     kaggle_dir: Path | None = None,
     username: str | None = None,
@@ -716,13 +747,36 @@ def run_local_checks(
     venv_bin = str(Path(py_exe).parent)
     env["PATH"] = f"{venv_bin}{os.pathsep}{env.get('PATH', '')}"
 
-    def _remaining() -> float:
-        elapsed = time.perf_counter() - t_start
-        return max(0.05, timeout_secs - elapsed)
+    step_timeout = max(0.05, float(timeout_secs))
+
+    def _step_budget() -> float:
+        return step_timeout
 
     steps: list[CheckStepResult] = []
     if custom_cmd:
-        cmd_list = list(custom_cmd)
+        inline_env, cmd_list = _split_env_and_cmd(custom_cmd)
+        if not cmd_list:
+            step = CheckStepResult(
+                "custom",
+                "custom",
+                "failed",
+                2,
+                0.0,
+                "Custom command contains no executable after KEY=VALUE assignments.",
+            )
+            return LocalRunReport(
+                root=str(resolved_root),
+                stacks=detected.stacks,
+                steps=(step,),
+                bursted_to_cloud=False,
+                burst_reason=None,
+                cloud_result=None,
+                nice_applied=nice_applied,
+                cpu_affinity=cores,
+                elapsed_ms=round((time.perf_counter() - t_start) * 1000.0, 2),
+            )
+        run_env = dict(env)
+        run_env.update(inline_env)
         resolved_bin = _resolve_tool(resolved_root, cmd_list[0])
         if resolved_bin is None:
             step = CheckStepResult(cmd_list[0], "custom", "missing_tool", 127, 0.0, f"Missing tool: {cmd_list[0]}")
@@ -742,8 +796,8 @@ def run_local_checks(
         rc, out, timed_out, dur = _run_subprocess(
             [*resolved_bin, *cmd_list[1:]],
             cwd=resolved_root,
-            timeout=_remaining(),
-            env=env,
+            timeout=_step_budget(),
+            env=run_env,
             prio_kwargs=prio_kwargs,
         )
         if timed_out:
@@ -772,17 +826,10 @@ def run_local_checks(
                     return _burst(f"missing_tool:{name}", steps)
                 continue
 
-            if time.perf_counter() - t_start >= timeout_secs:
-                step = CheckStepResult(name, stack, "timeout", 124, 0.0, f"Exceeded {timeout_secs:.1f}s budget")
-                steps.append(step)
-                if allow_cloud_burst:
-                    return _burst("local_timeout_exceeded", steps)
-                break
-
             rc, out, timed_out, dur = _run_subprocess(
                 [*tool_cmd, *args],
                 cwd=resolved_root,
-                timeout=_remaining(),
+                timeout=_step_budget(),
                 env=env,
                 prio_kwargs=prio_kwargs,
             )
@@ -807,7 +854,7 @@ def run_local_checks(
             c_steps, need_burst, reason = _run_c_cpp_checks(
                 detected.c_cpp_files,
                 root=resolved_root,
-                remaining_timeout=_remaining,
+                remaining_timeout=_step_budget,
                 env=env,
                 prio_kwargs=prio_kwargs,
             )
@@ -856,8 +903,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--timeout",
         type=float,
-        default=25.0,
-        help="Local execution time budget in seconds before cloud burst (default: 25.0).",
+        default=120.0,
+        help="Per-step local execution timeout in seconds before cloud burst (default: 120.0).",
     )
     parser.add_argument(
         "--cmd",

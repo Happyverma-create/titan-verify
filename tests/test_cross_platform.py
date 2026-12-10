@@ -84,6 +84,9 @@ def test_windows_nt_detection_and_npx_cmd(
     assert "titan-corpus record" in claude_text
     assert "titan-train --auto" in claude_text
     assert "dom_probe.js" in claude_text
+    assert "titan-receipts --workspace . arm" in claude_text
+    assert "nvidia/nemotron-3.5-lightning:free" not in claude_text
+    assert "Auto-decide environment setup" in claude_text
     assert gemini_root.read_text(encoding="utf-8") == CRYSTA_V6_RULES
     assert gemini_cfg.read_text(encoding="utf-8") == CRYSTA_V6_RULES
 

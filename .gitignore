@@ -38,6 +38,7 @@ ENV/
 htmlcov/
 
 # === Bridge Runtime & Backups ===
+.titan-verify/
 current_job/
 .titan_kaggle_output/
 temp_audit_*.py

@@ -172,3 +172,72 @@ def test_cpp_asan_ubsan_runs_and_catches_oob(tmp_path: Path) -> None:
     rep_bad = local_runner.run_local_checks(bad_dir, allow_cloud_burst=False)
     assert not rep_bad.ok
     assert any(s.status == "failed" and s.stack == "c_cpp" for s in rep_bad.steps)
+
+
+def test_detect_stacks_and_plan_go_workspace_with_120s_per_step_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Auto-detects go.mod workspaces, plans go vet/test, defaults timeout to 120s per step."""
+    assert local_runner.build_parser().parse_args([]).timeout == 120.0
+
+    go_ws = tmp_path / "goproj"
+    (go_ws / "vendor").mkdir(parents=True)
+    (go_ws / "vendor" / "ignored.go").write_text("package vendor\n", encoding="utf-8")
+    (go_ws / "go.mod").write_text("module example.com/goproj\n\ngo 1.22\n", encoding="utf-8")
+    (go_ws / "lib.go").write_text("package goproj\n\nfunc Add(a, b int) int { return a + b }\n", encoding="utf-8")
+
+    detected = local_runner.detect_stacks(go_ws)
+    assert "go" in detected.stacks
+    assert len(detected.go_files) == 1
+    assert all("vendor" not in str(p) for p in detected.go_files)
+
+    seen_cmds: list[list[str]] = []
+    seen_timeouts: list[float | None] = []
+    monkeypatch.setattr(local_runner, "_resolve_tool", lambda root, tool: [tool])
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen_cmds.append(cmd)
+        seen_timeouts.append(kwargs.get("timeout"))
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    report = local_runner.run_local_checks(go_ws, allow_cloud_burst=False, timeout_secs=120.0)
+    assert report.ok
+    assert seen_cmds == [["go", "vet", "./..."], ["go", "test", "./..."]]
+    assert seen_timeouts == [120.0, 120.0]
+
+
+def test_custom_cmd_extracts_leading_env_assignments(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Leading KEY=VALUE tokens in --cmd populate child env while tool lookup uses executable."""
+    resolved_tools: list[str] = []
+    captured: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_resolve(root: Path, tool: str) -> list[str] | None:
+        resolved_tools.append(tool)
+        return ["/usr/local/go/bin/go"] if tool == "go" else None
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        captured.append((cmd, dict(kwargs.get("env") or {})))
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(local_runner, "_resolve_tool", fake_resolve)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    rc = local_runner.main(
+        [
+            "--cmd",
+            "CMARK_REF_BIN=/tmp/cmark-ref-docker CGO_ENABLED=0 go test ./... -run=KEY=KEEP",
+            "--no-cloud",
+            str(tmp_path),
+        ]
+    )
+    assert rc == 0
+    assert resolved_tools == ["go"]
+    assert captured[0][0] == ["/usr/local/go/bin/go", "test", "./...", "-run=KEY=KEEP"]
+    assert captured[0][1]["CMARK_REF_BIN"] == "/tmp/cmark-ref-docker"
+    assert captured[0][1]["CGO_ENABLED"] == "0"
+

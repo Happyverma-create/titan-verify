@@ -1,31 +1,50 @@
-"""Frixion v7 (@intelligence): 7-Provider Failover & Test-Time Compute Engine.
+"""Frixion v7 (@intelligence): 5-Provider Failover, Go/Python Red-Team & Test-Time Compute Engine.
 
-Supports NVIDIA NIM, Google Gemini (OpenAI-compat), Groq, Mistral, Cohere,
-OpenRouter, and Requesty with automatic circuit-breaker failover on
-rate limits (429), retired models (410/404), server errors (5xx), or timeouts.
+Supports OpenRouter, NVIDIA NIM, Cohere, Requesty, and Groq with automatic
+circuit-breaker failover on bad requests (400), rate limits (429), retired
+models (410/404), server errors (5xx), or timeouts.
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
 import concurrent.futures
+import contextlib
 import json
 import os
 import re
+import shutil
+import subprocess  # nosec B404
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Iterator, Sequence
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from titan_verify.kaggle_critic import (
+    _extract_findings,
+    _is_clean_api_key,
+    expand_target_paths,
+)
 
 try:
     import resource
 except ImportError:
     resource = None  # type: ignore[assignment]
-import subprocess  # nosec B404
-import sys
-import tempfile
-import threading
-import urllib.error
-import urllib.request
-from dataclasses import asdict, dataclass, field
-from pathlib import Path
-from typing import Any
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    name: str
+    timeout_s: int = 45
+    max_tokens: int = 8192
+    max_concurrency: int = 0
 
 
 @dataclass(frozen=True)
@@ -33,8 +52,10 @@ class ProviderSpec:
     name: str
     env_var: str
     url: str
-    models: tuple[str, ...]
+    models: tuple[ModelSpec, ...]
     timeout_s: int = 45
+    max_concurrency: int = 0
+    max_input_chars: int = 0
 
 
 PROVIDERS: tuple[ProviderSpec, ...] = (
@@ -43,57 +64,68 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         env_var="OPENROUTER_API_KEY",
         url="https://openrouter.ai/api/v1/chat/completions",
         models=(
-            "nvidia/nemotron-3.5-lightning:free",
-            "openrouter/free",
-            "nvidia/nemotron-3.5-super-vl:free",
+            ModelSpec("openrouter/free", timeout_s=45, max_tokens=8192),
+            ModelSpec("nvidia/nemotron-3.5-super-vl:free", timeout_s=45, max_tokens=8192),
+            ModelSpec("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", timeout_s=45, max_tokens=8192),
         ),
-        timeout_s=35,
+        timeout_s=45,
     ),
     ProviderSpec(
         name="nvidia-nim",
         env_var="NVIDIA_API_KEY",
         url="https://integrate.api.nvidia.com/v1/chat/completions",
         models=(
-            "mistralai/mistral-large-4-1t-a52b",
-            "nvidia/nemotron-3-ultra-550b-a55b",
-            "nvidia/nemotron-3.5-lightning-30b-a3b",
+            ModelSpec("nvidia/nemotron-3.5-super-vl-120b-a12b", timeout_s=90, max_tokens=8192),
+            ModelSpec("nvidia/nemotron-3.5-lightning-30b-a3b", timeout_s=90, max_tokens=8192),
+            ModelSpec("nvidia/nemotron-3-ultra-550b-a55b", timeout_s=120, max_tokens=8192, max_concurrency=1),
         ),
-        timeout_s=75,
+        timeout_s=90,
     ),
     ProviderSpec(
         name="cohere",
         env_var="COHERE_API_KEY",
         url="https://api.cohere.ai/compatibility/v1/chat/completions",
-        models=("command-a-03-2025", "command-a-plus-05-2026"),
-        timeout_s=45,
+        models=(
+            ModelSpec("command-a-03-2025", timeout_s=75, max_tokens=4096),
+            ModelSpec("command-a-plus-05-2026", timeout_s=75, max_tokens=8192),
+        ),
+        timeout_s=75,
     ),
     ProviderSpec(
         name="requesty",
         env_var="REQUESTY_API_KEY",
         url="https://router.requesty.ai/v1/chat/completions",
-        models=("google/gemma-4-31b-it", "nvidia/nemotron-3-ultra-550b-a55b"),
-        timeout_s=45,
+        models=(
+            ModelSpec("google/gemma-4-31b-it", timeout_s=75, max_tokens=8192),
+            ModelSpec("nvidia/nemotron-3.5-lightning-30b-a3b", timeout_s=75, max_tokens=8192),
+        ),
+        timeout_s=75,
+        max_concurrency=1,
     ),
     ProviderSpec(
         name="groq",
         env_var="GROQ_API_KEY",
         url="https://api.groq.com/openai/v1/chat/completions",
-        models=("openai/gpt-oss-120b",),
+        models=(
+            ModelSpec("openai/gpt-oss-120b", timeout_s=30, max_tokens=8192),
+            ModelSpec("qwen/qwen3.8-27b", timeout_s=30, max_tokens=8192),
+        ),
         timeout_s=30,
+        max_input_chars=14000,
     ),
 )
 
 VERIFICATION_AXES: dict[str, str] = {
     "invariants": (
         "Audit core logic, algorithmic complexity, mathematical invariants, and "
-        "state transitions. Report concrete defects with file/line."
+        "state transitions. Report ONLY concrete defects with exact file/line."
     ),
     "boundaries": (
         "Audit edge cases, empty/null inputs, integer/float precision, concurrency "
-        "races, memory bounds, and injection vectors. Report concrete defects."
+        "races, memory bounds, and injection vectors. Report ONLY concrete defects."
     ),
     "runtime": (
-        "Audit build/Docker parity, missing system/Python dependencies, exit codes, "
+        "Audit build/environment parity, missing system/package dependencies, exit codes, "
         "and non-deterministic test behavior."
     ),
 }
@@ -136,6 +168,21 @@ KEYWORD_ROUTES: dict[str, list[str]] = {
 
 _TRIPPED_LOCK = threading.Lock()
 _TRIPPED_MODELS: set[tuple[str, str]] = set()
+_SEM_LOCK = threading.Lock()
+_SEMAPHORES: dict[tuple[str, str], threading.Semaphore] = {}
+
+_SOURCE_FILE_CITE_RE = re.compile(
+    r"\b([A-Za-z0-9_./-]+\.(?:py|go|ts|tsx|js|jsx|rs|c|cc|cpp|h|hpp|java|rb|sh))\b"
+)
+_FILE_LINE_CITE_RE = re.compile(
+    r"\b([A-Za-z0-9_./-]+\.(?:py|go|ts|tsx|js|jsx|rs|c|cc|cpp|h|hpp|java|rb|sh))\s*(?::|\bline\s+)(\d+)\b",
+    re.IGNORECASE,
+)
+_STANDALONE_LINE_CITE_RE = re.compile(r"\b(?:lines?\s+|L)(\d+)\b", re.IGNORECASE)
+_HEADER_LINE_COUNT_RE = re.compile(
+    r"^(?:#\s*---\s*(.+?)\s*(?:\((\d+)\s+lines?\))?\s*---|===\s*FILE:\s*(.+?)\s*===)$"
+)
+_RT_COPY_SKIP = frozenset({".git", ".venv", "venv", "node_modules", "__pycache__", ".titan-verify", ".hypothesis", "dist", "build"})
 
 
 def reset_circuit_breaker() -> None:
@@ -161,6 +208,10 @@ class Candidate:
     api_key: str
     model: str
     timeout_s: int
+    max_tokens: int = 8192
+    max_concurrency: int = 0
+    provider_scoped_limit: bool = False
+    max_input_chars: int = 0
 
 
 @dataclass(frozen=True)
@@ -210,9 +261,9 @@ def build_premortem_checklist(spec: str) -> list[str]:
         "Enforce memory and subprocess timeout caps for 16 GB host safety.",
     ]
     lower = spec.lower()
-    if any(k in lower for k in ("docker", "cmake", "build", "apt", "pip")):
+    if any(k in lower for k in ("docker", "cmake", "build", "apt", "pip", "go")):
         checks.append("Validate non-interactive build steps and container DNS/cache safety.")
-    if any(k in lower for k in ("sql", "sparql", "parse", "csv", "json", "pdf")):
+    if any(k in lower for k in ("sql", "sparql", "parse", "csv", "json", "pdf", "cmark", "markdown")):
         checks.append("Validate schema parsing against malformed, missing, and unicode records.")
     return checks
 
@@ -232,26 +283,90 @@ def _load_keyfile(path: Path | None = None) -> dict[str, str]:
     return out
 
 
-def _active_candidates() -> list[Candidate]:
-    """Build an interleaved list of (provider, model) candidates for all configured API keys."""
+def _resolve_provider_key(env_var: str, saved: dict[str, str]) -> str:
+    raw_env = os.environ.get(env_var, "").strip()
+    if _is_clean_api_key(raw_env):
+        return raw_env
+    if raw_env:
+        print(
+            f"[fusion] WARN: {env_var} in environment contains invalid control/whitespace chars; checking keys.env.",
+            file=sys.stderr,
+        )
+    saved_val = saved.get(env_var, "").strip()
+    return saved_val if _is_clean_api_key(saved_val) else ""
+
+
+def _active_candidates_by_provider() -> list[list[Candidate]]:
+    """Build per-provider candidate lists for all configured API keys."""
     per_provider: list[list[Candidate]] = []
     saved = _load_keyfile()
     for spec in PROVIDERS:
-        key = os.environ.get(spec.env_var, "").strip() or saved.get(spec.env_var, "").strip()
-        if key:
-            per_provider.append(
-                [
-                    Candidate(spec.name, spec.url, key, model, spec.timeout_s)
-                    for model in spec.models
-                ]
+        key = _resolve_provider_key(spec.env_var, saved)
+        if not key:
+            continue
+        cands: list[Candidate] = []
+        for m in spec.models:
+            if spec.max_concurrency > 0:
+                max_conc = spec.max_concurrency
+                prov_scoped = True
+            else:
+                max_conc = m.max_concurrency
+                prov_scoped = False
+            cands.append(
+                Candidate(
+                    provider=spec.name,
+                    url=spec.url,
+                    api_key=key,
+                    model=m.name,
+                    timeout_s=m.timeout_s or spec.timeout_s,
+                    max_tokens=m.max_tokens,
+                    max_concurrency=max_conc,
+                    provider_scoped_limit=prov_scoped,
+                    max_input_chars=spec.max_input_chars,
+                )
             )
+        per_provider.append(cands)
+    return per_provider
+
+
+def _build_rotated_schedule(by_provider: list[list[Candidate]], offset: int) -> list[Candidate]:
+    """Rotate starting provider by ``offset`` and interleave primary models before fallbacks."""
+    if not by_provider:
+        return []
+    shift = offset % len(by_provider)
+    ordered_providers = by_provider[shift:] + by_provider[:shift]
     interleaved: list[Candidate] = []
-    max_len = max((len(lst) for lst in per_provider), default=0)
+    max_len = max((len(lst) for lst in ordered_providers), default=0)
     for idx in range(max_len):
-        for lst in per_provider:
+        for lst in ordered_providers:
             if idx < len(lst):
                 interleaved.append(lst[idx])
     return interleaved
+
+
+def _active_candidates() -> list[Candidate]:
+    """Build an interleaved list of (provider, model) candidates for all configured API keys."""
+    return _build_rotated_schedule(_active_candidates_by_provider(), 0)
+
+
+@contextlib.contextmanager
+def _concurrency_slot(cand: Candidate) -> Iterator[None]:
+    if cand.max_concurrency <= 0:
+        yield
+        return
+    scope_key = (cand.provider, "*" if cand.provider_scoped_limit else cand.model)
+    with _SEM_LOCK:
+        sem = _SEMAPHORES.get(scope_key)
+        if sem is None:
+            sem = threading.Semaphore(cand.max_concurrency)
+            _SEMAPHORES[scope_key] = sem
+    with sem:
+        try:
+            yield
+        except Exception:
+            if cand.provider_scoped_limit:
+                time.sleep(1.5)
+            raise
 
 
 def adjudicate_red_team_failure(rt: RedTeamResult) -> tuple[bool, str]:
@@ -259,7 +374,6 @@ def adjudicate_red_team_failure(rt: RedTeamResult) -> tuple[bool, str]:
     if not rt.triggered_failure:
         return False, ""
     combined = f"{rt.stderr}\n{rt.stdout}".lower()
-    # Test setup mistakes where the test invokes a method or state transition that already mutated
     test_setup_hints = (
         "expected 1 removed, got 0",
         "already purged",
@@ -272,9 +386,62 @@ def adjudicate_red_team_failure(rt: RedTeamResult) -> tuple[bool, str]:
     return True, f"{rt.provider}/{rt.model} (exit={rt.exit_code}): {summary[:400]}"
 
 
-def filter_symbol_grounded_defects(defects: list[str], code_context: str) -> tuple[list[str], list[str]]:
-    """Keep defects anchored to real code identifiers; demote ungrounded/overflow claims."""
+def _extract_audited_files_from_context(code_context: str) -> dict[str, int]:
+    """Infer filename -> line count map from `# --- file (N lines) ---` or `=== FILE: ... ===` markers."""
+    files: dict[str, int] = {}
+    lines = code_context.splitlines()
+    current_name: str | None = None
+    current_count = 0
+
+    def _commit() -> None:
+        if current_name is not None:
+            p = Path(current_name)
+            files.setdefault(current_name, current_count)
+            files.setdefault(p.name, max(files.get(p.name, 0), current_count))
+
+    for ln in lines:
+        m = _HEADER_LINE_COUNT_RE.match(ln.strip())
+        if m:
+            _commit()
+            raw_name = (m.group(1) or m.group(3) or "").strip()
+            explicit_count = int(m.group(2)) if m.group(2) else None
+            current_name = raw_name
+            current_count = explicit_count if explicit_count is not None else 0
+            if explicit_count is not None:
+                _commit()
+                current_name = None
+        elif current_name is not None:
+            current_count += 1
+    _commit()
+    return files
+
+
+def _matches_audited_file(cited: str, audited_files: dict[str, int]) -> int | None:
+    """Return max line count if ``cited`` matches an audited relative path or basename, else None."""
+    norm = cited.replace("\\", "/").lstrip("./")
+    if norm in audited_files:
+        return audited_files[norm]
+    base = Path(norm).name
+    if base in audited_files and "/" not in norm:
+        return audited_files[base]
+    for key, line_count in audited_files.items():
+        key_norm = key.replace("\\", "/").lstrip("./")
+        if key_norm == norm or key_norm.endswith(f"/{norm}"):
+            return line_count
+    return None
+
+
+def filter_symbol_grounded_defects(
+    defects: list[str],
+    code_context: str,
+    audited_files: dict[str, int] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Keep defects anchored to real audited files/lines/symbols; demote ungrounded claims."""
+    file_map = dict(audited_files) if audited_files is not None else _extract_audited_files_from_context(code_context)
     code_tokens = set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]{2,}\b", code_context))
+    unique_line_counts = set(file_map.values())
+    single_file_lines = next(iter(unique_line_counts)) if len(unique_line_counts) == 1 and len(file_map) <= 2 else None
+
     grounded: list[str] = []
     ungrounded: list[str] = []
     for item in defects:
@@ -285,13 +452,49 @@ def filter_symbol_grounded_defects(defects: list[str], code_context: str) -> tup
         if "integer overflow" in low and "python" in low:
             ungrounded.append(cleaned)
             continue
-        mentioned_symbols = set(re.findall(r"`([A-Za-z_][A-Za-z0-9_.]*)`", cleaned))
-        leaf_names = {s.split(".")[-1] for s in mentioned_symbols}
+        if "truncated" in low and ("critic budget" in low or "token budget" in low or "[truncated" in code_context.lower() or "[trimmed" in code_context.lower()):
+            ungrounded.append(cleaned)
+            continue
+        if any(tok in low for tok in ("snippet is truncated", "code is truncated", "code snippet truncated", "incomplete snippet")) and (
+            "[truncated by critic budget]" in code_context.lower() or "[trimmed to provider token budget]" in code_context.lower()
+        ):
+            ungrounded.append(cleaned)
+            continue
+
+        file_line_bad = False
+        if file_map:
+            for cited_file in _SOURCE_FILE_CITE_RE.findall(cleaned):
+                if _matches_audited_file(cited_file, file_map) is None:
+                    file_line_bad = True
+                    break
+            if not file_line_bad:
+                for cited_file, line_str in _FILE_LINE_CITE_RE.findall(cleaned):
+                    max_lines = _matches_audited_file(cited_file, file_map)
+                    line_no = int(line_str)
+                    if max_lines is None or line_no < 1 or line_no > max_lines:
+                        file_line_bad = True
+                        break
+            if not file_line_bad and single_file_lines is not None:
+                for line_str in _STANDALONE_LINE_CITE_RE.findall(cleaned):
+                    line_no = int(line_str)
+                    if line_no < 1 or line_no > single_file_lines:
+                        file_line_bad = True
+                        break
+        if file_line_bad:
+            ungrounded.append(cleaned)
+            continue
+
+        mentioned_symbols = set(re.findall(r"`([A-Za-z_][A-Za-z0-9_./-]*)`", cleaned))
+        non_file_symbols = {
+            s for s in mentioned_symbols if not _SOURCE_FILE_CITE_RE.fullmatch(s)
+        }
+        leaf_names = {s.split(".")[-1] for s in non_file_symbols if len(s.split(".")[-1]) >= 3}
         if leaf_names and not (leaf_names & code_tokens):
             ungrounded.append(cleaned)
             continue
         grounded.append(cleaned)
     return grounded, ungrounded
+
 
 def _extract_json_object(text: str) -> dict[str, Any]:
     cleaned = text.strip()
@@ -312,17 +515,53 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     return {"approved": approved, "defects": [] if approved else [cleaned[:240]]}
 
 
-def _extract_python_code(text: str) -> str:
+def _extract_fenced_code(text: str, langs: Sequence[str]) -> str:
     if "```" not in text:
         return text.strip()
     for part in text.split("```"):
         stripped = part.strip()
-        if stripped.startswith("python"):
-            return stripped.removeprefix("python").strip()
-        if stripped.startswith("py\n"):
-            return stripped.removeprefix("py\n").strip()
+        for lang in langs:
+            if stripped.lower().startswith(f"{lang}\n"):
+                return stripped[len(lang) + 1 :].strip()
+            if stripped.lower().startswith(f"{lang} "):
+                return stripped[len(lang) + 1 :].strip()
     parts = text.split("```")
     return parts[1].strip() if len(parts) > 1 else text.strip()
+
+
+def _extract_python_code(text: str) -> str:
+    return _extract_fenced_code(text, ("python", "py"))
+
+
+def _extract_from_reasoning(reasoning_text: str, require_json: bool) -> str | None:
+    if not reasoning_text:
+        return None
+    if require_json:
+        start = reasoning_text.find("{")
+        end = reasoning_text.rfind("}")
+        if start != -1 and end > start:
+            candidate = reasoning_text[start : end + 1]
+            with contextlib.suppress(json.JSONDecodeError):
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict) and "approved" in parsed:
+                    return candidate
+        return None
+    if "```" in reasoning_text:
+        extracted = _extract_fenced_code(reasoning_text, ("go", "golang", "python", "py"))
+        if extracted:
+            return extracted
+    return None
+
+
+def _fit_user_prompt(user_prompt: str, max_input_chars: int) -> str:
+    if max_input_chars <= 0 or len(user_prompt) <= max_input_chars:
+        return user_prompt
+    marker = "\n// ... [TRIMMED TO PROVIDER TOKEN BUDGET] ...\n"
+    take = max(512, max_input_chars - len(marker))
+    nl = user_prompt.rfind("\n", 0, take)
+    if nl >= take // 2:
+        take = nl
+    return f"{user_prompt[:take]}{marker}"
 
 
 def _post_chat_single(
@@ -330,50 +569,86 @@ def _post_chat_single(
     system_prompt: str,
     user_prompt: str,
     temperature: float = 0.1,
+    max_tokens: int | None = None,
+    require_json: bool = False,
 ) -> str:
-    payload = {
+    effective_max_tokens = max_tokens if max_tokens is not None else cand.max_tokens
+    bounded_user_prompt = _fit_user_prompt(user_prompt, cand.max_input_chars)
+    base_payload: dict[str, Any] = {
         "model": cand.model,
         "temperature": temperature,
-        "max_tokens": 4096,
+        "max_tokens": effective_max_tokens,
         "messages": [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
+            {"role": "user", "content": bounded_user_prompt},
         ],
     }
+    extra_payload = dict(base_payload)
     if cand.provider == "openrouter":
-        payload["reasoning"] = {"enabled": False}
+        extra_payload["reasoning"] = {"enabled": False}
+    elif cand.provider == "nvidia-nim":
+        extra_payload["chat_template_kwargs"] = {"enable_thinking": False}
     elif cand.provider == "groq" and "gpt-oss" in cand.model:
-        payload["reasoning_effort"] = "low"
+        extra_payload["reasoning_effort"] = "low"
+
+    attempts = [extra_payload, base_payload] if extra_payload != base_payload else [base_payload]
 
     headers = {
         "Authorization": f"Bearer {cand.api_key}",
         "Content-Type": "application/json",
-        "User-Agent": "titan-verify/0.7.4",
+        "User-Agent": "titan-verify/0.7.5",
     }
     if cand.provider == "openrouter":
         headers["HTTP-Referer"] = "https://github.com/Happyverma-create/titan-verify"
         headers["X-Title"] = "titan-verify-frixion-v7"
 
-    req = urllib.request.Request(
-        cand.url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
-    if not req.full_url.startswith("https://"):
-        raise ValueError("Provider endpoint must use HTTPS.")
-    with urllib.request.urlopen(req, timeout=cand.timeout_s) as resp:  # nosec B310
-        body = json.loads(resp.read().decode("utf-8"))
+    body: dict[str, Any] | None = None
+    for idx, payload in enumerate(attempts):
+        req = urllib.request.Request(
+            cand.url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        if not req.full_url.startswith("https://"):
+            raise ValueError("Provider endpoint must use HTTPS.")
+        try:
+            with _concurrency_slot(cand), urllib.request.urlopen(req, timeout=cand.timeout_s) as resp:  # nosec B310
+                body = json.loads(resp.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            with contextlib.suppress(Exception):
+                err_body = exc.read().decode("utf-8", errors="replace").strip()
+            detail = f"{exc.reason}: {err_body[:500]}" if err_body else str(exc.reason)
+            if exc.code == 400 and idx == 0 and len(attempts) > 1:
+                print(
+                    f"[fusion] {cand.provider}/{cand.model} HTTP 400 ({detail}); retrying without optional params...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                continue
+            raise urllib.error.HTTPError(exc.url, exc.code, detail, exc.headers, None) from exc
+
+    if body is None:
+        raise RuntimeError(f"{cand.provider}/{cand.model} returned no response body.")
     choice = body["choices"][0]
     finish = choice.get("finish_reason", "unknown")
-    raw_content = choice["message"].get("content")
+    message = choice["message"]
+    raw_content = message.get("content")
     if isinstance(raw_content, list):
         raw_content = "".join(
             str(part.get("text", "")) for part in raw_content if isinstance(part, dict)
         )
     content = raw_content.strip() if isinstance(raw_content, str) else ""
+    reasoning_raw = message.get("reasoning_content") or message.get("reasoning") or ""
+    reasoning_text = reasoning_raw.strip() if isinstance(reasoning_raw, str) else ""
+
     if not content:
-        raise ValueError(f"Empty/null content (finish_reason={finish})")
+        fallback = _extract_from_reasoning(reasoning_text, require_json=require_json)
+        if fallback and finish != "length":
+            return fallback
+        raise ValueError(f"Empty/null content (finish_reason={finish}, reasoning_chars={len(reasoning_text)})")
     if finish == "length":
         raise ValueError("Truncated output (finish_reason=length)")
     return content
@@ -385,15 +660,31 @@ def _post_chat_with_failover(
     user_prompt: str,
     temperature: float = 0.1,
     require_json: bool = False,
+    max_tokens: int | None = None,
 ) -> tuple[Candidate, str]:
-    """Try candidates in order; trip circuit breaker and fail over on 429/410/5xx/timeout."""
+    """Try candidates in order; trip circuit breaker and fail over on 400/402/403/429/410/5xx/timeout."""
     errors: list[str] = []
     for cand in candidates:
         if _is_tripped(cand.provider, cand.model):
             continue
         try:
             print(f"[fusion] -> {cand.provider}/{cand.model}", file=sys.stderr, flush=True)
-            content = _post_chat_single(cand, system_prompt, user_prompt, temperature=temperature)
+            if max_tokens is not None or require_json:
+                content = _post_chat_single(
+                    cand,
+                    system_prompt,
+                    user_prompt,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    require_json=require_json,
+                )
+            else:
+                content = _post_chat_single(
+                    cand,
+                    system_prompt,
+                    user_prompt,
+                    temperature=temperature,
+                )
             if require_json:
                 _cleaned = content.strip()
                 if "```" in _cleaned:
@@ -461,6 +752,88 @@ def _rewrite_red_team_imports(script: str, target_module: str | None) -> str:
     return rewritten
 
 
+def _detect_target_language(
+    target_path: Path | None,
+    target_files: Sequence[Path],
+    workdir: Path | None,
+    code_context: str,
+) -> str:
+    exts: set[str] = {p.suffix.lower() for p in target_files}
+    if target_path is not None and target_path.is_file():
+        exts.add(target_path.suffix.lower())
+    if ".go" in exts:
+        return "go"
+    if ".py" in exts:
+        return "python"
+    if workdir is not None and (workdir / "go.mod").is_file() and not exts:
+        return "go"
+    if "package " in code_context and "func " in code_context and "def " not in code_context:
+        return "go"
+    if exts:
+        return sorted(exts)[0].lstrip(".")
+    return "python"
+
+
+def _find_go_module_and_package(
+    workdir: Path | None,
+    target_files: Sequence[Path],
+    code_context: str,
+) -> tuple[Path | None, str, str, str]:
+    """Return ``(go_mod_root, rel_pkg_dir, pkg_name, module_name)`` for Go red-team tests."""
+    probe_start: Path | None = None
+    for tf in target_files:
+        if tf.suffix.lower() == ".go" and not tf.name.endswith("_test.go"):
+            probe_start = tf.parent
+            break
+    if probe_start is None and target_files:
+        probe_start = target_files[0].parent
+    if probe_start is None:
+        probe_start = workdir
+
+    go_mod_root: Path | None = None
+    if probe_start is not None:
+        for parent in (probe_start, *probe_start.parents):
+            if (parent / "go.mod").is_file():
+                go_mod_root = parent
+                break
+
+    mod_name = "main"
+    if go_mod_root is not None:
+        for ln in (go_mod_root / "go.mod").read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = ln.strip()
+            if s.startswith("module "):
+                mod_name = s.split(None, 1)[1].strip()
+                break
+
+    pkg_dir = probe_start or go_mod_root or workdir
+    pkg_name = "main"
+    # Prefer a non-main library package dir if multiple files were provided
+    non_main_pkg: tuple[Path, str] | None = None
+    for tf in target_files:
+        if tf.suffix.lower() != ".go" or tf.name.endswith("_test.go"):
+            continue
+        m = re.search(r"^\s*package\s+([A-Za-z_][A-Za-z0-9_]*)", tf.read_text(encoding="utf-8", errors="ignore"), re.M)
+        if m:
+            found_pkg = m.group(1)
+            if found_pkg != "main":
+                non_main_pkg = (tf.parent, found_pkg)
+                break
+            pkg_dir, pkg_name = tf.parent, found_pkg
+    if non_main_pkg is not None:
+        pkg_dir, pkg_name = non_main_pkg
+    elif pkg_dir is not None and pkg_name == "main":
+        m = re.search(r"^\s*package\s+([A-Za-z_][A-Za-z0-9_]*)", code_context, re.M)
+        if m:
+            pkg_name = m.group(1)
+
+    rel_pkg = "."
+    if go_mod_root is not None and pkg_dir is not None:
+        with contextlib.suppress(ValueError):
+            rel = pkg_dir.resolve().relative_to(go_mod_root.resolve()).as_posix()
+            rel_pkg = "." if rel in {"", "."} else rel
+    return go_mod_root or pkg_dir, rel_pkg, pkg_name, mod_name
+
+
 def _query_axis_verifier(
     candidates: list[Candidate],
     axis: str,
@@ -473,9 +846,10 @@ def _query_axis_verifier(
             system_prompt=(
                 "You are a senior systems verifier. Reason carefully through invariants, "
                 "state transitions, and failure modes. Report ONLY concrete, reproducible "
-                "defects grounded in exact symbol/function names present in the code. "
-                "Do NOT report style preferences, theoretical Python arbitrary-precision "
-                "integer overflow, or speculative stdlib assumptions. Return strict JSON: "
+                "defects grounded in exact symbol/function names, filenames, and line numbers "
+                "present in the audited code. Do NOT report snippet truncation markers, style "
+                "preferences, theoretical Python arbitrary-precision integer overflow, or "
+                "nonexistent filenames. Return strict JSON: "
                 '{"approved": bool, "defects": ["concise root-cause defect", ...]}. '
                 "Set approved=true when zero concrete reproducible defects remain."
             ),
@@ -501,60 +875,93 @@ def _query_axis_verifier(
         )
 
 
-def _run_red_team_attack(
+def _run_red_team_go(
     candidates: list[Candidate],
     code_context: str,
     spec: str,
-    workdir: Path | None = None,
-    target_module: str | None = None,
+    workdir: Path | None,
+    target_files: Sequence[Path],
 ) -> RedTeamResult:
-    try:
-        import_hint = (
-            f"Import the target directly via `import {target_module}` or `from {target_module} import ...` "
-            "(its directory is already on PYTHONPATH). Do NOT import `target_code`."
-            if target_module
-            else "Import target modules from the working directory (already on PYTHONPATH)."
-        )
-        used, raw = _post_chat_with_failover(
-            candidates=candidates,
-            system_prompt=(
-                "You are an adversarial red-team engineer. Write a self-contained Python 3 "
-                "test script that attempts to break the target code via edge cases, boundary "
-                "inputs, malformed data, concurrency races, re-entrant callbacks, or invariant "
-                f"violations. {import_hint} Exit 0 if the code holds, or raise AssertionError / "
-                "non-zero exit if a real bug is triggered. Return ONLY a ```python ... ``` block."
-            ),
-            user_prompt=f"Spec:\n{spec or 'N/A'}\n\nTarget Code:\n{code_context}",
-            temperature=0.2,
-        )
-        script = _rewrite_red_team_imports(_extract_python_code(raw), target_module)
-        if not script:
-            return RedTeamResult(used.provider, used.model, "", False, 0, error="Empty red-team script")
+    go_bin = shutil.which("go")
+    if not go_bin:
+        return RedTeamResult("none", "none", "", False, 0, error="Go toolchain not in PATH; skipped Go red-team")
 
-        with tempfile.NamedTemporaryFile("w", suffix="_redteam.py", delete=False, encoding="utf-8") as tf:
-            tf.write(script)
-            script_path = Path(tf.name)
+    mod_root, rel_pkg, pkg_name, mod_name = _find_go_module_and_package(workdir, target_files, code_context)
+    if mod_root is None or not mod_root.is_dir():
+        return RedTeamResult("none", "none", "", False, 0, error="Unable to locate Go workspace root")
+
+    pkg_pattern = "." if rel_pkg == "." else f"./{rel_pkg}"
+    sys_prompt = (
+        f"You are an adversarial Go red-team engineer. Write a concise, self-contained Go test file "
+        f"(`package {pkg_name}`, 3-6 focused `func TestRedTeam...(t *testing.T)` tests, under 120 lines) "
+        "that attempts to trigger real bugs, panics, bounds errors, infinite loops, or spec violations "
+        "using ONLY symbols defined in the audited Go code and imported stdlib packages (no unused imports/vars). "
+        "Call `t.Fatalf(...)` if a real bug is triggered, or return normally "
+        "if the code holds. Do NOT use Python. Do NOT import nonexistent packages. "
+        "Return ONLY a ```go ... ``` block."
+    )
+    user_prompt = (
+        f"Module: {mod_name}\nPackage: package {pkg_name} (path: {pkg_pattern})\n"
+        f"Spec:\n{spec or 'N/A'}\n\nTarget Code:\n{code_context}"
+    )
+
+    last_err = ""
+    last_script = ""
+    last_cand = candidates[0] if candidates else Candidate("none", "", "", "none", 30)
+    for attempt_start in range(min(2, len(candidates))):
         try:
-            run_env = os.environ.copy()
-            if workdir is not None:
-                prev_pypath = run_env.get("PYTHONPATH", "")
-                resolved_wd = str(workdir.resolve())
-                run_env["PYTHONPATH"] = (
-                    f"{resolved_wd}{os.pathsep}{prev_pypath}" if prev_pypath else resolved_wd
-                )
+            used, raw = _post_chat_with_failover(
+                candidates=candidates[attempt_start:],
+                system_prompt=sys_prompt,
+                user_prompt=user_prompt,
+                temperature=0.2,
+                max_tokens=8192,
+            )
+            last_cand = used
+        except RuntimeError as exc:
+            return RedTeamResult("failover-exhausted", "none", last_script, False, 0, error=str(exc))
+
+        script = _extract_fenced_code(raw, ("go", "golang"))
+        last_script = script
+        if not script or f"package {pkg_name}" not in script:
+            last_err = f"Invalid Go red-team output (missing package {pkg_name})"
+            _trip_model(used.provider, used.model)
+            continue
+
+        with tempfile.TemporaryDirectory(prefix="titan_rt_go_") as tmpdir:
+            ws = Path(tmpdir) / "ws"
+            shutil.copytree(
+                mod_root,
+                ws,
+                ignore=lambda _d, names: {n for n in names if n in _RT_COPY_SKIP},
+                symlinks=False,
+            )
+            test_dir = ws if rel_pkg == "." else (ws / rel_pkg)
+            test_file = test_dir / "titan_redteam_rt_test.go"
+            test_file.write_text(script, encoding="utf-8")
+
+            compile_bin = Path(tmpdir) / "rt_check.test"
+            compile_proc = _run_capped_subprocess(
+                [go_bin, "test", "-c", "-o", str(compile_bin), pkg_pattern],
+                cwd=ws,
+                timeout_s=30,
+                max_ram_mb=2048,
+            )
+            if compile_proc.returncode != 0:
+                comp_err = (compile_proc.stderr or compile_proc.stdout).strip()[:600]
+                last_err = f"Generated Go red-team test failed compile/syntax check: {comp_err}"
+                _trip_model(used.provider, used.model)
+                continue
+
             proc = _run_capped_subprocess(
-                [sys.executable, str(script_path)],
-                cwd=workdir,
-                timeout_s=15,
-                max_ram_mb=1024,
-                env=run_env,
+                [go_bin, "test", "-v", "-run", "TestRedTeam", pkg_pattern],
+                cwd=ws,
+                timeout_s=20,
+                max_ram_mb=2048,
             )
-            stderr = proc.stderr.strip()
-            env_noise = any(
-                tok in stderr
-                for tok in ("ModuleNotFoundError", "ImportError", "SyntaxError", "IndentationError")
-            )
-            proven = proc.returncode != 0 and not env_noise
+            combined = f"{proc.stdout}\n{proc.stderr}"
+            build_noise = "[build failed]" in combined or "[setup failed]" in combined
+            proven = proc.returncode != 0 and not build_noise and ("--- FAIL:" in combined or "panic:" in combined or "FAIL\t" in combined)
             return RedTeamResult(
                 provider=used.provider,
                 model=used.model,
@@ -562,12 +969,110 @@ def _run_red_team_attack(
                 triggered_failure=proven,
                 exit_code=proc.returncode,
                 stdout=proc.stdout.strip()[:1000],
-                stderr=stderr[:1000],
+                stderr=proc.stderr.strip()[:1000],
+                error=None if (proc.returncode == 0 or proven) else (proc.stderr or proc.stdout).strip()[:400],
             )
-        finally:
-            script_path.unlink(missing_ok=True)
+    return RedTeamResult(last_cand.provider, last_cand.model, last_script, False, 0, error=last_err or "Go red-team generation failed")
+
+
+def _run_red_team_attack(
+    candidates: list[Candidate],
+    code_context: str,
+    spec: str,
+    workdir: Path | None = None,
+    target_module: str | None = None,
+    target_files: Sequence[Path] = (),
+    target_language: str | None = None,
+) -> RedTeamResult:
+    lang = target_language or _detect_target_language(None, target_files, workdir, code_context)
+    if lang == "go":
+        return _run_red_team_go(candidates, code_context, spec, workdir, target_files)
+    if lang != "python":
+        return RedTeamResult(
+            "none",
+            "none",
+            "",
+            False,
+            0,
+            error=f"Red-team execution skipped for unsupported language: {lang}",
+        )
+
+    import_hint = (
+        f"Import the target directly via `import {target_module}` or `from {target_module} import ...` "
+        "(its directory is already on PYTHONPATH). Do NOT import `target_code`."
+        if target_module
+        else "Import target modules from the working directory (already on PYTHONPATH)."
+    )
+    last_err = ""
+    last_script = ""
+    last_cand = candidates[0] if candidates else Candidate("none", "", "", "none", 30)
+    try:
+        for attempt_start in range(min(2, len(candidates))):
+            used, raw = _post_chat_with_failover(
+                candidates=candidates[attempt_start:],
+                system_prompt=(
+                    "You are an adversarial red-team engineer. Write a concise, self-contained Python 3 "
+                    "test script (under 100 lines) that attempts to break the target code via edge cases, boundary "
+                    "inputs, malformed data, concurrency races, re-entrant callbacks, or invariant "
+                    f"violations. {import_hint} Exit 0 if the code holds, or raise AssertionError / "
+                    "non-zero exit if a real bug is triggered. Return ONLY a ```python ... ``` block."
+                ),
+                user_prompt=f"Spec:\n{spec or 'N/A'}\n\nTarget Code:\n{code_context}",
+                temperature=0.2,
+                max_tokens=8192,
+            )
+            last_cand = used
+            script = _rewrite_red_team_imports(_extract_python_code(raw), target_module)
+            last_script = script
+            if not script:
+                last_err = "Empty red-team script"
+                _trip_model(used.provider, used.model)
+                continue
+            try:
+                ast.parse(script)
+            except SyntaxError as exc:
+                last_err = f"Red-team Python SyntaxError: {exc}"
+                _trip_model(used.provider, used.model)
+                continue
+
+            with tempfile.NamedTemporaryFile("w", suffix="_redteam.py", delete=False, encoding="utf-8") as tf:
+                tf.write(script)
+                script_path = Path(tf.name)
+            try:
+                run_env = os.environ.copy()
+                if workdir is not None:
+                    prev_pypath = run_env.get("PYTHONPATH", "")
+                    resolved_wd = str(workdir.resolve())
+                    run_env["PYTHONPATH"] = (
+                        f"{resolved_wd}{os.pathsep}{prev_pypath}" if prev_pypath else resolved_wd
+                    )
+                proc = _run_capped_subprocess(
+                    [sys.executable, str(script_path)],
+                    cwd=workdir,
+                    timeout_s=15,
+                    max_ram_mb=1024,
+                    env=run_env,
+                )
+                stderr = proc.stderr.strip()
+                env_noise = any(
+                    tok in stderr
+                    for tok in ("ModuleNotFoundError", "ImportError", "SyntaxError", "IndentationError")
+                )
+                proven = proc.returncode != 0 and not env_noise
+                return RedTeamResult(
+                    provider=used.provider,
+                    model=used.model,
+                    reproducer_code=script,
+                    triggered_failure=proven,
+                    exit_code=proc.returncode,
+                    stdout=proc.stdout.strip()[:1000],
+                    stderr=stderr[:1000],
+                )
+            finally:
+                script_path.unlink(missing_ok=True)
+        return RedTeamResult(last_cand.provider, last_cand.model, last_script, False, 0, error=last_err or "Python red-team syntax check failed")
     except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
-        return RedTeamResult("failover-exhausted", "none", "", False, 0, error=str(exc))
+        return RedTeamResult("failover-exhausted", "none", last_script, False, 0, error=str(exc))
 
 
 def _run_arbiter_synthesis(
@@ -617,82 +1122,132 @@ def run_fusion_tournament(
     workdir: Path | None = None,
     corpus_path: Path | None = None,
     target_path: Path | None = None,
+    *,
+    gpu_timeout_s: int = 360,
+    target_files: Sequence[Path] = (),
+    target_language: str | None = None,
+    audited_files: dict[str, int] | None = None,
 ) -> FusionReport:
-    """Execute Frixion v7 (@intelligence) with automatic multi-provider failover."""
+    """Execute Frixion v7 (@intelligence) with 5-provider failover and language-aware red-team."""
     premortem = build_premortem_checklist(spec)
-    candidates = _active_candidates()
+    if not code_context or not code_context.strip():
+        return FusionReport(
+            approved=False,
+            approval_ratio=0.0,
+            premortem_checks=premortem,
+            proven_red_team_failures=[],
+            ranked_defects=["Empty code payload: 0 source files or 0 bytes of code resolved."],
+            arbiter_patch_plan="FAILED: Empty code payload; cannot approve 0 bytes of code.",
+            red_team_results=[],
+            results=[],
+            advisory_notes=["Fail-closed guard aborted dispatch before querying providers."],
+        )
+
+    by_provider = _active_candidates_by_provider()
+    candidates = _build_rotated_schedule(by_provider, 0)
     results: list[VerifierResult] = []
     red_team_results: list[RedTeamResult] = []
 
-    effective_workdir = workdir
-    if effective_workdir is None and target_path is not None:
-        effective_workdir = target_path.parent if target_path.is_file() else target_path
+    resolved_target = Path(target_path).expanduser().resolve() if target_path is not None else None
+    resolved_workdir = Path(workdir).expanduser().resolve() if workdir is not None else None
+    if resolved_workdir is None and resolved_target is not None:
+        resolved_workdir = resolved_target.parent if resolved_target.is_file() else resolved_target
+
+    resolved_files = tuple(Path(p).expanduser().resolve() for p in target_files)
+    if not resolved_files and resolved_target is not None and resolved_target.is_file():
+        resolved_files = (resolved_target,)
+
+    detected_lang = target_language or _detect_target_language(
+        resolved_target, resolved_files, resolved_workdir, code_context
+    )
     target_module = (
-        target_path.stem
-        if (target_path is not None and target_path.is_file() and target_path.suffix == ".py")
+        resolved_target.stem
+        if (resolved_target is not None and resolved_target.is_file() and resolved_target.suffix == ".py")
         else None
     )
 
     axis_items = list(VERIFICATION_AXES.items())
-    max_workers = max(1, len(axis_items) + (2 if enable_red_team else 0))
+    rt_count = (2 if len(by_provider) >= 4 else 1) if (enable_red_team and candidates) else 0
+    max_workers = max(1, len(axis_items) + rt_count)
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
         axis_futs = [
-            pool.submit(_query_axis_verifier, _rotated(candidates, idx), axis, prompt, code_context)
+            pool.submit(
+                _query_axis_verifier,
+                _build_rotated_schedule(by_provider, idx),
+                axis,
+                prompt,
+                code_context,
+            )
             for idx, (axis, prompt) in enumerate(axis_items)
         ]
-        rt_futs = []
-        if enable_red_team and candidates:
-            rt_count = 1
-            for rt_idx in range(rt_count):
-                rt_futs.append(
-                    pool.submit(
-                        _run_red_team_attack,
-                        _rotated(candidates, rt_idx),
-                        code_context,
-                        spec,
-                        effective_workdir,
-                        target_module,
-                    )
-                )
+        rt_futs = [
+            pool.submit(
+                _run_red_team_attack,
+                _build_rotated_schedule(by_provider, len(axis_items) + rt_idx),
+                code_context,
+                spec,
+                resolved_workdir,
+                target_module,
+                resolved_files,
+                detected_lang,
+            )
+            for rt_idx in range(rt_count)
+        ]
         for fut in concurrent.futures.as_completed(axis_futs):
             results.append(fut.result())
         for rt_fut in concurrent.futures.as_completed(rt_futs):
             red_team_results.append(rt_fut.result())
 
+    cloud_valid_count = sum(1 for r in results if r.error is None)
+    gpu_degraded_note: str | None = None
+
     if include_gpu_critic:
         spec_tmp: Path | None = None
         try:
-            cmd = ["titan-critic", "--gpu-ensemble"]
+            queue_timeout = min(120, max(30, gpu_timeout_s // 3))
+            cmd = ["titan-critic", "--gpu-ensemble", "--gpu-queue-timeout", str(queue_timeout)]
             if spec.strip():
                 with tempfile.NamedTemporaryFile("w", suffix="_spec.md", delete=False, encoding="utf-8") as sf:
                     sf.write(spec)
                     spec_tmp = Path(sf.name)
                 cmd.extend(["--spec", str(spec_tmp)])
-            if target_path is not None:
-                cmd.append(str(target_path))
-            elif effective_workdir is not None:
-                cmd.append(str(effective_workdir))
+            if resolved_target is not None:
+                cmd.append(str(resolved_target))
+            elif resolved_workdir is not None:
+                cmd.append(str(resolved_workdir))
             proc = _run_capped_subprocess(
                 cmd,
-                cwd=effective_workdir,
-                timeout_s=180,
+                cwd=resolved_workdir,
+                timeout_s=gpu_timeout_s,
                 max_ram_mb=4096,
             )
-            approved = proc.returncode == 0 and "APPROVED: ZERO FLAWS" in proc.stdout.upper()
-            results.append(
-                VerifierResult(
-                    provider="kaggle-gpu",
-                    axis="gpu_ensemble",
-                    model="kaggle-dual-t4",
-                    approved=approved,
-                    defects=[] if approved else [proc.stdout.strip() or proc.stderr.strip()],
-                    raw_output=proc.stdout,
+            if proc.returncode == 0:
+                parsed_findings, is_approved = _extract_findings(proc.stdout)
+                approved = is_approved or ("APPROVED: ZERO FLAWS" in proc.stdout.upper() and not parsed_findings)
+                results.append(
+                    VerifierResult(
+                        provider="kaggle-gpu",
+                        axis="gpu_ensemble",
+                        model="kaggle-dual-t4",
+                        approved=approved,
+                        defects=[] if approved else parsed_findings,
+                        raw_output=proc.stdout,
+                    )
                 )
-            )
+            else:
+                err_msg = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()[:500]
+                results.append(
+                    VerifierResult("kaggle-gpu", "gpu_ensemble", "kaggle-dual-t4", False, error=err_msg)
+                )
+                if cloud_valid_count >= 2:
+                    gpu_degraded_note = f"Kaggle GPU ensemble exited {proc.returncode}; degraded gracefully using cloud quorum."
         except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
             results.append(
                 VerifierResult("kaggle-gpu", "gpu_ensemble", "kaggle-dual-t4", False, error=str(exc))
             )
+            if cloud_valid_count >= 2:
+                gpu_degraded_note = f"Kaggle GPU ensemble timed out/unavailable ({exc}); degraded gracefully using cloud quorum."
         finally:
             if spec_tmp is not None:
                 spec_tmp.unlink(missing_ok=True)
@@ -702,7 +1257,8 @@ def run_fusion_tournament(
     for rt in red_team_results:
         is_real, msg = adjudicate_red_team_failure(rt)
         if is_real:
-            proven_failures.append(msg)
+            if msg not in proven_failures:
+                proven_failures.append(msg)
         elif msg:
             rt_advisory.append(msg)
 
@@ -719,30 +1275,32 @@ def run_fusion_tournament(
                 seen_in_res.add(key)
                 defect_counts[key] = defect_counts.get(key, 0) + 1
 
-    # Proof-carrying consensus:
-    # - Any proven red-team failure always blocks.
-    # - Corroborated defects (2+ independent verifiers) always block.
-    # - With >= 3 valid verifiers, a >= 2/3 supermajority with 0 proven failures and 0
-    #   corroborated defects approves while surfacing lone prose claims as advisory_notes.
-    min_quorum = 2 if len(results) >= 3 else 1
+    cloud_results_only = [r for r in results if r.axis != "gpu_ensemble"]
+    min_quorum = 2 if len(cloud_results_only) >= 3 else 1
     has_quorum = len(valid) >= min_quorum
     supermajority = (approved_count == len(valid)) if len(valid) < 3 else (ratio >= (2 / 3))
     ordered_defects = [
         d for d, _ in sorted(defect_counts.items(), key=lambda item: (-item[1], item[0]))
     ]
-    grounded_defects, ungrounded_defects = filter_symbol_grounded_defects(ordered_defects, code_context)
+    grounded_defects, ungrounded_defects = filter_symbol_grounded_defects(
+        ordered_defects,
+        code_context,
+        audited_files=audited_files,
+    )
     corroborated = [d for d in grounded_defects if defect_counts.get(d, 0) >= 2]
 
+    extra_notes = [gpu_degraded_note] if gpu_degraded_note else []
     if has_quorum and supermajority and not proven_failures and not corroborated:
         ranked_defects: list[str] = []
-        advisory_notes = [*grounded_defects, *ungrounded_defects, *rt_advisory]
+        advisory_notes = [*extra_notes, *grounded_defects, *ungrounded_defects, *rt_advisory]
         final_approved = True
     else:
         ranked_defects = grounded_defects
-        advisory_notes = [*ungrounded_defects, *rt_advisory]
+        advisory_notes = [*extra_notes, *ungrounded_defects, *rt_advisory]
         final_approved = False
 
-    arbiter_plan = _run_arbiter_synthesis(candidates, proven_failures, ranked_defects)
+    arbiter_cands = _build_rotated_schedule(by_provider, len(axis_items) + rt_count)
+    arbiter_plan = _run_arbiter_synthesis(arbiter_cands, proven_failures, ranked_defects)
 
     report = FusionReport(
         approved=final_approved,
@@ -764,28 +1322,110 @@ def run_fusion_tournament(
     return report
 
 
-def main(argv: list[str] | None = None) -> int:
+def _build_fusion_context(
+    resolved_target: Path,
+    max_total_chars: int = 20000,
+) -> tuple[str, dict[str, int], tuple[Path, ...], Path]:
+    """Expand target path into bounded source context, line-count map, file list, and workdir."""
+    if resolved_target.is_dir():
+        expanded = expand_target_paths([resolved_target])
+        workdir = resolved_target
+        base_root = resolved_target
+    else:
+        expanded = [resolved_target] if resolved_target.is_file() else []
+        workdir = resolved_target.parent
+        base_root = resolved_target.parent
+        for parent in resolved_target.parents:
+            if (parent / "go.mod").is_file() or (parent / "pyproject.toml").is_file():
+                workdir = parent
+                base_root = parent
+                break
+
+    if not expanded:
+        return "", {}, (), workdir
+
+    # Prioritize non-test production sources before test files while preserving deterministic order
+    ordered = sorted(
+        expanded,
+        key=lambda p: (
+            1 if (p.name.endswith("_test.go") or p.name.startswith("test_") or p.name.endswith("_test.py")) else 0,
+            p.as_posix(),
+        ),
+    )
+
+    file_records: list[tuple[str, str, int]] = []
+    audited_files: dict[str, int] = {}
+    for fp in ordered:
+        text = fp.read_text(encoding="utf-8", errors="replace")
+        if not text.strip():
+            continue
+        try:
+            rel = fp.relative_to(base_root).as_posix()
+        except ValueError:
+            rel = fp.name
+        line_count = len(text.splitlines())
+        audited_files[rel] = line_count
+        audited_files[fp.name] = max(audited_files.get(fp.name, 0), line_count)
+        file_records.append((rel, text, line_count))
+
+    if not file_records:
+        return "", audited_files, tuple(ordered), workdir
+
+    total_chars = sum(len(t) for _, t, _ in file_records)
+    chunks: list[str] = []
+    if total_chars <= max_total_chars:
+        for rel, text, lcnt in file_records:
+            chunks.append(f"# --- {rel} ({lcnt} lines) ---\n{text}")
+    else:
+        remaining_budget = max_total_chars
+        remaining_files = len(file_records)
+        for rel, text, lcnt in file_records:
+            fair_share = max(512, remaining_budget // remaining_files)
+            if len(text) <= fair_share:
+                chunks.append(f"# --- {rel} ({lcnt} lines) ---\n{text}")
+                remaining_budget = max(0, remaining_budget - len(text))
+            else:
+                marker = "\n// ... [TRUNCATED BY CRITIC BUDGET] ...\n"
+                take = max(256, fair_share - len(marker))
+                nl = text.rfind("\n", 0, take)
+                if nl >= take // 2:
+                    take = nl
+                chunks.append(f"# --- {rel} ({lcnt} lines) ---\n{text[:take]}{marker}")
+                remaining_budget = max(0, remaining_budget - fair_share)
+            remaining_files -= 1
+
+    return "\n\n".join(chunks), audited_files, tuple(ordered), workdir
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="titan-fusion",
-        description="Frixion v7 (@intelligence): 7-Provider Failover + Red-Team Verifier.",
+        description="Frixion v7 (@intelligence): 5-Provider Failover + Language-Aware Red-Team Verifier.",
     )
     parser.add_argument("target", type=Path, help="File or directory to verify.")
     parser.add_argument("--spec", default="", help="Optional task specification for Gate 0.")
     parser.add_argument("--gpu", action="store_true", help="Include Kaggle Dual-T4 GPU critic.")
+    parser.add_argument(
+        "--gpu-timeout",
+        type=int,
+        default=360,
+        help="Timeout in seconds for Kaggle GPU/CPU ensemble subprocess (default: 360).",
+    )
     parser.add_argument("--no-red-team", action="store_true", help="Disable Red-Team execution.")
     parser.add_argument("--corpus", type=Path, default=None, help="Optional corpus JSONL path.")
-    args = parser.parse_args(argv)
+    return parser
 
-    if args.target.is_dir():
-        chunks = [
-            f"# --- {p} ---\n{p.read_text(encoding='utf-8', errors='ignore')}"
-            for p in sorted(args.target.rglob("*.py"))[:20]
-        ]
-        context = "\n\n".join(chunks)
-        workdir = args.target
-    else:
-        context = args.target.read_text(encoding="utf-8", errors="ignore")
-        workdir = args.target.parent
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+
+    resolved_target = args.target.expanduser().resolve()
+    if not resolved_target.exists():
+        print(f"Error: target not found: {resolved_target}", file=sys.stderr)
+        return 1
+
+    resolved_corpus = args.corpus.expanduser().resolve() if args.corpus is not None else None
+    context, audited_files, target_files, workdir = _build_fusion_context(resolved_target)
 
     report = run_fusion_tournament(
         code_context=context,
@@ -793,12 +1433,11 @@ def main(argv: list[str] | None = None) -> int:
         include_gpu_critic=args.gpu,
         enable_red_team=not args.no_red_team,
         workdir=workdir,
-        corpus_path=args.corpus,
-        target_path=args.target,
+        corpus_path=resolved_corpus,
+        target_path=resolved_target,
+        gpu_timeout_s=args.gpu_timeout,
+        target_files=target_files,
+        audited_files=audited_files,
     )
     print(json.dumps(asdict(report), indent=2))
     return 0 if report.approved else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
