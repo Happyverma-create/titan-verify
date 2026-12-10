@@ -394,7 +394,7 @@ def run_openrouter_instant(
             headers={
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
-                "User-Agent": "titan-verify/0.7.5",
+                "User-Agent": "titan-verify/0.8.0",
                 "HTTP-Referer": "https://github.com/Happyverma-create/titan-verify",
                 "X-Title": "titan-verify-critic",
             },

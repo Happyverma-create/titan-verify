@@ -1,11 +1,11 @@
-"""Titan-Verify (Crysta v6.2): verification protocol, AST indexer, local runner, mutator, critic, corpus, and QLoRA trainer."""
+"""Titan-Verify (VINCE V8): verification protocol, AST indexer, local runner, mutator, critic, corpus, and QLoRA trainer."""
 
 from __future__ import annotations
 
 import importlib
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.7.5"
+__version__ = "0.8.0"
 
 _EXPORTS: dict[str, tuple[str, str]] = {
     "CorpusRecord": ("titan_verify.corpus", "CorpusRecord"),
@@ -37,8 +37,18 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "CRYSTA_V6_2_RULES": ("titan_verify.rules", "CRYSTA_V6_2_RULES"),
     "CRYSTA_V6_RULES": ("titan_verify.rules", "CRYSTA_V6_RULES"),
     "RULES_VERSION": ("titan_verify.rules", "RULES_VERSION"),
+    "SKILL_MAP": ("titan_verify.rules", "SKILL_MAP"),
+    "SkillSpec": ("titan_verify.rules", "SkillSpec"),
+    "TITAN_END_MARKER": ("titan_verify.rules", "TITAN_END_MARKER"),
+    "TITAN_START_MARKER": ("titan_verify.rules", "TITAN_START_MARKER"),
+    "VINCE_V8_RULES": ("titan_verify.rules", "VINCE_V8_RULES"),
+    "VINCE_V8_SKILLS": ("titan_verify.rules", "VINCE_V8_SKILLS"),
     "build_mcp_servers": ("titan_verify.rules", "build_mcp_servers"),
+    "merge_fenced_rules": ("titan_verify.rules", "merge_fenced_rules"),
     "render_cursor_mdc": ("titan_verify.rules", "render_cursor_mdc"),
+    "render_fenced_rules": ("titan_verify.rules", "render_fenced_rules"),
+    "render_skill_md": ("titan_verify.rules", "render_skill_md"),
+    "render_stop_hook_script": ("titan_verify.rules", "render_stop_hook_script"),
     "BundleResult": ("titan_verify.run_on_kaggle", "BundleResult"),
     "KaggleAuth": ("titan_verify.run_on_kaggle", "KaggleAuth"),
     "KaggleJobResult": ("titan_verify.run_on_kaggle", "KaggleJobResult"),
@@ -71,8 +81,18 @@ if TYPE_CHECKING:
         CRYSTA_V6_2_RULES,
         CRYSTA_V6_RULES,
         RULES_VERSION,
+        SKILL_MAP,
+        TITAN_END_MARKER,
+        TITAN_START_MARKER,
+        VINCE_V8_RULES,
+        VINCE_V8_SKILLS,
+        SkillSpec,
         build_mcp_servers,
+        merge_fenced_rules,
         render_cursor_mdc,
+        render_fenced_rules,
+        render_skill_md,
+        render_stop_hook_script,
     )
     from titan_verify.run_on_kaggle import (
         BundleResult,
@@ -101,6 +121,11 @@ __all__ = [
     "CRYSTA_V6_2_RULES",
     "CRYSTA_V6_RULES",
     "RULES_VERSION",
+    "SKILL_MAP",
+    "TITAN_END_MARKER",
+    "TITAN_START_MARKER",
+    "VINCE_V8_RULES",
+    "VINCE_V8_SKILLS",
     "BundleResult",
     "CallEdge",
     "CheckStepResult",
@@ -115,6 +140,7 @@ __all__ = [
     "MutationReport",
     "PlatformInfo",
     "RepoMap",
+    "SkillSpec",
     "SymbolDef",
     "TrainConfig",
     "TrainResult",
@@ -127,8 +153,12 @@ __all__ = [
     "detect_platform",
     "install_all",
     "make_record",
+    "merge_fenced_rules",
     "publish_kaggle_dataset",
     "render_cursor_mdc",
+    "render_fenced_rules",
+    "render_skill_md",
+    "render_stop_hook_script",
     "resolve_kaggle_credentials",
     "run_critic",
     "run_kaggle_job",

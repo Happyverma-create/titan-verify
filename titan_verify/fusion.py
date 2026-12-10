@@ -596,7 +596,7 @@ def _post_chat_single(
     headers = {
         "Authorization": f"Bearer {cand.api_key}",
         "Content-Type": "application/json",
-        "User-Agent": "titan-verify/0.7.5",
+        "User-Agent": "titan-verify/0.8.0",
     }
     if cand.provider == "openrouter":
         headers["HTTP-Referer"] = "https://github.com/Happyverma-create/titan-verify"

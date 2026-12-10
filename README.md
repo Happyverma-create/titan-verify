@@ -1,17 +1,39 @@
-# Titan-Verify (Frixion v7)
+# Titan-Verify (VINCE V8)
 
 [![PyPI version](https://img.shields.io/pypi/v/titan-verify.svg)](https://pypi.org/project/titan-verify/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-blue.svg)](#click-by-click-beginner-setup-guide-windows-macos-and-linux)
-[![Agents](https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Antigravity%20%7C%20Cursor-brightgreen.svg)](#step-5-enable-rules--permissions-in-your-coding-agent-ui)
+[![Agents](https://img.shields.io/badge/agents-Antigravity%20%7C%20Claude%20Code%20%7C%20Codex%20CLI%20%7C%20Cursor-brightgreen.svg)](#step-5-enable-rules-skills--stop-hooks-in-your-coding-agent-ui)
 
-Cross-platform verification protocol, AST symbol indexer, low-priority local-first test runner, AST mutation harness, spatial DOM probe, concurrent GPU ensemble critic, multi-provider Copilot Fusion & Red-Team execution engine (`@intelligence`), anonymized bug corpus, and non-blocking Kaggle Dual-T4 QLoRA trainer for **Claude Code**, **Google Antigravity**, and **Cursor**.
+Cross-platform verification protocol, 9 native slash-command skills, blocking `Stop` hooks, AST symbol indexer, low-priority local-first test runner, AST/lexical mutation harness, spatial DOM probe, concurrent GPU ensemble critic, multi-provider Copilot Fusion & Red-Team execution engine (`@intelligence`), anonymized bug corpus, and non-blocking Kaggle Dual-T4 QLoRA trainer for **Google Antigravity**, **Claude Code**, **OpenAI Codex CLI**, and **Cursor**.
 
 ---
 
-## Architecture Overview (Frixion v7 / `v0.7.5`)
+## VINCE V8 (`v0.8.0`) Highlights
 
-Titan-Verify (Frixion v7) enforces invariant-driven verification across five keyword-routed rigor levels without slowing down everyday edits:
+* **Native First-Class Support for Antigravity, Claude Code & OpenAI Codex CLI:** Single-command `titan-install --targets all` (or `--targets antigravity,claude,codex`) non-destructively injects fenced `<!-- TITAN-VERIFY:START -->` / `<!-- TITAN-VERIFY:END -->` rule blocks into `~/.gemini/GEMINI.md`, `~/.gemini/config/GEMINI.md`, `~/.claude/CLAUDE.md`, and `~/.codex/AGENTS.md` without clobbering existing user instructions.
+* **9 Native `SKILL.md` Workflows (27 Installed Skill Files Across 3 Agents):** Single source of truth in `titan_verify/rules.py` generates all 9 skills (4 verification modes + 5 new VINCE V8 power commands) cleanly into `~/.gemini/config/skills/`, `~/.claude/skills/`, and `~/.codex/skills/`.
+* **Native Blocking `Stop` Hooks (`titan_stop_hook.py`):** Installs executable `0755` `titan_stop_hook.py` hooks and merges non-destructively into Claude Code (`~/.claude/settings.json` under `hooks.Stop`) and OpenAI Codex CLI (`~/.codex/hooks.json` under `hooks.Stop`), while keeping Antigravity (`~/.gemini/config/hooks.json`) synced and JSON-validated. Exits `0` on `stop_hook_active: true`, absent `titan-receipts`, or `{"continue": true}`, and exits `2` with stderr diagnostics on stale/missing receipts.
+
+### VINCE V8 9-Command Reference
+
+| Command | Kind | Agent Invocation | Purpose & Workflow |
+| :--- | :--- | :--- | :--- |
+| **`intelligence`** | Mode | `/intelligence` / `$intelligence` | Full Gate 0-6 autonomous verification: Pre-Mortem, Memory MCP recall, TDD `<crysta_spec>`, `titan-check`, `titan-mutate`, 5-provider `titan-fusion` Red-Team, and SHA-256 receipts. |
+| **`titan`** | Mode | `/titan` / `$titan` | Standard local verification: `<crysta_spec>`, TDD, `titan-map`, `titan-check` + `titan-mutate`, UI `dom_probe.js` if applicable, and SHA-256 receipts. |
+| **`titan-max`** | Mode | `/titan-max` / `$titan-max` | Deep verification: local `titan-check` + `titan-mutate` plus single-pass OpenRouter `titan-critic --spec` audit and SHA-256 receipts. |
+| **`titan-gpu`** | Mode | `/titan-gpu` / `$titan-gpu` | Remote GPU critic mode: concurrent OpenRouter + Kaggle Dual-T4 / 7B CPU fallback via `titan-critic --gpu-ensemble`, corpus logging, and QLoRA auto-training. |
+| **`redteam`** | Power | `/redteam` / `$redteam` | Adversarial bug hunt via 5-provider `titan-fusion`, executing compile-gated Go `*_test.go` / Python reproducers in isolated temp workspaces and converting proven failures into permanent regression tests. |
+| **`mutate`** | Power | `/mutate` / `$mutate` | Run `titan-mutate` on recently modified files (`git diff --name-only`), diagnose surviving mutants, add targeted invariant/boundary tests to kill survivors, and re-verify. |
+| **`diff-audit`** | Power | `/diff-audit` / `$diff-audit` | Scope `titan-check` + 5-provider `titan-fusion` (with strict file/line grounding) to `git diff` hunks/files and deliver a structured **SHIP / BLOCK** verdict. |
+| **`heal`** | Power | `/heal` / `$heal` | Run `titan-check`, query `Global_Bug_Ledger` in Memory MCP if available, iteratively apply minimal root-cause fixes until all checks pass, and record SHA-256 `titan-receipts`. |
+| **`ship`** | Power | `/ship` / `$ship` | Pre-release gatekeeper verifying `titan-check`, secret/untracked leak checks (no `keys.env`/tokens staged), `titan-receipts stop-hook`, version/README parity, and release tag/changelog readiness. |
+
+---
+
+## Architecture Overview (VINCE V8 / `v0.8.0`)
+
+Titan-Verify (VINCE V8) enforces invariant-driven verification across keyword-routed rigor levels and 9 native slash commands without slowing down everyday edits:
 
 * **Gate 0 — Pre-Mortem & Invariant Checklist (`titan-fusion` / `titan_verify/fusion.py`):** Before implementation or patching in `@intelligence` mode, enumerates input shapes, boundary conditions, Docker/environment parity, and host RAM/timeout caps.
 * **Gate 1 — Pre-Code Contract & TDD (`rules.py`):** Queries `Global_Bug_Ledger` in memory MCP before designing, outputs a concise `<crysta_spec>` stating mathematical/domain invariants and boundary conditions, and writes failing tests first (TDD) before implementation code.
@@ -129,26 +151,27 @@ Set-Content -NoNewline -Path "$HOME\.kaggle\username" -Value "YOUR_KAGGLE_USERNA
 Set-Content -NoNewline -Path "$HOME\.kaggle\access_token" -Value "YOUR_KAGGLE_ACCESS_TOKEN"
 ```
 
-### Step 4: Install Titan-Verify & Configure Agent Rules
+### Step 4: Install Titan-Verify & Configure Agent Rules, Skills & Hooks
 
 **From PyPI:**
 ```bash
-pip install --upgrade "titan-verify[cloud]" && titan-install
+pip install --upgrade "titan-verify[cloud]" && titan-install --targets all
 ```
 
 **From Source:**
 ```bash
-git clone [https://github.com/Happyverma-create/titan-verify.git](https://github.com/Happyverma-create/titan-verify.git)
+git clone https://github.com/Happyverma-create/titan-verify.git
 cd titan-verify
 python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[cloud]" && python3 install.py --targets auto
+pip install -e ".[cloud]" && titan-install --targets all --skip-mcp
 ```
 
-### Step 5: Enable Rules & Permissions in Your Coding Agent UI
+### Step 5: Enable Rules, Skills & Stop Hooks in Your Coding Agent UI
 
-* **Google Antigravity:** Set reasoning mode to **Extra** (or **High**), set terminal execution to **Turbo**, and start a **New Chat**.
-* **Claude Code:** Restart `claude` so it loads `~/.claude/CLAUDE.md` and `~/.claude.json`.
-* **Cursor:** Verify `titan-verify.mdc` (`alwaysApply: true`) and MCP tools (`playwright`, `context7`, `memory`, `fetch`), then start a **New Chat** in Agent mode.
+* **Google Antigravity (`/` menu):** Rules live in `~/.gemini/GEMINI.md` and `~/.gemini/config/GEMINI.md`, hooks in `~/.gemini/config/hooks.json`, and all 9 skills in `~/.gemini/config/skills/`. Set reasoning mode to **Extra** (or **High**), terminal execution to **Turbo**, and invoke any command via `/intelligence`, `/titan`, `/redteam`, `/mutate`, `/diff-audit`, `/heal`, or `/ship`.
+* **Claude Code (`/` menu + `/reload-skills`):** Rules are fenced inside `~/.claude/CLAUDE.md`, all 9 skills in `~/.claude/skills/`, and the blocking Stop hook (`~/.claude/hooks/titan_stop_hook.py`) is merged under `hooks.Stop` in `~/.claude/settings.json`. Run `/reload-skills` in an active Claude Code session (or restart `claude`) to load all 9 slash commands.
+* **OpenAI Codex CLI (`$` / `/skills` + `/hooks`):** Rules are fenced inside `~/.codex/AGENTS.md`, all 9 skills in `~/.codex/skills/`, and the blocking Stop hook (`~/.codex/hooks/titan_stop_hook.py`) is merged under `hooks.Stop` in `~/.codex/hooks.json` (without deprecated `config.toml` feature flags). Run `/hooks` once inside Codex CLI to trust the Stop hook, and invoke skills via `$name` (e.g. `$redteam`, `$ship`) or `/skills`.
+* **Cursor:** Verify `~/.cursor/rules/titan-verify.mdc` (`alwaysApply: true`) and MCP tools (`playwright`, `context7`, `memory`, `fetch`), then start a **New Chat** in Agent mode.
 
 ### Step 6: Chat Prompts & Standalone CLI Usage
 

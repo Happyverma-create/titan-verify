@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from titan_verify import installer
-from titan_verify.rules import CRYSTA_V6_RULES, RULES_VERSION
+from titan_verify.rules import RULES_VERSION, TITAN_END_MARKER, TITAN_START_MARKER, VINCE_V8_RULES, VINCE_V8_SKILLS
 
 
 def test_windows_nt_detection_and_npx_cmd(
@@ -47,22 +47,34 @@ def test_windows_nt_detection_and_npx_cmd(
     monkeypatch.setattr(installer, "os", os)
 
     report = installer.install_all(targets="all", os_name="nt", system="Windows")
-    assert report.targets == ("claude", "antigravity", "cursor")
+    assert report.targets == ("claude", "antigravity", "codex", "cursor")
 
     claude_md = fake_home / ".claude" / "CLAUDE.md"
     claude_json = fake_home / ".claude.json"
+    claude_settings = fake_home / ".claude" / "settings.json"
+    claude_hook = fake_home / ".claude" / "hooks" / "titan_stop_hook.py"
     gemini_root = fake_home / ".gemini" / "GEMINI.md"
     gemini_cfg = fake_home / ".gemini" / "config" / "GEMINI.md"
     gemini_mcp = fake_home / ".gemini" / "config" / "mcp_config.json"
+    gemini_hooks = fake_home / ".gemini" / "config" / "hooks.json"
+    codex_md = fake_home / ".codex" / "AGENTS.md"
+    codex_hooks = fake_home / ".codex" / "hooks.json"
+    codex_hook = fake_home / ".codex" / "hooks" / "titan_stop_hook.py"
     cursor_mdc = fake_home / ".cursor" / "rules" / "titan-verify.mdc"
     cursor_mcp = fake_home / ".cursor" / "mcp.json"
 
     for expected_file in (
         claude_md,
         claude_json,
+        claude_settings,
+        claude_hook,
         gemini_root,
         gemini_cfg,
         gemini_mcp,
+        gemini_hooks,
+        codex_md,
+        codex_hooks,
+        codex_hook,
         cursor_mdc,
         cursor_mcp,
         fake_home / "kaggle_bridge" / "run_on_kaggle.py",
@@ -73,7 +85,9 @@ def test_windows_nt_detection_and_npx_cmd(
 
     assert "alwaysApply: true" in cursor_mdc.read_text(encoding="utf-8")
     claude_text = claude_md.read_text(encoding="utf-8")
-    assert RULES_VERSION == "crysta-v6.2"
+    assert RULES_VERSION == "vince-v8"
+    assert TITAN_START_MARKER in claude_text
+    assert TITAN_END_MARKER in claude_text
     assert "@titan-max" in claude_text
     assert "@titan-gpu" in claude_text
     assert "<crysta_spec>" in claude_text
@@ -87,8 +101,11 @@ def test_windows_nt_detection_and_npx_cmd(
     assert "titan-receipts --workspace . arm" in claude_text
     assert "nvidia/nemotron-3.5-lightning:free" not in claude_text
     assert "Auto-decide environment setup" in claude_text
-    assert gemini_root.read_text(encoding="utf-8") == CRYSTA_V6_RULES
-    assert gemini_cfg.read_text(encoding="utf-8") == CRYSTA_V6_RULES
+    assert VINCE_V8_RULES.strip() in gemini_root.read_text(encoding="utf-8")
+    assert VINCE_V8_RULES.strip() in gemini_cfg.read_text(encoding="utf-8")
+    assert VINCE_V8_RULES.strip() in codex_md.read_text(encoding="utf-8")
+    assert len(VINCE_V8_SKILLS) == 9
+    assert 'python "' in json.loads(codex_hooks.read_text(encoding="utf-8"))["hooks"]["Stop"][0]["hooks"][0]["command"]
 
     for mcp_file in (claude_json, gemini_mcp, cursor_mcp):
         parsed = json.loads(mcp_file.read_text(encoding="utf-8"))
@@ -171,6 +188,8 @@ def test_bak_backups_preserve_previous_content_and_merge_safely(
     bak_claude_json = fake_home / ".claude.json.bak"
     assert bak_root.read_text(encoding="utf-8") == old_rules
     assert bak_cfg.read_text(encoding="utf-8") == old_rules
+    assert (fake_home / ".gemini" / "GEMINI.md").read_text(encoding="utf-8").startswith(old_rules)
+    assert (gemini_dir / "GEMINI.md").read_text(encoding="utf-8").startswith(old_rules)
     assert json.loads(bak_claude_json.read_text(encoding="utf-8")) == old_claude_json
 
     merged_claude = json.loads((fake_home / ".claude.json").read_text(encoding="utf-8"))
