@@ -21,6 +21,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from titan_verify.adaptive_routing import resolve_kaggle_models
+
 if TYPE_CHECKING or __package__:
     from titan_verify.run_on_kaggle import (
         KaggleJobResult,
@@ -672,6 +674,8 @@ def _run_ensemble_critic(
     home: Path | None,
     gpu_queue_timeout: int,
     dataset_sources: Sequence[str] | None,
+    gpu_model: str | None = None,
+    cpu_model: str | None = None,
 ) -> CriticResult:
     """Run OpenRouter cascade and Kaggle Dual-T4 GPU (with 7B CPU fallback) concurrently."""
     if dataset_sources is not None:
@@ -696,12 +700,19 @@ def _run_ensemble_critic(
             timeout=openrouter_timeout,
         )
 
+    resolved_gpu_tag, resolved_cpu_tag = resolve_kaggle_models(
+        gpu_model=gpu_model,
+        cpu_model=cpu_model,
+        default_gpu=GPU_CRITIC_MODEL,
+        default_cpu=CPU_CRITIC_MODEL,
+    )
+
     def _kaggle_leg() -> tuple[str, str, str]:
         gpu_err_msg = ""
         try:
             gpu_res = _run_kaggle_ollama_tier(
                 prompt,
-                model_tag=GPU_CRITIC_MODEL,
+                model_tag=resolved_gpu_tag,
                 gpu=True,
                 title="titan-verify-32b-critic",
                 kaggle_dir=kaggle_dir,
@@ -710,7 +721,7 @@ def _run_ensemble_critic(
                 dataset_sources=resolved_ds or None,
             )
             if gpu_res.returncode == 0 and gpu_res.log_text.strip():
-                return "Kaggle-GPU", GPU_CRITIC_MODEL, gpu_res.log_text
+                return "Kaggle-GPU", resolved_gpu_tag, gpu_res.log_text
             gpu_err_msg = gpu_res.status
         except (RuntimeError, subprocess.CalledProcessError, OSError) as exc:
             gpu_err_msg = str(exc)
@@ -721,7 +732,7 @@ def _run_ensemble_critic(
         )
         cpu_res = _run_kaggle_ollama_tier(
             prompt,
-            model_tag=CPU_CRITIC_MODEL,
+            model_tag=resolved_cpu_tag,
             gpu=False,
             title="titan-verify-7b-cpu-critic",
             kaggle_dir=kaggle_dir,
@@ -733,7 +744,7 @@ def _run_ensemble_critic(
             raise RuntimeError(
                 f"Kaggle GPU+CPU critic failed (rc={cpu_res.returncode}, status={cpu_res.status})."
             )
-        return "Kaggle-CPU", CPU_CRITIC_MODEL, cpu_res.log_text
+        return "Kaggle-CPU", resolved_cpu_tag, cpu_res.log_text
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         or_future = pool.submit(_or_leg)
@@ -801,8 +812,16 @@ def run_critic(
     max_total_chars: int = 48000,
     gpu_ensemble: bool = False,
     dataset_sources: Sequence[str] | None = None,
+    gpu_model: str | None = None,
+    cpu_model: str | None = None,
 ) -> CriticResult:
     """Audit spec+code via OpenRouter cascade, Kaggle fallback, or concurrent GPU ensemble."""
+    rc_gpu_tag, rc_cpu_tag = resolve_kaggle_models(
+        gpu_model=gpu_model,
+        cpu_model=cpu_model,
+        default_gpu=GPU_CRITIC_MODEL,
+        default_cpu=CPU_CRITIC_MODEL,
+    )
     resolved_spec = _resolve_spec_text(spec_text, spec_file)
     prompt, resolved_files = build_multi_file_prompt(
         target_files,
@@ -820,6 +839,8 @@ def run_critic(
             home=home,
             gpu_queue_timeout=gpu_queue_timeout,
             dataset_sources=dataset_sources,
+            gpu_model=rc_gpu_tag,
+            cpu_model=rc_cpu_tag,
         )
 
     chosen_tier = tier.lower()
@@ -854,7 +875,7 @@ def run_critic(
         try:
             gpu_res = _run_kaggle_ollama_tier(
                 prompt,
-                model_tag=GPU_CRITIC_MODEL,
+                model_tag=rc_gpu_tag,
                 gpu=True,
                 title="titan-verify-32b-critic",
                 kaggle_dir=kaggle_dir,
@@ -865,7 +886,7 @@ def run_critic(
             if gpu_res.returncode == 0 and gpu_res.log_text.strip():
                 return CriticResult(
                     backend="kaggle-32b-gpu",
-                    model=GPU_CRITIC_MODEL,
+                    model=rc_gpu_tag,
                     report=gpu_res.log_text,
                     files=resolved_files,
                 )
@@ -881,7 +902,7 @@ def run_critic(
 
     cpu_res = _run_kaggle_ollama_tier(
         prompt,
-        model_tag=CPU_CRITIC_MODEL,
+        model_tag=rc_cpu_tag,
         gpu=False,
         title="titan-verify-7b-cpu-critic",
         kaggle_dir=kaggle_dir,
@@ -894,7 +915,7 @@ def run_critic(
         )
     return CriticResult(
         backend="kaggle-7b-cpu",
-        model=CPU_CRITIC_MODEL,
+        model=rc_cpu_tag,
         report=cpu_res.log_text,
         files=resolved_files,
     )
@@ -968,6 +989,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Kaggle dataset source (user/slug) mounted via dataset_sources; repeatable.",
     )
+    parser.add_argument(
+        "--gpu-model",
+        default=None,
+        help=f"Override Kaggle GPU Ollama model tag (env: TITAN_KAGGLE_GPU_MODEL, default: {GPU_CRITIC_MODEL}).",
+    )
+    parser.add_argument(
+        "--cpu-model",
+        default=None,
+        help=f"Override Kaggle CPU Ollama model tag (env: TITAN_KAGGLE_CPU_MODEL, default: {CPU_CRITIC_MODEL}).",
+    )
     return parser
 
 
@@ -987,6 +1018,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_total_chars=args.max_chars,
             gpu_ensemble=args.gpu_ensemble,
             dataset_sources=args.datasets,
+            gpu_model=args.gpu_model,
+            cpu_model=args.cpu_model,
         )
     except (ValueError, FileNotFoundError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

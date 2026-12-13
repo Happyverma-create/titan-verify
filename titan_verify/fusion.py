@@ -22,11 +22,16 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from titan_verify.adaptive_routing import (
+    build_redteam_repair_prompt,
+    compute_corpus_scores,
+    rank_candidates_for_role,
+)
 from titan_verify.kaggle_critic import (
     _extract_findings,
     _is_clean_api_key,
@@ -64,9 +69,10 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         env_var="OPENROUTER_API_KEY",
         url="https://openrouter.ai/api/v1/chat/completions",
         models=(
+            ModelSpec("nvidia/nemotron-3.5-super-vl:free", timeout_s=35, max_tokens=8192),
+            ModelSpec("recursive/flint-v1.1:free", timeout_s=45, max_tokens=8192),
+            ModelSpec("meta/muse-ember-1.1:free", timeout_s=45, max_tokens=8192),
             ModelSpec("openrouter/free", timeout_s=45, max_tokens=8192),
-            ModelSpec("nvidia/nemotron-3.5-super-vl:free", timeout_s=45, max_tokens=8192),
-            ModelSpec("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", timeout_s=45, max_tokens=8192),
         ),
         timeout_s=45,
     ),
@@ -75,7 +81,8 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         env_var="NVIDIA_API_KEY",
         url="https://integrate.api.nvidia.com/v1/chat/completions",
         models=(
-            ModelSpec("nvidia/nemotron-3.5-super-vl-120b-a12b", timeout_s=90, max_tokens=8192),
+            ModelSpec("nvidia/nemotron-3.5-super-vl-120b-a12b", timeout_s=60, max_tokens=8192),
+            ModelSpec("moonshotai/kimi-k3.1-pro", timeout_s=45, max_tokens=8192, max_concurrency=1),
             ModelSpec("nvidia/nemotron-3.5-lightning-30b-a3b", timeout_s=90, max_tokens=8192),
             ModelSpec("nvidia/nemotron-3-ultra-550b-a55b", timeout_s=120, max_tokens=8192, max_concurrency=1),
         ),
@@ -86,8 +93,9 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         env_var="COHERE_API_KEY",
         url="https://api.cohere.ai/compatibility/v1/chat/completions",
         models=(
+            ModelSpec("command-a-plus-05-2026", timeout_s=75, max_tokens=16384),
+            ModelSpec("command-a-reasoning-08-2025", timeout_s=90, max_tokens=16384),
             ModelSpec("command-a-03-2025", timeout_s=75, max_tokens=4096),
-            ModelSpec("command-a-plus-05-2026", timeout_s=75, max_tokens=8192),
         ),
         timeout_s=75,
     ),
@@ -96,8 +104,8 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         env_var="REQUESTY_API_KEY",
         url="https://router.requesty.ai/v1/chat/completions",
         models=(
-            ModelSpec("google/gemma-4-31b-it", timeout_s=75, max_tokens=8192),
-            ModelSpec("nvidia/nemotron-3.5-lightning-30b-a3b", timeout_s=75, max_tokens=8192),
+            ModelSpec("nvidia/nemotron-3.5-lightning-30b-a3b", timeout_s=35, max_tokens=8192),
+            ModelSpec("google/gemma-4-31b-it", timeout_s=35, max_tokens=8192),
         ),
         timeout_s=75,
         max_concurrency=1,
@@ -109,6 +117,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         models=(
             ModelSpec("openai/gpt-oss-120b", timeout_s=30, max_tokens=8192),
             ModelSpec("qwen/qwen3.8-27b", timeout_s=30, max_tokens=8192),
+            ModelSpec("openai/gpt-oss-20b", timeout_s=30, max_tokens=8192),
         ),
         timeout_s=30,
         max_input_chars=14000,
@@ -329,12 +338,50 @@ def _active_candidates_by_provider() -> list[list[Candidate]]:
     return per_provider
 
 
-def _build_rotated_schedule(by_provider: list[list[Candidate]], offset: int) -> list[Candidate]:
+def _build_rotated_schedule(
+    by_provider: list[list[Candidate]],
+    offset: int,
+    *,
+    role: str | None = None,
+    corpus_scores: Mapping[tuple[str, str], float] | None = None,
+    adaptive: bool = True,
+    preserve_provider_order: bool = False,
+) -> list[Candidate]:
     """Rotate starting provider by ``offset`` and interleave primary models before fallbacks."""
     if not by_provider:
         return []
-    shift = offset % len(by_provider)
-    ordered_providers = by_provider[shift:] + by_provider[:shift]
+    working: list[list[Candidate]] = by_provider
+    if role is not None:
+        ranked_buckets: list[list[Candidate]] = []
+        for bucket in by_provider:
+            if not bucket:
+                continue
+            by_key = {(c.provider, c.model): c for c in bucket}
+            ordered_keys = rank_candidates_for_role(
+                [(c.provider, c.model) for c in bucket],
+                role,
+                corpus_scores=corpus_scores,
+                adaptive=adaptive,
+            )
+            ranked_buckets.append([by_key[k] for k in ordered_keys if k in by_key])
+        if ranked_buckets:
+            if preserve_provider_order:
+                working = ranked_buckets
+            else:
+                top_pairs = [(b[0].provider, b[0].model) for b in ranked_buckets]
+                ordered_top = rank_candidates_for_role(
+                    top_pairs,
+                    role,
+                    corpus_scores=corpus_scores,
+                    adaptive=adaptive,
+                )
+                rank_index = {pair: i for i, pair in enumerate(ordered_top)}
+                working = sorted(
+                    ranked_buckets,
+                    key=lambda b: rank_index.get((b[0].provider, b[0].model), len(ordered_top)),
+                )
+    shift = offset % len(working)
+    ordered_providers = working[shift:] + working[:shift]
     interleaved: list[Candidate] = []
     max_len = max((len(lst) for lst in ordered_providers), default=0)
     for idx in range(max_len):
@@ -585,7 +632,8 @@ def _post_chat_single(
     }
     extra_payload = dict(base_payload)
     if cand.provider == "openrouter":
-        extra_payload["reasoning"] = {"enabled": False}
+        if not any(tok in cand.model.lower() for tok in ("flint", "muse-ember")):
+            extra_payload["reasoning"] = {"enabled": False}
     elif cand.provider == "nvidia-nim":
         extra_payload["chat_template_kwargs"] = {"enable_thinking": False}
     elif cand.provider == "groq" and "gpt-oss" in cand.model:
@@ -949,9 +997,41 @@ def _run_red_team_go(
             )
             if compile_proc.returncode != 0:
                 comp_err = (compile_proc.stderr or compile_proc.stdout).strip()[:600]
-                last_err = f"Generated Go red-team test failed compile/syntax check: {comp_err}"
-                _trip_model(used.provider, used.model)
-                continue
+                repair_cands = [used] + [
+                    c for c in candidates[attempt_start:] if (c.provider, c.model) != (used.provider, used.model)
+                ]
+                repaired_ok = False
+                try:
+                    repair_used, repaired_raw = _post_chat_with_failover(
+                        candidates=repair_cands,
+                        system_prompt=sys_prompt,
+                        user_prompt=build_redteam_repair_prompt("go", script, comp_err),
+                        temperature=0.1,
+                        max_tokens=8192,
+                    )
+                    repaired_script = _extract_fenced_code(repaired_raw, ("go", "golang"))
+                    if repaired_script and f"package {pkg_name}" in repaired_script:
+                        test_file.write_text(repaired_script, encoding="utf-8")
+                        compile_proc = _run_capped_subprocess(
+                            [go_bin, "test", "-c", "-o", str(compile_bin), pkg_pattern],
+                            cwd=ws,
+                            timeout_s=30,
+                            max_ram_mb=2048,
+                        )
+                        if compile_proc.returncode == 0:
+                            script = repaired_script
+                            last_script = repaired_script
+                            used = repair_used
+                            last_cand = repair_used
+                            repaired_ok = True
+                        else:
+                            comp_err = (compile_proc.stderr or compile_proc.stdout).strip()[:600]
+                except RuntimeError:
+                    pass
+                if not repaired_ok:
+                    last_err = f"Generated Go red-team test failed compile/syntax check: {comp_err}"
+                    _trip_model(used.provider, used.model)
+                    continue
 
             proc = _run_capped_subprocess(
                 [go_bin, "test", "-v", "-run", "TestRedTeam", pkg_pattern],
@@ -1031,9 +1111,36 @@ def _run_red_team_attack(
             try:
                 ast.parse(script)
             except SyntaxError as exc:
-                last_err = f"Red-team Python SyntaxError: {exc}"
-                _trip_model(used.provider, used.model)
-                continue
+                repair_cands = [used] + [
+                    c for c in candidates[attempt_start:] if (c.provider, c.model) != (used.provider, used.model)
+                ]
+                repaired_ok = False
+                repair_err = str(exc)
+                try:
+                    repair_used, repaired_raw = _post_chat_with_failover(
+                        candidates=repair_cands,
+                        system_prompt=(
+                            "You are a Python repair engineer. Fix the syntax error in the test script "
+                            "while preserving its adversarial assertions. Return ONLY a ```python ... ``` block."
+                        ),
+                        user_prompt=build_redteam_repair_prompt("python", script, str(exc)),
+                        temperature=0.1,
+                        max_tokens=8192,
+                    )
+                    repaired_script = _rewrite_red_team_imports(_extract_python_code(repaired_raw), target_module)
+                    if repaired_script:
+                        ast.parse(repaired_script)
+                        script = repaired_script
+                        last_script = repaired_script
+                        used = repair_used
+                        last_cand = repair_used
+                        repaired_ok = True
+                except (RuntimeError, SyntaxError) as rep_exc:
+                    repair_err = str(rep_exc)
+                if not repaired_ok:
+                    last_err = f"Red-team Python SyntaxError: {repair_err}"
+                    _trip_model(used.provider, used.model)
+                    continue
 
             with tempfile.NamedTemporaryFile("w", suffix="_redteam.py", delete=False, encoding="utf-8") as tf:
                 tf.write(script)
@@ -1127,6 +1234,7 @@ def run_fusion_tournament(
     target_files: Sequence[Path] = (),
     target_language: str | None = None,
     audited_files: dict[str, int] | None = None,
+    adaptive: bool = True,
 ) -> FusionReport:
     """Execute Frixion v7 (@intelligence) with 5-provider failover and language-aware red-team."""
     premortem = build_premortem_checklist(spec)
@@ -1144,7 +1252,17 @@ def run_fusion_tournament(
         )
 
     by_provider = _active_candidates_by_provider()
-    candidates = _build_rotated_schedule(by_provider, 0)
+    _score_corpus = Path(corpus_path).expanduser().resolve() if corpus_path is not None else (Path.home() / ".titan-verify" / "training_corpus.jsonl")
+    corpus_scores = compute_corpus_scores(_score_corpus) if adaptive else {}
+    candidates = _build_rotated_schedule(by_provider, 0, role="invariants", corpus_scores=corpus_scores, adaptive=adaptive)
+    _prov_rank: dict[str, int] = {}
+    for _cand in candidates:
+        if _cand.provider not in _prov_rank:
+            _prov_rank[_cand.provider] = len(_prov_rank)
+    tournament_providers = sorted(
+        [b for b in by_provider if b],
+        key=lambda b: _prov_rank.get(b[0].provider, len(_prov_rank)),
+    )
     results: list[VerifierResult] = []
     red_team_results: list[RedTeamResult] = []
 
@@ -1174,7 +1292,7 @@ def run_fusion_tournament(
         axis_futs = [
             pool.submit(
                 _query_axis_verifier,
-                _build_rotated_schedule(by_provider, idx),
+                _build_rotated_schedule(tournament_providers, idx, role="invariants", corpus_scores=corpus_scores, adaptive=adaptive, preserve_provider_order=True),
                 axis,
                 prompt,
                 code_context,
@@ -1184,7 +1302,7 @@ def run_fusion_tournament(
         rt_futs = [
             pool.submit(
                 _run_red_team_attack,
-                _build_rotated_schedule(by_provider, len(axis_items) + rt_idx),
+                _build_rotated_schedule(tournament_providers, len(axis_items) + rt_idx, role="red_team", corpus_scores=corpus_scores, adaptive=adaptive, preserve_provider_order=True),
                 code_context,
                 spec,
                 resolved_workdir,
@@ -1299,7 +1417,7 @@ def run_fusion_tournament(
         advisory_notes = [*extra_notes, *ungrounded_defects, *rt_advisory]
         final_approved = False
 
-    arbiter_cands = _build_rotated_schedule(by_provider, len(axis_items) + rt_count)
+    arbiter_cands = _build_rotated_schedule(by_provider, 0, role="arbiter", corpus_scores=corpus_scores, adaptive=adaptive)
     arbiter_plan = _run_arbiter_synthesis(arbiter_cands, proven_failures, ranked_defects)
 
     report = FusionReport(
@@ -1413,6 +1531,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--no-red-team", action="store_true", help="Disable Red-Team execution.")
     parser.add_argument("--corpus", type=Path, default=None, help="Optional corpus JSONL path.")
+    parser.add_argument(
+        "--no-adaptive",
+        action="store_true",
+        help="Disable corpus-backed adaptive model scoring (deterministic tier order).",
+    )
     return parser
 
 
@@ -1438,6 +1561,7 @@ def main(argv: list[str] | None = None) -> int:
         gpu_timeout_s=args.gpu_timeout,
         target_files=target_files,
         audited_files=audited_files,
+        adaptive=not args.no_adaptive,
     )
     print(json.dumps(asdict(report), indent=2))
     return 0 if report.approved else 1

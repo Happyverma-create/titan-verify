@@ -341,14 +341,14 @@ def test_stop_hook_script_exit_codes_and_diagnostics(tmp_path: Path) -> None:
 
 
 def test_version_0_8_0_and_readme_parity() -> None:
-    """Package version, pyproject.toml, and README.md match VINCE V8 (0.8.0)."""
+    """Package version, pyproject.toml, and README.md match VINCE V8 (0.8.1)."""
     repo_root = Path(__file__).resolve().parent.parent
-    assert titan_verify.__version__ == "0.8.0"
+    assert titan_verify.__version__ == "0.8.1"
     pyproject_text = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.8.0"' in pyproject_text
+    assert 'version = "0.8.1"' in pyproject_text
     readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
     assert "VINCE V8" in readme_text
-    assert "0.8.0" in readme_text
+    assert "0.8.1" in readme_text
     for name in EXPECTED_SKILLS:
         assert name in readme_text
     assert "/reload-skills" in readme_text

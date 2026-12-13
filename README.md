@@ -9,7 +9,7 @@ Cross-platform verification protocol, 9 native slash-command skills, blocking `S
 
 ---
 
-## VINCE V8 (`v0.8.0`) Highlights
+## VINCE V8 (`v0.8.1`) Highlights
 
 * **Native First-Class Support for Antigravity, Claude Code & OpenAI Codex CLI:** Single-command `titan-install --targets all` (or `--targets antigravity,claude,codex`) non-destructively injects fenced `<!-- TITAN-VERIFY:START -->` / `<!-- TITAN-VERIFY:END -->` rule blocks into `~/.gemini/GEMINI.md`, `~/.gemini/config/GEMINI.md`, `~/.claude/CLAUDE.md`, and `~/.codex/AGENTS.md` without clobbering existing user instructions.
 * **9 Native `SKILL.md` Workflows (27 Installed Skill Files Across 3 Agents):** Single source of truth in `titan_verify/rules.py` generates all 9 skills (4 verification modes + 5 new VINCE V8 power commands) cleanly into `~/.gemini/config/skills/`, `~/.claude/skills/`, and `~/.codex/skills/`.
@@ -31,7 +31,7 @@ Cross-platform verification protocol, 9 native slash-command skills, blocking `S
 
 ---
 
-## Architecture Overview (VINCE V8 / `v0.8.0`)
+## Architecture Overview (VINCE V8 / `v0.8.1`)
 
 Titan-Verify (VINCE V8) enforces invariant-driven verification across keyword-routed rigor levels and 9 native slash commands without slowing down everyday edits:
 
