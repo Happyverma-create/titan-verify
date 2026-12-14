@@ -80,12 +80,23 @@ def sync_gemini_rules(mode):
         "CRITICAL: The underlying Antigravity engine is ALWAYS Gemini 4 Hydrogen regardless of which UI model is active; "
         "NEVER treat the native Gemini 4 Hydrogen runtime/model label as Standard/Base when this override specifies another mode."
     )
+    routing_line = ""
+    mm_file = Path.home() / ".titan-verify" / "mode_models.json"
+    if mm_file.is_file():
+        try:
+            mm = json.loads(mm_file.read_text(encoding="utf-8")).get(mode) or {}
+            if mm.get("primary"):
+                crits = ", ".join(mm.get("critics") or [])
+                routing_line = f"- **Selected Top-10 Models:** Primary `{mm['primary']}`" + (f" | Critics/Fallbacks: `{crits}`" if crits else "") + "\n"
+        except (OSError, ValueError):
+            pass
     block = (
         f"{RULE_START}\n"
         f"## Active UI Mode Override\n"
         f"{active_line}\n"
         f"- **Reasoning Protocol:** {info['reasoning_rule']}\n"
         f"- **Media & Video Protocol:** {info['media_rule']}\n"
+        f"{routing_line}"
         f"- {mapping}\n"
         f"{RULE_END}"
     )

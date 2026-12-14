@@ -8,3 +8,5 @@ chmod +x "$D/antigravity_ui/titan_mode_bridge.py" "$D/antigravity_ui/extra_media
 systemctl --user daemon-reload && systemctl --user enable --now titan-mode-bridge.service
 [ -f ~/.gemini/config/mcp_config.json ] || sed "s|\$HOME|$HOME|g" "$D/antigravity_ui/mcp_config.example.json" > ~/.gemini/config/mcp_config.json
 echo "[DONE] Orion V9 update installed. Add your HF Read token in ~/.gemini/config/mcp_config.json and restart Antigravity."
+chmod +x "$D/antigravity_ui/orion_web_gui.py" "$D/orion-gui.sh" 2>/dev/null || true
+bash "$D/orion-gui.sh"

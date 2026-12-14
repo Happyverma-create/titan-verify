@@ -4,6 +4,7 @@
 Adds a standalone **Claude Code UI BetterGravity plugin**, persistent `systemd` model/effort switching, updated reasoning & media tiers, and a **$0 local + cloud MCP media studio** to TITAN-VERIFY.
 
 ## What's New in Orion V9
+- **Orion V9 Setup Studio Web GUI (`./orion-gui.sh` -> `http://127.0.0.1:50889`):** Browser-based installer with **70 AI providers**, dynamic masked API-key paste & connection test boxes, **Top-10 curated model selectors** per mode with 1-click Auto-Pick, and 1-click plugin/bridge management.
 - **Standalone Claude Code UI Plugin (`plugins/claude-code-ui/`):** Dark workspace UI, centered single-line prompt bar, silent model dropdown, automatic startup sync, and native **Gemini 4 Hydrogen** effort switching (`Low` / `Medium` / `High` / `Max`).
 - **Persistent Mode Bridge (`antigravity_ui/titan_mode_bridge.py` + `systemd`):** Runs automatically on login at `127.0.0.1:50888`, syncs `~/.gemini/GEMINI.md` and `~/.titan-verify/active_mode.json`, and keeps the underlying Gemini 4 Hydrogen runtime separated from Standard/Base mode.
 - **Zero-Cost Media & Video MCP Stack:**
@@ -28,6 +29,8 @@ bash scripts/install-claude-code-plugin.sh
 - **Install full Orion V9 update (plugin + `systemd` bridge + MCP template):**
 ```bash
 bash install-orion-v9.sh
+# Launch the Web Setup GUI anytime:
+bash orion-gui.sh
 ```
 Then replace `YOUR_HF_TOKEN_HERE` in `~/.gemini/config/mcp_config.json` with a free Hugging Face **Read** token and restart Antigravity.
 
