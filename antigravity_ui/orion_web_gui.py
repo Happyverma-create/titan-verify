@@ -279,18 +279,14 @@ def default_mode_models() -> dict:
 
 
 def read_mode_models() -> dict:
-    base = default_mode_models()
     if MODE_MODELS_FILE.is_file():
         try:
             d = json.loads(MODE_MODELS_FILE.read_text(encoding="utf-8"))
-            if isinstance(d, dict):
-                for k, v in d.items():
-                    if k in base and isinstance(v, dict):
-                        base[k].update(v)
+            if isinstance(d, dict) and any(k in d for k in MODE_TOP10):
+                return d
         except (OSError, ValueError):
             pass
-    return base
-
+    return auto_pick_models(read_providers_store())
 
 def write_mode_models(data: dict):
     ensure_dirs()
@@ -418,56 +414,144 @@ def system_status() -> dict:
     }
 
 
-def auto_pick_models(store: dict) -> dict:
-    saved_ids = {
-        pid for pid, v in store.items()
-        if isinstance(v, dict) and ((v.get("api_key") and v.get("verified", True)) or (PROVIDER_MAP.get(pid, {}).get("style") == "local" and v.get("enabled")))
+MEDIA_ONLY_PROVIDERS = {"huggingface", "fal", "pollinations", "runway", "kling", "elevenlabs"}
+MODE_SLOT_LIMIT = {"intelligence": 10, "titan-max": 10, "titan-gpu": 3, "titan": 1, "base": 1}
+BAD_MODEL_TOKENS = ("embed", "whisper", "tts", "dall-e", "moderation", "transcribe", "rerank", "sora", "veo", "imagen", "audio", "speech", "realtime", "aqa", "bison")
+
+
+def discover_provider_models(pid: str, key: str, base_url: str) -> list:
+    meta = PROVIDER_MAP.get(pid)
+    if not meta or pid in MEDIA_ONLY_PROVIDERS:
+        return []
+    url = (base_url or meta["base"]).rstrip("/")
+    style = meta["style"]
+    hdrs = {"User-Agent": "Orion-V9-Studio/1.0"}
+    try:
+        if pid == "google_gemini":
+            req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models?key={key}", headers=hdrs)
+            data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
+            raw = [
+                "google/" + m["name"].replace("models/", "")
+                for m in data.get("models", [])
+                if "generateContent" in (m.get("supportedGenerationMethods") or [])
+            ]
+        elif style == "anthropic":
+            req = urllib.request.Request(f"{url}/models", headers={**hdrs, "x-api-key": key, "anthropic-version": "2023-06-01"})
+            data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
+            raw = ["anthropic/" + m["id"] for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
+        elif style in ("openai", "local"):
+            h = {**hdrs, "Authorization": f"Bearer {key}"} if key else hdrs
+            req = urllib.request.Request(f"{url}/models", headers=h)
+            data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
+            items = data.get("data", []) if isinstance(data, dict) else []
+            raw = []
+            for m in items:
+                mid = m.get("id") if isinstance(m, dict) else None
+                if not mid:
+                    continue
+                raw.append(mid if ("/" in mid or pid in ROUTER_PROVIDERS) else f"{pid}/{mid}")
+        else:
+            raw = []
+    except Exception:
+        raw = []
+    clean = []
+    for mid in raw:
+        low = mid.lower()
+        if any(t in low for t in BAD_MODEL_TOKENS):
+            continue
+        if mid not in clean:
+            clean.append(mid)
+    # Prioritize ranked models + free routes so large catalogs stay fast and relevant
+    ranked_ids = [m["id"] for m in RANKED_POOL]
+    top = [m for m in ranked_ids if m in clean]
+    rest = [m for m in clean if m not in top]
+    if pid in ROUTER_PROVIDERS:
+        free_m = [m for m in rest if m.endswith(":free")]
+        rest = free_m[:15] + [m for m in rest if m not in free_m][:25]
+    return (top + rest)[:40]
+
+
+def build_owned_models(store: dict) -> list:
+    llm_saved = {
+        pid: v for pid, v in store.items()
+        if pid not in MEDIA_ONLY_PROVIDERS and isinstance(v, dict) and ((v.get("api_key") and v.get("verified", True)) or (PROVIDER_MAP.get(pid, {}).get("style") == "local" and v.get("enabled")))
     }
+    if not llm_saved:
+        return []
+    saved_ids = set(llm_saved.keys())
     has_router = bool(saved_ids & ROUTER_PROVIDERS)
-    global_avail = [m["id"] for m in RANKED_POOL if (set(m["providers"]) & saved_ids) or (has_router and "openrouter" in m["providers"])]
+    owned, seen = [], set()
+    # 1. Ranked models backed by your saved providers (or confirmed in discovered lists)
+    for idx, m in enumerate(RANKED_POOL, 1):
+        direct = [p for p in m["providers"] if p in saved_ids]
+        via = direct or ([r for r in (saved_ids & ROUTER_PROVIDERS)] if (has_router and "openrouter" in m["providers"]) else [])
+        if via and m["id"] not in seen:
+            seen.add(m["id"])
+            owned.append({"id": m["id"], "name": m["name"], "provider": via[0], "providers": via, "rank": idx, "live": True})
+    # 2. Any extra real models discovered directly from your saved providers' /models APIs
+    for pid, entry in llm_saved.items():
+        pname = PROVIDER_MAP.get(pid, {}).get("name", pid)
+        for mid in (entry.get("models") or []):
+            if mid not in seen:
+                seen.add(mid)
+                owned.append({"id": mid, "name": mid.split("/")[-1], "provider": pid, "providers": [pid], "rank": 99, "live": True, "source": pname})
+    return owned
+
+
+def auto_pick_models(store: dict) -> dict:
+    owned = build_owned_models(store)
+    owned_ids = [m["id"] for m in owned]
     selected = {}
-    for mode, models in MODE_TOP10.items():
-        mode_avail = [m["id"] for m in models if (set(m["providers"]) & saved_ids) or (has_router and "openrouter" in m["providers"])]
+    for mode, top10 in MODE_TOP10.items():
+        limit = MODE_SLOT_LIMIT.get(mode, 1)
+        # Prefer mode-appropriate ordering strictly within owned_ids
+        mode_pref = [m["id"] for m in top10 if m["id"] in owned_ids]
         ordered = []
-        for mid in (mode_avail + global_avail):
+        for mid in (mode_pref + owned_ids):
             if mid not in ordered:
                 ordered.append(mid)
         if ordered:
-            active_10 = ordered[:10]
-            standby = ordered[10:]
+            active = ordered[:limit]
+            standby = ordered[limit:]
+            primary = active[0]
+            critics = active[1:]
         else:
-            active_10 = [m["id"] for m in models[:10]]
-            standby = [m["id"] for m in RANKED_POOL if m["id"] not in active_10]
+            active, standby, primary, critics = [], [], "native/gemini-4-hydrogen", []
         selected[mode] = {
-            "primary": active_10[0],
-            "critics": active_10[1:10] if mode in ("intelligence", "titan-max") else active_10[1:3],
-            "active_10": active_10,
+            "primary": primary,
+            "critics": critics,
+            "active_10": active,
             "standby": standby,
             "failed": [],
             "live_available": len(ordered),
+            "slot_limit": limit,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
     return selected
 
 
-def swap_failed_model(mode: str, failed_id: str, reason: str = "rate_limit_or_error") -> dict:
+def swap_failed_model(mode: str, failed_id: str, reason: str = "error_or_limit") -> dict:
     data = read_mode_models()
     entry = data.get(mode) or {}
-    active = list(entry.get("active_10") or [entry.get("primary", "")] + list(entry.get("critics") or []))
-    standby = list(entry.get("standby") or [m["id"] for m in RANKED_POOL if m["id"] not in active])
+    limit = MODE_SLOT_LIMIT.get(mode, 1)
+    active = list(entry.get("active_10") or ([] if entry.get("primary") == "native/gemini-4-hydrogen" else [entry.get("primary", "")]))
+    standby = list(entry.get("standby") or [])
     failed = list(entry.get("failed") or [])
     if not standby:
-        return {"ok": False, "message": "No standby (#11+) models remaining in pool.", "entry": entry}
+        return {"ok": False, "message": "No more backup models left in your saved API keys. Add another provider key in Tab 1.", "entry": entry}
     nxt = standby.pop(0)
     if failed_id in active:
         active[active.index(failed_id)] = nxt
+    elif active:
+        active[0] = nxt
     else:
-        active[-1] = nxt
+        active = [nxt]
+    active = active[:limit]
     failed.append({"model": failed_id, "replaced_by": nxt, "reason": reason, "at": datetime.now(timezone.utc).isoformat()})
-    entry.update({"active_10": active[:10], "standby": standby, "failed": failed[-20:], "primary": active[0], "critics": active[1:10]})
+    entry.update({"active_10": active, "standby": standby, "failed": failed[-20:], "primary": active[0], "critics": active[1:]})
     data[mode] = entry
     write_mode_models(data)
-    return {"ok": True, "message": f"Swapped {failed_id} -> {nxt} (next best available) & synced GEMINI.md.", "entry": entry}
+    return {"ok": True, "message": f"Failover: swapped {failed_id} -> {nxt} (from your saved API keys) & synced GEMINI.md.", "entry": entry}
 
 HTML_PAGE = r'''<!DOCTYPE html>
 <html lang="en">
@@ -830,57 +914,79 @@ function setModeTab(k) {
 
 function renderModePanel() {
   const meta = STATE.mode_meta[ACTIVE_MODE];
-  const models = STATE.mode_top10[ACTIVE_MODE];
-  const sel = STATE.mode_models[ACTIVE_MODE] || {primary: models[0].id, critics: []};
-  const savedSet = new Set(Object.keys(STATE.saved_providers || {}));
-  const hasRouter = ["openrouter","vercel_ai","portkey","litellm","requesty","helicone","unify","martian","edenai","aimlapi"].some(r => savedSet.has(r));
+  const owned = STATE.owned_models || [];
+  const ownedMap = Object.fromEntries(owned.map(m => [m.id, m]));
+  const sel = STATE.mode_models[ACTIVE_MODE] || {primary: "native/gemini-4-hydrogen", active_10: [], standby: [], critics: []};
+  const isRedTeam = (ACTIVE_MODE === "intelligence" || ACTIVE_MODE === "titan-max");
+  const isPro = (ACTIVE_MODE === "titan-gpu");
+  const slotLimit = isRedTeam ? 10 : (isPro ? 3 : 1);
+  const activeList = (sel.active_10 || []).filter(id => ownedMap[id]);
+  const standbyList = (sel.standby || []).filter(id => ownedMap[id]);
 
-  const rows = models.map(m => {
-    const directReady = m.providers.filter(p => savedSet.has(p));
-    const ready = directReady.length > 0 || (hasRouter && m.providers.includes("openrouter"));
+  const poolTitle = isRedTeam
+    ? `Red-Team Pool (${activeList.length}/10 from your API keys)`
+    : (isPro ? `Pro Ensemble (${activeList.length}/3 from your API keys — No 10-Model Red-Team)`
+             : `Direct Single-Model Mode (No Red-Team)`);
+
+  const poolHtml = owned.length === 0
+    ? `<div style="margin:12px 0;padding:12px;border:1px solid #6b4e16;border-radius:10px;background:#241c0e;font-size:13px;color:#fde68a">
+        <strong>No LLM API keys added yet.</strong> Using native <code>Gemini 4 Hydrogen</code>. Paste any LLM provider key in <strong>Tab 1</strong> and this mode will auto-select only models you actually have.
+      </div>`
+    : `<div style="margin:12px 0;padding:12px;border:1px solid #2e3340;border-radius:10px;background:#16181d">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+          <strong style="font-size:13px;color:var(--ok)">${poolTitle}</strong>
+          <span class="pill">Failover Backups (Your Keys): ${standbyList.length} ready</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+          ${activeList.map((id, i) => `<span class="pill" style="display:inline-flex;align-items:center;gap:6px">#${i+1} <code>${id}</code> <button class="btn" style="padding:1px 6px;font-size:11px" title="Failover to next working model from your keys" onclick="testFailover('${id}')">Failover</button></span>`).join("")}
+        </div>
+        <div style="font-size:12px;color:var(--muted)">Auto-failover queue if any active model errors or hits a limit: ${standbyList.length ? standbyList.slice(0, 6).map((id, i) => `<code>#${slotLimit+1+i} ${id}</code>`).join(" ") : "All available models from your saved keys are already active."}</div>
+      </div>`;
+
+  // Sort YOUR API-key models FIRST, then show unconfigured catalog models below
+  const catalog = STATE.mode_top10[ACTIVE_MODE] || [];
+  const catMap = Object.fromEntries(catalog.map(m => [m.id, m]));
+  const ownedRows = owned.map((m, idx) => {
+    const c = catMap[m.id] || {};
     const isPrim = sel.primary === m.id;
     const isCrit = (sel.critics || []).includes(m.id);
-    const provLabel = ready ? (directReady.length ? directReady.join(", ") : "via Router") : m.providers.slice(0, 3).join(", ");
     return `<tr>
-      <td class="rank">#${m.rank}</td>
-      <td><strong>${m.name}</strong><div style="font-size:11px;color:var(--muted)"><code>${m.id}</code></div></td>
+      <td class="rank">#${idx + 1}</td>
+      <td><strong>${c.name || m.name}</strong><div style="font-size:11px;color:var(--muted)"><code>${m.id}</code></div></td>
+      <td>${c.role || "Discovered from your API key"}</td>
+      <td>${c.ctx || "Auto"}</td>
+      <td><span class="badge ok">Your Key: ${m.providers.join(", ")}</span></td>
+      <td><input type="radio" name="primaryModel" ${isPrim ? 'checked' : ''} onchange="pickPrimary('${m.id}')"></td>
+      <td>${(isRedTeam || isPro) ? `<input type="checkbox" ${isCrit ? 'checked' : ''} onchange="toggleCritic('${m.id}', this.checked)">` : `<span style="color:var(--muted)">—</span>`}</td>
+    </tr>`;
+  });
+
+  const unownedRows = catalog.filter(m => !ownedMap[m.id]).map(m => `<tr style="opacity:.48">
+      <td>—</td>
+      <td>${m.name}<div style="font-size:11px;color:var(--muted)"><code>${m.id}</code></div></td>
       <td>${m.role}</td>
       <td>${m.ctx}</td>
-      <td><span class="badge ${ready ? 'ok' : ''}">${ready ? 'Ready (' + provLabel + ')' : provLabel}</span></td>
-      <td><input type="radio" name="primaryModel" ${isPrim ? 'checked' : ''} onchange="pickPrimary('${m.id}')"></td>
-      <td><input type="checkbox" ${isCrit ? 'checked' : ''} onchange="toggleCritic('${m.id}', this.checked)"></td>
-    </tr>`;
-  }).join("");
+      <td><span class="badge">No API Key (${m.providers.slice(0,2).join(", ")})</span></td>
+      <td>—</td>
+      <td>—</td>
+    </tr>`);
 
-  const active10 = sel.active_10 || models.map(m => m.id);
-  const standby = sel.standby || [];
-  const liveN = sel.live_available || 0;
-  const poolHtml = `
-    <div style="margin:12px 0;padding:12px;border:1px solid #2e3340;border-radius:10px;background:#16181d">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
-        <strong style="font-size:13px;color:var(--ok)">Live 10-Model Red-Team Pool (${liveN ? Math.min(liveN,10) + '/10 backed by your verified keys' : 'paste keys in Tab 1 to activate live pool'})</strong>
-        <span class="pill">Standby Overflow (#11+): ${standby.length} ready</span>
-      </div>
-      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
-        ${active10.map((id, i) => `<span class="pill" style="display:inline-flex;align-items:center;gap:6px">#${i+1} <code>${id}</code> <button class="btn" style="padding:1px 6px;font-size:11px" title="Simulate error/limit and swap with #11" onclick="testFailover('${id}')">Swap</button></span>`).join("")}
-      </div>
-      <div style="font-size:12px;color:var(--muted)">Next on deck if any model hits an error/rate limit: ${standby.length ? standby.slice(0, 5).map((id, i) => `<code>#${11+i} ${id}</code>`).join(" ") : "Add more provider keys (or OpenRouter) to populate #11+ overflow."}</div>
-    </div>`;
+  const sepRow = unownedRows.length ? `<tr><td colspan="7" style="background:#15171c;color:var(--muted);font-size:12px;font-weight:600">Other Top Models (Not Selected — Add Provider Key in Tab 1 to Unlock)</td></tr>` : "";
+
   document.getElementById("modeCard").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
       <div>
         <h2 style="margin:0;font-size:18px">${meta.label} — ${meta.tier}</h2>
         <div style="font-size:13px;color:var(--muted);margin-top:3px">${meta.desc}</div>
       </div>
-      <div class="pill accent">Primary: ${sel.primary}</div>
+      <div class="pill accent">Active Primary: ${sel.primary}</div>
     </div>
     ${poolHtml}
     <table>
-      <thead><tr><th>Rank</th><th>Model (Top 10)</th><th>Best Role</th><th>Context</th><th>Provider Status</th><th>Primary</th><th>Critic / Fallback</th></tr></thead>
-      <tbody>${rows}</tbody>
+      <thead><tr><th>Order</th><th>Model (Your API Keys Shown First)</th><th>Role</th><th>Context</th><th>Key Status</th><th>Primary</th><th>${(isRedTeam || isPro) ? 'Critic / Pool' : 'N/A'}</th></tr></thead>
+      <tbody>${ownedRows.join("")}${sepRow}${unownedRows.join("")}</tbody>
     </table>`;
 }
-
 async function testFailover(id) {
   const res = await api("/api/pool/failover", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({mode:ACTIVE_MODE, failed_model:id, reason:"manual_or_429_test"})});
   const msg = document.getElementById("modeMsg");
@@ -1028,6 +1134,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "mode_meta": MODE_META,
                 "mode_top10": MODE_TOP10,
                 "mode_models": read_mode_models(),
+                "owned_models": build_owned_models(raw_store),
                 "system": system_status(),
             })
         return self._json(404, {"error": "not found"})
@@ -1057,6 +1164,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "enabled": True,
                 "verified": bool(check["ok"]),
                 "verify_msg": check["message"],
+                "models": discover_provider_models(pid, new_key, base_url),
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
             write_providers_store(store)
@@ -1087,12 +1195,20 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if path == "/api/modes/autopick":
             store = read_providers_store()
+            changed = False
+            for pid, entry in store.items():
+                if pid not in MEDIA_ONLY_PROVIDERS and isinstance(entry, dict) and entry.get("api_key") and not entry.get("models"):
+                    entry["models"] = discover_provider_models(pid, entry["api_key"], entry.get("base_url", ""))
+                    changed = True
+            if changed:
+                write_providers_store(store)
             picked = auto_pick_models(store)
             write_mode_models(picked)
+            n_owned = len(build_owned_models(store))
             return self._json(200, {
                 "ok": True,
                 "mode_models": picked,
-                "message": "Auto-selected top available models for all 5 modes and synced to Antigravity.",
+                "message": f"Auto-picked strictly from your {n_owned} available API-key model(s) and synced GEMINI.md." if n_owned else "No LLM API keys found yet — set all modes to native Gemini 4 Hydrogen.",
             })
 
         if path == "/api/modes/save":
