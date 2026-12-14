@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import concurrent.futures
+import threading
 import json
 import sys
 import urllib.error
@@ -8,6 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import orion_web_gui as og
+
+_SWAP_LOCK = threading.Lock()
 
 TOOLS = [
     {
@@ -31,26 +34,27 @@ TOOLS = [
 ]
 
 
-def resolve_endpoint(mid: str, store: dict):
-    prefix = mid.split("/", 1)[0] if "/" in mid else ""
-    alias = {
-        "google": "google_gemini", "anthropic": "anthropic", "openai": "openai",
-        "xai": "xai", "deepseek": "deepseek", "mistral": "mistral",
-        "groq": "groq", "cerebras": "cerebras", "sambanova": "sambanova",
-        "nvidia_nim": "nvidia_nim", "together": "together", "fireworks": "fireworks",
-        "dashscope": "dashscope", "alibaba": "dashscope", "moonshot": "moonshot",
-        "zhipu": "zhipu", "minimax": "minimax", "cohere": "cohere", "local": "ollama",
-    }
-    pid = "openrouter" if (":free" in mid and "openrouter" in store) else alias.get(prefix, prefix)
+def resolve_endpoint(mid: str, store: dict, routes: dict = None):
+    og.get_all_providers()
+    pid = (routes or {}).get(mid)
+    if not pid or pid not in store:
+        for cand_pid, entry in store.items():
+            if isinstance(entry, dict) and mid in (entry.get("models") or []):
+                pid = cand_pid
+                break
+    if not pid or pid not in store:
+        prefix = mid.split("/", 1)[0] if "/" in mid else ""
+        alias = {"google": "google_gemini", "anthropic": "anthropic", "openai": "openai", "xai": "xai", "deepseek": "deepseek", "mistral": "mistral", "groq": "groq", "cerebras": "cerebras", "sambanova": "sambanova", "nvidia_nim": "nvidia_nim", "together": "together", "fireworks": "fireworks", "dashscope": "dashscope", "alibaba": "dashscope", "moonshot": "moonshot", "zhipu": "zhipu", "minimax": "minimax", "cohere": "cohere", "local": "ollama"}
+        pid = "openrouter" if (":free" in mid and "openrouter" in store) else alias.get(prefix, prefix)
     if pid not in store and "openrouter" in store:
         pid = "openrouter"
     entry = store.get(pid)
-    if not entry:
+    meta = og.PROVIDER_MAP.get(pid)
+    if not entry or not meta:
         return None, None, None
-    base = (entry.get("base_url") or og.PROVIDER_MAP[pid]["base"]).rstrip("/")
-    api_model = mid if pid in og.ROUTER_PROVIDERS else (mid.split("/", 1)[1] if "/" in mid else mid)
+    base = (entry.get("base_url") or meta["base"]).rstrip("/")
+    api_model = mid if (pid in og.ROUTER_PROVIDERS or pid in ("nvidia_nim", "groq")) else (mid.split("/", 1)[1] if mid.startswith(f"{pid}/") or mid.startswith("google/") else mid)
     return pid, base, (entry.get("api_key", ""), api_model)
-
 
 def call_model(mid: str, prompt: str, store: dict):
     pid, base, info = resolve_endpoint(mid, store)
@@ -61,14 +65,14 @@ def call_model(mid: str, prompt: str, store: dict):
     try:
         if og.PROVIDER_MAP[pid]["style"] == "anthropic":
             body = json.dumps({
-                "model": api_model, "max_tokens": 220, "system": sys_msg,
+                "model": api_model, "max_tokens": 1200, "system": sys_msg,
                 "messages": [{"role": "user", "content": prompt}],
             }).encode()
             hdrs = {"x-api-key": key, "anthropic-version": "2023-06-01", "Content-Type": "application/json"}
             u = f"{base}/messages"
         else:
             body = json.dumps({
-                "model": api_model, "max_tokens": 220, "temperature": 0.2,
+                "model": api_model, "max_tokens": 1200, "temperature": 0.2,
                 "messages": [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}],
             }).encode()
             hdrs = {"Content-Type": "application/json", "User-Agent": "Orion-V9-RedTeam/1.0"}
@@ -76,13 +80,13 @@ def call_model(mid: str, prompt: str, store: dict):
                 hdrs["Authorization"] = f"Bearer {key}"
             u = f"{base}/chat/completions"
         req = urllib.request.Request(u, data=body, headers=hdrs, method="POST")
-        with urllib.request.urlopen(req, timeout=25) as r:
+        with urllib.request.urlopen(req, timeout=40) as r:
             res = json.loads(r.read().decode("utf-8", errors="ignore"))
         if og.PROVIDER_MAP[pid]["style"] == "anthropic":
             txt = "".join(b.get("text", "") for b in res.get("content", []) if isinstance(b, dict))
         else:
-            txt = ((res.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-        return (True, txt.strip()[:500]) if txt.strip() else (False, "Empty response")
+            msg = (res.get("choices") or [{}])[0].get("message") or {}; txt = (msg.get("content") or msg.get("reasoning_content") or "").strip()
+        return (True, txt.strip()[:1500]) if txt.strip() else (False, "Empty response")
     except urllib.error.HTTPError as e:
         return False, f"HTTP {e.code}: {e.read().decode('utf-8', errors='ignore')[:120]}"
     except Exception as exc:
@@ -106,7 +110,8 @@ def run_redteam(args: dict) -> str:
             if ok:
                 results.append(f"### {mid}\n{out}")
             else:
-                sw = og.swap_failed_model(mode, mid, out)
+                with _SWAP_LOCK:
+                    sw = og.swap_failed_model(mode, mid, out)
                 if sw.get("ok"):
                     nxt = None
                     for item in reversed(sw["entry"].get("failed", [])):
