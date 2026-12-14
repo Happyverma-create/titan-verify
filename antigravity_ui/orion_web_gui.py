@@ -370,16 +370,56 @@ def restart_bridge_cross_platform() -> tuple:
 ULTRA_BANNER_FILE = TITAN_DIR / "ultra_banner.json"
 
 
+PFP_EXT_MAP = {"image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
+
+
+def find_pfp_file() -> Path:
+    for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+        p = TITAN_DIR / f"ultra_pfp{ext}"
+        if p.is_file():
+            return p
+    return None
+
+
 def read_ultra_banner() -> dict:
+    d = {"enabled": False, "name": "", "badge": "Ultra subscriber", "has_pfp": False, "pfp_url": ""}
     if ULTRA_BANNER_FILE.is_file():
         try:
-            d = json.loads(ULTRA_BANNER_FILE.read_text(encoding="utf-8"))
-            if isinstance(d, dict):
-                return d
+            loaded = json.loads(ULTRA_BANNER_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                d.update(loaded)
         except (OSError, ValueError):
             pass
-    return {"enabled": False, "name": "", "badge": "Ultra subscriber"}
+    pfp = find_pfp_file()
+    d["has_pfp"] = bool(pfp)
+    d["pfp_url"] = f"http://127.0.0.1:50888/ultra-pfp?t={int(pfp.stat().st_mtime)}" if pfp else ""
+    return d
 
+
+def save_pfp_data_url(data_url: str) -> str:
+    data_url = (data_url or "").strip()
+    if not data_url.startswith("data:") or ";base64," not in data_url:
+        return ""
+    header, b64 = data_url.split(";base64,", 1)
+    mime = header[5:].lower().strip()
+    ext = PFP_EXT_MAP.get(mime, ".png")
+    raw = base64.b64decode(b64, validate=False)
+    if not raw or len(raw) > 5 * 1024 * 1024:
+        return ""
+    for old_ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+        (TITAN_DIR / f"ultra_pfp{old_ext}").unlink(missing_ok=True)
+    dest = TITAN_DIR / f"ultra_pfp{ext}"
+    secure_write_bytes(dest, raw)
+    return str(dest)
+
+
+def secure_write_bytes(path: Path, data: bytes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(data)
+    if os.name != "nt":
+        os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)
+    tmp.replace(path)
 
 def build_ultra_plugin_js(name: str, badge: str) -> str:
     safe_name = json.dumps(name)
@@ -496,13 +536,16 @@ def build_ultra_plugin_js(name: str, badge: str) -> str:
 """
 
 
-def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber") -> dict:
+def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber", pfp_data_url: str = "") -> dict:
     name = (name or "").strip()
     badge = (badge or "Ultra subscriber").strip()
     if not name:
         return {"ok": False, "message": "Enter your name first."}
     ensure_dirs()
-    cfg = {"enabled": True, "name": name, "badge": badge, "updated_at": datetime.now(timezone.utc).isoformat()}
+    if pfp_data_url:
+        save_pfp_data_url(pfp_data_url)
+    pfp = find_pfp_file()
+    cfg = {"enabled": True, "name": name, "badge": badge, "has_pfp": bool(pfp), "pfp_url": f"http://127.0.0.1:50888/ultra-pfp?t={int(pfp.stat().st_mtime)}" if pfp else "", "updated_at": datetime.now(timezone.utc).isoformat()}
     ULTRA_BANNER_FILE.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     manifest = {
         "name": "orion-ultra-banner",
@@ -526,6 +569,8 @@ def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber") -> d
 
 def remove_ultra_banner_plugin() -> dict:
     ULTRA_BANNER_FILE.unlink(missing_ok=True)
+    for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+        (TITAN_DIR / f"ultra_pfp{ext}").unlink(missing_ok=True)
     for dst in (get_bettergravity_dir() / "plugins" / "orion-ultra-banner", HOME / ".config/BetterGravity/plugins/orion-ultra-banner"):
         if dst.exists():
             shutil.rmtree(dst, ignore_errors=True)
@@ -1301,6 +1346,13 @@ a{color:var(--accent2);text-decoration:none}
           <label>Your Display Name</label>
           <input id="ubName" type="text" placeholder="e.g. Ayushman Singh" oninput="renderUltraPreview()">
         </div>
+        <div class="field" style="margin-bottom:8px">
+          <label>Profile Picture (PFP — PNG/JPG/WEBP)</label>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <label class="btn" style="margin:0;cursor:pointer">Choose PFP Image<input id="ubPfpFile" type="file" accept="image/*" style="display:none" onchange="handlePfpSelect(this)"></label>
+            <span id="ubPfpName" style="font-size:12px;color:var(--muted)">No custom PFP selected (initials fallback)</span>
+          </div>
+        </div>
         <div class="field" style="margin-bottom:10px">
           <label>Badge Text</label>
           <input id="ubBadge" type="text" value="Ultra subscriber" oninput="renderUltraPreview()">
@@ -1708,27 +1760,49 @@ async function saveModes() {
   await loadState();
 }
 
+let UB_PFP_DATA = "";
+let UB_PFP_URL = "";
+
+function handlePfpSelect(inp) {
+  const f = inp.files && inp.files[0];
+  if (!f) return;
+  document.getElementById("ubPfpName").textContent = f.name;
+  const reader = new FileReader();
+  reader.onload = () => {
+    UB_PFP_DATA = String(reader.result || "");
+    UB_PFP_URL = UB_PFP_DATA;
+    renderUltraPreview();
+  };
+  reader.readAsDataURL(f);
+  inp.value = "";
+}
+
 function renderUltraPreview() {
   const name = (document.getElementById("ubName")?.value || "").trim() || "Your Name";
   const badge = (document.getElementById("ubBadge")?.value || "").trim() || "Ultra subscriber";
   const init = name.split(/\s+/).map(w => w[0] || "").join("").slice(0, 2).toUpperCase() || "U";
+  const imgSrc = UB_PFP_URL || "";
+  const avHtml = imgSrc
+    ? `<img src="${imgSrc}" alt="" style="width:28px;height:28px;border-radius:8px;object-fit:cover;flex-shrink:0">`
+    : `<div style="width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,#d97757,#f59e0b);color:#141210;font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center;flex-shrink:0">${init}</div>`;
   const el = document.getElementById("ubPreview");
   if (!el) return;
   el.innerHTML = `<div style="padding:10px 11px;border-radius:11px;background:linear-gradient(135deg,rgba(217,119,87,.16),rgba(30,28,32,.95));border:1px solid rgba(217,119,87,.55);display:flex;align-items:center;gap:9px">
-    <div style="width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,#d97757,#f59e0b);color:#141210;font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center">${init}</div>
+    ${avHtml}
     <div><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><strong style="font-size:13px">${name}</strong><span style="font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:linear-gradient(90deg,#d97757,#e89b6c);color:#161311">${badge}</span></div><div style="font-size:10.5px;color:#c8a293;margin-top:2px">Claude Code Ultra</div></div>
   </div>`;
 }
 
 async function saveUltraBanner() {
   const msg = document.getElementById("instMsg");
-  msg.className = "status-msg"; msg.textContent = "Installing Ultra sidebar banner...";
+  msg.className = "status-msg"; msg.textContent = "Saving PFP & installing Ultra sidebar banner...";
   const res = await api("/api/ultra-banner/save", {
     method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({name: document.getElementById("ubName").value, badge: document.getElementById("ubBadge").value})
+    body: JSON.stringify({name: document.getElementById("ubName").value, badge: document.getElementById("ubBadge").value, pfp_data_url: UB_PFP_DATA})
   });
   msg.className = "status-msg " + (res.ok ? "ok" : "err");
   msg.textContent = res.message;
+  UB_PFP_DATA = "";
   await loadState();
 }
 
@@ -1736,6 +1810,8 @@ async function removeUltraBanner() {
   const msg = document.getElementById("instMsg");
   const res = await api("/api/ultra-banner/delete", {method: "POST"});
   msg.className = "status-msg ok"; msg.textContent = res.message;
+  UB_PFP_DATA = ""; UB_PFP_URL = "";
+  if (document.getElementById("ubPfpName")) document.getElementById("ubPfpName").textContent = "No custom PFP selected (initials fallback)";
   await loadState();
 }
 
@@ -1750,6 +1826,7 @@ function renderInstaller() {
   const ub = STATE.ultra_banner || {};
   if (document.getElementById("ubName") && !document.getElementById("ubName").value && ub.name) document.getElementById("ubName").value = ub.name;
   if (document.getElementById("ubBadge") && ub.badge) document.getElementById("ubBadge").value = ub.badge;
+  if (!UB_PFP_DATA && ub.pfp_url) { UB_PFP_URL = ub.pfp_url; if (document.getElementById("ubPfpName")) document.getElementById("ubPfpName").textContent = "Custom PFP active"; }
   renderUltraPreview();
   document.getElementById("stMcp").innerHTML =
     'MCP Servers: ' + ((s.mcp_servers && s.mcp_servers.length) ? s.mcp_servers.map(x => `<code>${x}</code>`).join(" ") : 'none');
@@ -2028,7 +2105,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "message": "Saved & synced active Red-Team pool and failover queue to GEMINI.md."})
 
         if path == "/api/ultra-banner/save":
-            return self._json(200, install_ultra_banner_plugin(str(body.get("name", "")), str(body.get("badge", "Ultra subscriber"))))
+            return self._json(200, install_ultra_banner_plugin(str(body.get("name", "")), str(body.get("badge", "Ultra subscriber")), str(body.get("pfp_data_url", ""))))
 
         if path == "/api/ultra-banner/delete":
             return self._json(200, remove_ultra_banner_plugin())

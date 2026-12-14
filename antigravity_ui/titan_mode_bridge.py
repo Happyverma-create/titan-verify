@@ -182,6 +182,22 @@ class ModeHandler(BaseHTTPRequestHandler):
                 except (OSError, ValueError):
                     pass
             return self._send_json(200, {"enabled": False, "name": "", "badge": "Ultra subscriber"})
+        if u.path == "/ultra-pfp":
+            tdir = Path.home() / ".titan-verify"
+            mime_map = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
+            for ext, mtype in mime_map.items():
+                fp = tdir / f"ultra_pfp{ext}"
+                if fp.is_file():
+                    raw = fp.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", mtype)
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.send_header("Cache-Control", "no-store")
+                    self._cors()
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+            return self._send_json(404, {"error": "no pfp"})
         if u.path == "/set":
             qs, cur = parse_qs(u.query), read_state()
             mode = qs.get("mode", [str(cur.get("mode", "intelligence"))])[0].strip().lower()
