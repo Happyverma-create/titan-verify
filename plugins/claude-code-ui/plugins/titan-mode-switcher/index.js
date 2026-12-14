@@ -1608,3 +1608,107 @@
     plugin.onDispose(dispose);
   }
 })();
+
+/* ORION_ULTRA_BANNER_START */
+(function () {
+  const BANNER_ID = "orion-claude-ultra-banner";
+  const URL = "http://127.0.0.1:50888/ultra-banner";
+  let cfg = { enabled: false, name: "", badge: "Ultra subscriber" };
+
+  function injectStyle() {
+    if (document.getElementById(BANNER_ID + "-style")) return;
+    const st = document.createElement("style");
+    st.id = BANNER_ID + "-style";
+    st.textContent = `
+      #${BANNER_ID} {
+        margin: 8px 10px 10px 10px; padding: 9px 10px; border-radius: 11px;
+        background: linear-gradient(135deg, rgba(217,119,87,0.18), rgba(26,25,29,0.96));
+        border: 1px solid rgba(217,119,87,0.6); box-shadow: 0 2px 10px rgba(0,0,0,0.3);
+        display: flex; align-items: center; gap: 9px;
+        font-family: Inter, system-ui, -apple-system, sans-serif; user-select: none; flex-shrink: 0;
+      }
+      #${BANNER_ID} .ou-av {
+        width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0;
+        background: linear-gradient(135deg, #d97757, #f59e0b); color: #141210;
+        font-weight: 800; font-size: 12px; display: flex; align-items: center; justify-content: center;
+      }
+      #${BANNER_ID} .ou-meta { min-width: 0; flex: 1; }
+      #${BANNER_ID} .ou-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      #${BANNER_ID} .ou-name {
+        color: #f3f4f6; font-size: 12.5px; font-weight: 700;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 115px;
+      }
+      #${BANNER_ID} .ou-pill {
+        font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+        background: linear-gradient(90deg, #d97757, #e89b6c); color: #161311; white-space: nowrap;
+      }
+      #${BANNER_ID} .ou-sub { color: #d6a997; font-size: 10.5px; margin-top: 2px; font-weight: 500; }
+    `;
+    document.head.appendChild(st);
+  }
+
+  function findSettingsAnchor() {
+    const nodes = Array.from(document.querySelectorAll("button, a, div, span"));
+    return nodes.find(el => {
+      const t = (el.textContent || "").trim();
+      if (t !== "Settings") return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 20 && r.height > 10 && r.left < 120;
+    }) || null;
+  }
+
+  function renderBanner() {
+    const existing = document.getElementById(BANNER_ID);
+    if (!cfg.enabled || !cfg.name) {
+      if (existing) existing.remove();
+      return;
+    }
+    injectStyle();
+    const init = cfg.name.split(/\s+/).map(w => w[0] || "").join("").slice(0, 2).toUpperCase() || "U";
+    const html = `
+      <div class="ou-av">${init}</div>
+      <div class="ou-meta">
+        <div class="ou-row">
+          <span class="ou-name" title="${cfg.name}">${cfg.name}</span>
+          <span class="ou-pill">${cfg.badge || "Ultra subscriber"}</span>
+        </div>
+        <div class="ou-sub">Claude Code Ultra</div>
+      </div>`;
+    if (existing) {
+      if (existing.dataset.key !== cfg.name + "|" + cfg.badge) {
+        existing.innerHTML = html;
+        existing.dataset.key = cfg.name + "|" + cfg.badge;
+      }
+      return;
+    }
+    const card = document.createElement("div");
+    card.id = BANNER_ID;
+    card.dataset.key = cfg.name + "|" + cfg.badge;
+    card.innerHTML = html;
+
+    const anchor = findSettingsAnchor();
+    if (anchor && anchor.parentElement) {
+      const target = anchor.closest("button, a") || anchor;
+      target.parentElement.insertBefore(card, target);
+    } else {
+      card.style.position = "fixed";
+      card.style.left = "10px";
+      card.style.bottom = "46px";
+      card.style.width = "215px";
+      card.style.zIndex = "9999";
+      document.body.appendChild(card);
+    }
+  }
+
+  async function poll() {
+    try {
+      const r = await fetch(URL, { cache: "no-store" });
+      if (r.ok) cfg = await r.json();
+    } catch (_) {}
+    renderBanner();
+  }
+
+  setTimeout(poll, 700);
+  setInterval(poll, 4000);
+})();
+/* ORION_ULTRA_BANNER_END */

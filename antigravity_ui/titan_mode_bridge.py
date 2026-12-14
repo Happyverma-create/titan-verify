@@ -174,6 +174,14 @@ class ModeHandler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == "/mode":
             return self._send_json(200, read_state())
+        if u.path == "/ultra-banner":
+            uf = Path.home() / ".titan-verify" / "ultra_banner.json"
+            if uf.is_file():
+                try:
+                    return self._send_json(200, json.loads(uf.read_text(encoding="utf-8")))
+                except (OSError, ValueError):
+                    pass
+            return self._send_json(200, {"enabled": False, "name": "", "badge": "Ultra subscriber"})
         if u.path == "/set":
             qs, cur = parse_qs(u.query), read_state()
             mode = qs.get("mode", [str(cur.get("mode", "intelligence"))])[0].strip().lower()
