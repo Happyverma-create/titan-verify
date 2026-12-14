@@ -529,7 +529,40 @@ def system_status() -> dict:
 
 MEDIA_ONLY_PROVIDERS = {"huggingface", "fal", "pollinations", "runway", "kling", "elevenlabs"}
 MODE_SLOT_LIMIT = {"intelligence": 10, "titan-max": 10, "titan-gpu": 3, "titan": 1, "base": 1}
-BAD_MODEL_TOKENS = ("embed", "whisper", "tts", "dall-e", "moderation", "transcribe", "rerank", "sora", "veo", "imagen", "audio", "speech", "realtime", "aqa", "bison")
+BAD_MODEL_TOKENS = ("embed", "whisper", "tts", "dall-e", "moderation", "transcribe", "rerank", "sora", "veo", "imagen", "audio", "speech", "realtime", "aqa", "bison", "decider", "guard", "ocr")
+FREE_QUALITY_HINTS = ("muse", "nemotron", "deepseek", "qwen", "gemma", "llama", "mistral", "kimi", "glm", "minimax", "gpt-oss", "coder", "devstral", "hermes", "r1", "thinking", "ultra", "super")
+_OR_TIER_CACHE = {}
+
+
+def openrouter_has_paid_credits(key: str) -> bool:
+    key = (key or "").strip()
+    if not key:
+        return False
+    if key in _OR_TIER_CACHE:
+        return _OR_TIER_CACHE[key]
+    hdrs = {"Authorization": f"Bearer {key}", "User-Agent": "Orion-V9-Studio/1.0"}
+    paid = False
+    try:
+        r1 = urllib.request.urlopen(urllib.request.Request("https://openrouter.ai/api/v1/auth/key", headers=hdrs), timeout=6)
+        d1 = json.loads(r1.read().decode("utf-8", errors="ignore")).get("data") or {}
+        if d1.get("is_free_tier") is False:
+            paid = True
+            rem = d1.get("limit_remaining")
+            if rem is not None and float(rem) <= 0.005:
+                paid = False
+    except Exception:
+        pass
+    if paid:
+        try:
+            r2 = urllib.request.urlopen(urllib.request.Request("https://openrouter.ai/api/v1/credits", headers=hdrs), timeout=6)
+            d2 = json.loads(r2.read().decode("utf-8", errors="ignore")).get("data") or {}
+            bal = float(d2.get("total_credits", 0) or 0) - float(d2.get("total_usage", 0) or 0)
+            if bal <= 0.005:
+                paid = False
+        except Exception:
+            pass
+    _OR_TIER_CACHE[key] = paid
+    return paid
 
 
 def discover_provider_models(pid: str, key: str, base_url: str) -> list:
@@ -540,14 +573,37 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list:
     style = meta["style"]
     hdrs = {"User-Agent": "Orion-V9-Studio/1.0"}
     try:
+        if pid == "openrouter":
+            paid = openrouter_has_paid_credits(key)
+            req = urllib.request.Request("https://openrouter.ai/api/v1/models", headers={**hdrs, "Authorization": f"Bearer {key}"})
+            items = json.loads(urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore")).get("data", [])
+            scored = []
+            for m in items:
+                if not isinstance(m, dict) or not m.get("id"):
+                    continue
+                mid = str(m["id"])
+                low = mid.lower()
+                if mid == "openrouter/free" or any(t in low for t in BAD_MODEL_TOKENS):
+                    continue
+                pr = m.get("pricing") or {}
+                try:
+                    p_in = float(pr.get("prompt", "1") or 1)
+                    p_out = float(pr.get("completion", "1") or 1)
+                    p_req = float(pr.get("request", "0") or 0)
+                except (ValueError, TypeError):
+                    continue
+                is_free = (p_in == 0.0 and p_out == 0.0 and p_req == 0.0)
+                if not paid and not is_free:
+                    continue
+                ctx = int(m.get("context_length") or 0)
+                hint = sum(1 for h in FREE_QUALITY_HINTS if h in low)
+                scored.append((1 if is_free else 0, hint, ctx, mid))
+            scored.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3]))
+            return [x[3] for x in scored[:45]]
         if pid == "google_gemini":
             req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models?key={key}", headers=hdrs)
             data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
-            raw = [
-                "google/" + m["name"].replace("models/", "")
-                for m in data.get("models", [])
-                if "generateContent" in (m.get("supportedGenerationMethods") or [])
-            ]
+            raw = ["google/" + m["name"].replace("models/", "") for m in data.get("models", []) if "generateContent" in (m.get("supportedGenerationMethods") or [])]
         elif style == "anthropic":
             req = urllib.request.Request(f"{url}/models", headers={**hdrs, "x-api-key": key, "anthropic-version": "2023-06-01"})
             data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
@@ -556,32 +612,16 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list:
             h = {**hdrs, "Authorization": f"Bearer {key}"} if key else hdrs
             req = urllib.request.Request(f"{url}/models", headers=h)
             data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
-            items = data.get("data", []) if isinstance(data, dict) else []
-            raw = []
-            for m in items:
-                mid = m.get("id") if isinstance(m, dict) else None
-                if not mid:
-                    continue
-                raw.append(mid if ("/" in mid or pid in ROUTER_PROVIDERS) else f"{pid}/{mid}")
+            raw = [m["id"] if ("/" in m["id"] or pid in ROUTER_PROVIDERS) else f"{pid}/{m['id']}" for m in (data.get("data", []) if isinstance(data, dict) else []) if isinstance(m, dict) and m.get("id")]
         else:
             raw = []
     except Exception:
         raw = []
     clean = []
     for mid in raw:
-        low = mid.lower()
-        if any(t in low for t in BAD_MODEL_TOKENS):
-            continue
-        if mid not in clean:
+        if not any(t in mid.lower() for t in BAD_MODEL_TOKENS) and mid not in clean:
             clean.append(mid)
-    # Prioritize ranked models + free routes so large catalogs stay fast and relevant
-    ranked_ids = [m["id"] for m in RANKED_POOL]
-    top = [m for m in ranked_ids if m in clean]
-    rest = [m for m in clean if m not in top]
-    if pid in ROUTER_PROVIDERS:
-        free_m = [m for m in rest if m.endswith(":free")]
-        rest = free_m[:15] + [m for m in rest if m not in free_m][:25]
-    return (top + rest)[:40]
+    return clean[:40]
 
 
 def build_owned_models(store: dict) -> list:
@@ -592,24 +632,24 @@ def build_owned_models(store: dict) -> list:
     if not llm_saved:
         return []
     saved_ids = set(llm_saved.keys())
-    has_router = bool(saved_ids & ROUTER_PROVIDERS)
+    or_paid = openrouter_has_paid_credits(llm_saved["openrouter"].get("api_key", "")) if "openrouter" in llm_saved else False
+    paid_routers = {r for r in (saved_ids & ROUTER_PROVIDERS) if r != "openrouter" or or_paid}
     owned, seen = [], set()
-    # 1. Ranked models backed by your saved providers (or confirmed in discovered lists)
+    # 1. Ranked models ONLY if backed by a direct provider key OR a paid router with credits
     for idx, m in enumerate(RANKED_POOL, 1):
-        direct = [p for p in m["providers"] if p in saved_ids]
-        via = direct or ([r for r in (saved_ids & ROUTER_PROVIDERS)] if (has_router and "openrouter" in m["providers"]) else [])
+        direct = [p for p in m["providers"] if p in saved_ids and p != "openrouter"]
+        via = direct or (sorted(paid_routers) if (paid_routers and "openrouter" in m["providers"]) else [])
         if via and m["id"] not in seen:
             seen.add(m["id"])
             owned.append({"id": m["id"], "name": m["name"], "provider": via[0], "providers": via, "rank": idx, "live": True})
-    # 2. Any extra real models discovered directly from your saved providers' /models APIs
+    # 2. Live discovered accessible models (e.g., OpenRouter $0 :free models, Gemini/Groq/Ollama models)
     for pid, entry in llm_saved.items():
-        pname = PROVIDER_MAP.get(pid, {}).get("name", pid)
+        tag = "openrouter (FREE $0)" if (pid == "openrouter" and not or_paid) else pid
         for mid in (entry.get("models") or []):
             if mid not in seen:
                 seen.add(mid)
-                owned.append({"id": mid, "name": mid.split("/")[-1], "provider": pid, "providers": [pid], "rank": 99, "live": True, "source": pname})
+                owned.append({"id": mid, "name": mid.split("/")[-1], "provider": pid, "providers": [tag], "rank": 50, "live": True})
     return owned
-
 
 def auto_pick_models(store: dict) -> dict:
     owned = build_owned_models(store)

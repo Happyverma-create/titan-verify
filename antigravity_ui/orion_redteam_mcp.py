@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+import concurrent.futures, json, sys, urllib.error, urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import orion_web_gui as og
+
+TOOLS = [
+    {
+        "name": "redteam_status",
+        "description": "Show active accessible (free/owned) Red-Team models, standby #11+ failover queue, and provider tier.",
+        "inputSchema": {"type": "object", "properties": {}}
+    },
+    {
+        "name": "run_redteam",
+        "description": "Run parallel Red-Team adversarial review across up to 10 accessible API-key models, automatically failing over to #11+ standby models on 429/error.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "Task, spec, code, or diff for the Red-Team panel to critique."},
+                "mode": {"type": "string", "default": "intelligence"},
+                "max_models": {"type": "integer", "default": 10}
+            },
+            "required": ["prompt"]
+        }
+    }
+]
+
+
+def resolve_endpoint(mid: str, store: dict):
+    prefix = mid.split("/", 1)[0] if "/" in mid else ""
+    alias = {"google": "google_gemini", "anthropic": "anthropic", "openai": "openai", "xai": "xai", "deepseek": "deepseek", "mistral": "mistral", "groq": "groq", "cerebras": "cerebras", "together": "together", "fireworks": "fireworks", "dashscope": "dashscope", "alibaba": "dashscope", "moonshot": "moonshot", "zhipu": "zhipu", "minimax": "minimax", "cohere": "cohere", "local": "ollama"}
+    pid = "openrouter" if (":free" in mid and "openrouter" in store) else alias.get(prefix, prefix)
+    if pid not in store and "openrouter" in store:
+        pid = "openrouter"
+    entry = store.get(pid)
+    if not entry:
+        return None, None, None
+    base = (entry.get("base_url") or og.PROVIDER_MAP[pid]["base"]).rstrip("/")
+    api_model = mid if pid in og.ROUTER_PROVIDERS else (mid.split("/", 1)[1] if "/" in mid else mid)
+    return pid, base, (entry.get("api_key", ""), api_model)
+
+
+def call_model(mid: str, prompt: str, store: dict):
+    pid, base, info = resolve_endpoint(mid, store)
+    if not pid:
+        return False, "No saved API key for model"
+    key, api_model = info
+    sys_msg = "You are a strict Red-Team reviewer. List concrete bugs, security flaws, edge cases, or say PASS concisely (max 120 words)."
+    try:
+        if og.PROVIDER_MAP[pid]["style"] == "anthropic":
+            body = json.dumps({"model": api_model, "max_tokens": 220, "system": sys_msg, "messages": [{"role": "user", "content": prompt}]}).encode()
+            hdrs = {"x-api-key": key, "anthropic-version": "2023-06-01", "Content-Type": "application/json"}
+            u = f"{base}/messages"
+        else:
+            body = json.dumps({"model": api_model, "max_tokens": 220, "temperature": 0.2, "messages": [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}]}).encode()
+            hdrs = {"Content-Type": "application/json", "User-Agent": "Orion-V9-RedTeam/1.0"}
+            if key:
+                hdrs["Authorization"] = f"Bearer {key}"
+            u = f"{base}/chat/completions"
+        req = urllib.request.Request(u, data=body, headers=hdrs, method="POST")
+        with urllib.request.urlopen(req, timeout=25) as r:
+            res = json.loads(r.read().decode("utf-8", errors="ignore"))
+        if og.PROVIDER_MAP[pid]["style"] == "anthropic":
+            txt = "".join(b.get("text", "") for b in res.get("content", []) if isinstance(b, dict))
+        else:
+            txt = ((res.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        return (True, txt.strip()[:500]) if txt.strip() else (False, "Empty response")
+    except urllib.error.HTTPError as e:
+        return False, f"HTTP {e.code}: {e.read().decode('utf-8', errors='ignore')[:120]}"
+    except Exception as exc:
+        return False, str(exc)[:120]
+
+
+def run_redteam(args: dict) -> str:
+    prompt = args["prompt"]
+    mode = args.get("mode", "intelligence")
+    max_m = max(1, min(10, int(args.get("max_models", 10))))
+    store = og.read_providers_store(include_env=True)
+    mm = og.read_mode_models().get(mode) or {}
+    active = [m for m in (mm.get("active_10") or []) if m and m != "native/gemini-4-hydrogen"][:max_m]
+    if not active:
+        return "No external LLM API keys/free models available yet. Add a free OpenRouter, Gemini, Groq, or Ollama key in http://127.0.0.1:50889."
+    results, swaps = [], []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(5, len(active))) as ex:
+        futs = {ex.submit(call_model, m, prompt, store): m for m in active}
+        for fut, mid in futs.items():
+            ok, out = fut.result()
+            if ok:
+                results.append(f"### {mid}
+{out}")
+            else:
+                sw = og.swap_failed_model(mode, mid, out)
+                if sw.get("ok"):
+                    nxt = sw["entry"]["active_10"][-1] if mid not in sw["entry"]["active_10"] else mid
+                    for item in reversed(sw["entry"].get("failed", [])):
+                        if item.get("model") == mid:
+                            nxt = item.get("replaced_by", nxt)
+                            break
+                    ok2, out2 = call_model(nxt, prompt, store)
+                    swaps.append(f"{mid} ({out}) -> {nxt} ({'OK' if ok2 else out2})")
+                    if ok2:
+                        results.append(f"### {nxt} (Failover from {mid})
+{out2}")
+                else:
+                    swaps.append(f"{mid} failed ({out}); no standby left")
+    header = f"Red-Team completed: {len(results)}/{len(active)} models responded."
+    if swaps:
+        header += "
+Auto-Failovers (#11+):
+- " + "
+- ".join(swaps)
+    return header + "
+
+" + ("
+
+".join(results) if results else "All models failed or hit rate limits.")
+
+
+def status_text() -> str:
+    store = og.read_providers_store(include_env=True)
+    mm = og.read_mode_models()
+    or_paid = og.openrouter_has_paid_credits(store["openrouter"]["api_key"]) if "openrouter" in store else None
+    lines = [f"OpenRouter Tier: {'Paid Credits' if or_paid else ('Free Tier ($0 :free models only)' if or_paid is False else 'Not configured')}"]
+    for m in ("intelligence", "titan-max"):
+        e = mm.get(m) or {}
+        lines.append(f"{m}: active({len(e.get('active_10', []))})={e.get('active_10', [])} | standby({len(e.get('standby', []))})={e.get('standby', [])[:5]}")
+    return "
+".join(lines)
+
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid, method = req.get("id"), req.get("method")
+    if method == "initialize":
+        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "orion-redteam", "version": "1.0.0"}}
+    elif method == "tools/list":
+        res = {"tools": TOOLS}
+    elif method == "tools/call":
+        p = req.get("params", {})
+        txt = status_text() if p.get("name") == "redteam_status" else run_redteam(p.get("arguments", {}))
+        res = {"content": [{"type": "text", "text": txt}]}
+    elif rid is None:
+        continue
+    else:
+        res = {}
+    if rid is not None:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}) + "
+")
+        sys.stdout.flush()
