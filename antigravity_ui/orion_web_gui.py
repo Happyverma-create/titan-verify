@@ -110,6 +110,33 @@ PROVIDERS = [
 ]
 
 PROVIDER_MAP = {p["id"]: p for p in PROVIDERS}
+CUSTOM_PROVIDERS_FILE = TITAN_DIR / "custom_providers.json"
+
+
+def load_custom_providers() -> list:
+    if not CUSTOM_PROVIDERS_FILE.is_file():
+        return []
+    try:
+        data = json.loads(CUSTOM_PROVIDERS_FILE.read_text(encoding="utf-8"))
+        return [p for p in data if isinstance(p, dict) and p.get("id")] if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save_custom_providers(items: list):
+    ensure_dirs()
+    tmp = CUSTOM_PROVIDERS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(CUSTOM_PROVIDERS_FILE)
+
+
+def get_all_providers() -> list:
+    custom = load_custom_providers()
+    all_p = list(PROVIDERS) + custom
+    PROVIDER_MAP.clear()
+    for p in all_p:
+        PROVIDER_MAP[p["id"]] = p
+    return all_p
 
 ROUTER_PROVIDERS = {"openrouter", "vercel_ai", "portkey", "litellm", "requesty", "helicone", "unify", "martian", "edenai", "aimlapi"}
 
@@ -253,6 +280,7 @@ def write_discovered_cache(cache: dict):
 
 
 def detect_env_providers() -> dict:
+    get_all_providers()
     # Collect env vars from live process.env + local .env/shell profiles (never modifies them)
     vals, origins = {}, {}
     sources = [
@@ -392,14 +420,24 @@ def default_mode_models() -> dict:
 
 
 def read_mode_models() -> dict:
+    store = read_providers_store(include_env=True)
+    owned_ids = {m["id"] for m in build_owned_models(store)}
     if MODE_MODELS_FILE.is_file():
         try:
             d = json.loads(MODE_MODELS_FILE.read_text(encoding="utf-8"))
             if isinstance(d, dict) and any(k in d for k in MODE_TOP10):
+                # Heal if Save wiped active_10 or if stale paid models remain
+                if owned_ids:
+                    intel = d.get("intelligence") or {}
+                    a10 = [m for m in (intel.get("active_10") or []) if m in owned_ids]
+                    if not a10:
+                        healed = auto_pick_models(store)
+                        write_mode_models(healed)
+                        return healed
                 return d
         except (OSError, ValueError):
             pass
-    return auto_pick_models(read_providers_store())
+    return auto_pick_models(store)
 
 def write_mode_models(data: dict):
     ensure_dirs()
@@ -529,8 +567,31 @@ def system_status() -> dict:
 
 MEDIA_ONLY_PROVIDERS = {"huggingface", "fal", "pollinations", "runway", "kling", "elevenlabs"}
 MODE_SLOT_LIMIT = {"intelligence": 10, "titan-max": 10, "titan-gpu": 3, "titan": 1, "base": 1}
-BAD_MODEL_TOKENS = ("embed", "whisper", "tts", "dall-e", "moderation", "transcribe", "rerank", "sora", "veo", "imagen", "audio", "speech", "realtime", "aqa", "bison", "decider", "guard", "ocr")
-FREE_QUALITY_HINTS = ("nemotron", "gemma", "flint", "deepseek", "qwen", "llama", "mistral", "kimi", "glm", "minimax", "gpt-oss", "coder", "devstral", "hermes", "r1", "thinking", "ultra", "super", "70b", "120b", "31b", "32b", "flash")
+BAD_MODEL_TOKENS = (
+    "embed", "whisper", "tts", "dall-e", "moderation", "transcribe", "rerank", "sora", "veo", "imagen",
+    "audio", "speech", "realtime", "aqa", "bison", "decider", "guard", "ocr", "image", "nano-banana",
+    "voxtral", "orpheus", "fim", "nvclip", "gliner", "pii", "video-detector", "content-safety",
+    "calibration", "translate", "toolcall", "vibe-cli",
+)
+SCORE_RULES = [
+    ("claude-fable-5.2", 100), ("gpt-6.3-astra", 99), ("gemini-4-neon", 97), ("claude-opus-5.5", 96),
+    ("gpt-6.2-astra", 95), ("gemini-4-carbon", 94), ("claude-sonnet-5.5", 92), ("gpt-6.2-sol", 91),
+    ("muse-wonder", 90), ("grok-4.7", 89), ("kimi-k3.1-pro", 88), ("glm-5.4", 87), ("glm-5-4", 87),
+    ("minimax-m4", 86), ("mistral-large-4", 85), ("deepseek-v4-pro", 85), ("qwen4-max", 85),
+    ("nemotron-3-ultra-550b", 83), ("step-5", 82), ("gemini-4-argon", 81), ("gemini-4-hydrogen", 80),
+    ("gemini-3.8-flash", 79), ("deepseek-v4.1-flash", 78), ("qwen3.8-max", 77), ("gemini-3.7-flash", 76),
+    ("nemotron-3.5-super", 75), ("gemini-3.6-flash", 74), ("claude-haiku-5.5", 74), ("gemini-3.5-flash", 72),
+    ("gpt-6-luna", 71), ("gpt-oss-120b", 70), ("glm-5.3", 69), ("minimax-m3.1", 69), ("qwen4-35b", 68),
+    ("magistral-medium", 67), ("mistral-medium-3", 66), ("mistral-medium-26", 66), ("mistral-medium", 65),
+    ("codestral", 65), ("mistral-code", 65), ("flint-v1.1", 64), ("flint-latest", 63), ("muse-ember", 63),
+    ("qwen3.8-27b", 62), ("gemini-3-flash", 61), ("gemini-flash-latest", 61), ("gemini-omni-1.2", 60),
+    ("gemini-omni-1.1", 59), ("gemini-omni", 58), ("gemma-4-31b", 57), ("gemini-3.1-flash", 55),
+    ("gemini-2.5-flash", 54), ("gemma-4-26b", 53), ("nemotron-3.5-lightning", 52), ("nemotron-3-nano", 51),
+    ("mistral-small", 50), ("magistral-small", 50), ("gpt-oss-20b", 49), ("ergo-1.0", 48), ("laguna", 47),
+    ("mammoth-1", 47), ("inkling-2-small", 46), ("ministral-14b", 45), ("starcoder2", 44),
+    ("inkling-2-mini", 39), ("ministral-8b", 37), ("gemma-3-12b", 35), ("cosmos-reason2", 34),
+    ("allam-2-7b", 31), ("gemma-3-4b", 29), ("ministral-3b", 24), ("nemotron-3.5-bolt", 24), ("lfm-3", 19),
+]
 _TRIED_DISCOVERY = set()
 
 
@@ -538,72 +599,120 @@ def openrouter_has_paid_credits(key: str) -> bool:
     return False
 
 
+def canonical_model_key(mid: str) -> str:
+    tail = mid.split("/")[-1].lower()
+    tail = re.sub(r"@[^:]+", "", tail)
+    tail = re.sub(r":(free|flex|beta|latest)$", "", tail)
+    tail = re.sub(r"-(preview|latest|\d{4})$", "", tail)
+    return tail.replace("glm-5-4", "glm-5.4").replace("3-5", "3.5")
+
+
+def score_model(mid: str) -> int:
+    low = mid.lower()
+    base = 42
+    for pat, sc in SCORE_RULES:
+        if pat in low:
+            base = max(base, sc)
+    if "lite" in low:
+        base -= 6
+    if "preview" in low:
+        base -= 1
+    if ":flex" in low:
+        base -= 2
+    return max(1, base)
+
+
 def discover_provider_models(pid: str, key: str, base_url: str) -> list:
+    get_all_providers()
     meta = PROVIDER_MAP.get(pid)
     if not meta or pid in MEDIA_ONLY_PROVIDERS:
         return []
     url = (base_url or meta["base"]).rstrip("/")
     style = meta["style"]
     hdrs = {"User-Agent": "Orion-V9-Studio/1.0"}
+    raw = []
     try:
         if pid == "openrouter":
             req = urllib.request.Request("https://openrouter.ai/api/v1/models", headers={**hdrs, "Authorization": f"Bearer {key}"})
             items = json.loads(urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore")).get("data", [])
-            scored = []
             for m in items:
                 if not isinstance(m, dict) or not m.get("id"):
                     continue
                 mid = str(m["id"])
-                low = mid.lower()
-                if mid == "openrouter/free" or any(t in low for t in BAD_MODEL_TOKENS):
+                if mid == "openrouter/free" or mid.startswith("~"):
                     continue
                 pr = m.get("pricing") or {}
                 try:
                     is_zero = (float(pr.get("prompt", "1") or 1) == 0.0 and float(pr.get("completion", "1") or 1) == 0.0)
                 except (ValueError, TypeError):
                     is_zero = False
-                if not (mid.endswith(":free") or is_zero):
+                if mid.endswith(":free") or is_zero:
+                    raw.append(mid)
+        elif pid == "requesty":
+            req_free_hints = (
+                "nemotron-3-ultra-550b", "nemotron-3-super-120b", "nemotron-3-nano",
+                "nemotron-3.5-lightning", "gemma-4-31b", "laguna-xs", "laguna-m",
+                "leanstral", "muse-glimmer", "ling-3.1-flash", "ling-3.0-tiny",
+            )
+            req = urllib.request.Request(f"{url}/models", headers={**hdrs, "Authorization": f"Bearer {key}"})
+            items = json.loads(urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore")).get("data", [])
+            for m in items:
+                if not isinstance(m, dict) or not m.get("id"):
                     continue
-                ctx = int(m.get("context_length") or 0)
-                hint = sum(1 for h in FREE_QUALITY_HINTS if h in low)
-                scored.append((1 if mid.endswith(":free") else 0, hint, ctx, mid))
-            scored.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3]))
-            return [x[3] for x in scored[:45]]
-        if pid == "google_gemini":
+                mid = str(m["id"])
+                low = mid.lower()
+                if "@" in mid or "healthcare" in low:
+                    continue
+                pr = m.get("pricing") if isinstance(m.get("pricing"), dict) else {}
+                p_in = m.get("input_price", pr.get("prompt", pr.get("input")))
+                p_out = m.get("output_price", pr.get("completion", pr.get("output")))
+                is_free = False
+                if p_in is not None and p_out is not None:
+                    try:
+                        is_free = (float(p_in) == 0.0 and float(p_out) == 0.0)
+                    except (ValueError, TypeError):
+                        is_free = False
+                else:
+                    is_free = any(h in low for h in req_free_hints)
+                if is_free:
+                    raw.append(mid)
+        elif pid == "google_gemini":
             req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models?key={key}", headers=hdrs)
             data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
-            raw = [
-                "google/" + m["name"].replace("models/", "")
-                for m in data.get("models", [])
-                if "generateContent" in (m.get("supportedGenerationMethods") or [])
-            ]
+            raw = ["google/" + m["name"].replace("models/", "") for m in data.get("models", []) if "generateContent" in (m.get("supportedGenerationMethods") or [])]
         elif style == "anthropic":
             req = urllib.request.Request(f"{url}/models", headers={**hdrs, "x-api-key": key, "anthropic-version": "2023-06-01"})
             data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
-            raw = ["anthropic/" + m["id"] for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
+            raw = [m["id"] if "/" in m["id"] else f"{pid}/{m['id']}" for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
         elif style in ("openai", "local"):
             h = {**hdrs, "Authorization": f"Bearer {key}"} if key else hdrs
             req = urllib.request.Request(f"{url}/models", headers=h)
             data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
             items = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
-            raw = []
             for m in items:
                 mid = m.get("id") if isinstance(m, dict) else (m if isinstance(m, str) else None)
                 if mid:
                     raw.append(mid if ("/" in mid or pid in ROUTER_PROVIDERS) else f"{pid}/{mid}")
-        else:
-            raw = []
     except Exception:
         raw = []
+    # Keep manual fallback models for custom providers if /models returned empty
+    for manual in (meta.get("manual_models") or []):
+        if manual not in raw:
+            raw.append(manual)
     clean = []
     for mid in raw:
-        if not any(t in mid.lower() for t in BAD_MODEL_TOKENS) and mid not in clean:
+        low = mid.lower()
+        if any(t in low for t in BAD_MODEL_TOKENS):
+            continue
+        if mid not in clean:
             clean.append(mid)
-    return clean[:35]
+    clean.sort(key=lambda m: (-score_model(m), "@" in m, m))
+    return clean[:45]
 
 
 def ensure_discovered_models(store: dict, force: bool = False):
     import concurrent.futures
+    get_all_providers()
     cache = read_discovered_cache()
     todo = []
     for pid, entry in store.items():
@@ -635,34 +744,45 @@ def build_owned_models(store: dict) -> list:
         pid: v for pid, v in store.items()
         if pid not in MEDIA_ONLY_PROVIDERS and isinstance(v, dict) and ((v.get("api_key") and v.get("verified", True)) or (PROVIDER_MAP.get(pid, {}).get("style") == "local" and v.get("enabled")))
     }
-    owned, seen = [], set()
+    by_canon = {}
     for pid, entry in llm_saved.items():
-        tag = "openrouter ($0 :free)" if pid == "openrouter" else pid
+        tag = "openrouter ($0 :free)" if pid == "openrouter" else ("requesty ($0 free)" if pid == "requesty" else pid)
         for mid in (entry.get("models") or []):
-            if pid == "openrouter" and not str(mid).endswith(":free") and "/" not in str(mid):
+            if any(t in mid.lower() for t in BAD_MODEL_TOKENS) or mid.startswith("~"):
                 continue
-            if mid not in seen:
-                seen.add(mid)
-                owned.append({"id": mid, "name": mid.split("/")[-1], "provider": pid, "providers": [tag], "rank": len(owned) + 1, "live": True})
-    return owned
+            sc = score_model(mid)
+            ck = canonical_model_key(mid)
+            # Prefer clean non-regional IDs and direct/free providers over regional router duplicates
+            pref = (sc, 0 if "@" in mid else 1, 1 if pid in ("nvidia_nim", "openrouter", "google_gemini", "groq", "mistral") or pid.startswith("custom_") else 0)
+            cur = by_canon.get(ck)
+            if cur is None:
+                by_canon[ck] = {"id": mid, "name": mid.split("/")[-1], "provider": pid, "providers": [tag], "score": sc, "pref": pref, "live": True}
+            else:
+                if tag not in cur["providers"]:
+                    cur["providers"].append(tag)
+                if pref > cur["pref"]:
+                    cur.update({"id": mid, "name": mid.split("/")[-1], "provider": pid, "score": sc, "pref": pref})
+    ranked = sorted(by_canon.values(), key=lambda x: (-x["score"], "@" in x["id"], x["id"]))
+    for i, item in enumerate(ranked, 1):
+        item["rank"] = i
+        item.pop("pref", None)
+    return ranked
 
 def auto_pick_models(store: dict) -> dict:
     owned = build_owned_models(store)
-    owned_ids = [m["id"] for m in owned]
+    routes = {m["id"]: m["provider"] for m in owned}
     selected = {}
-    for mode, top10 in MODE_TOP10.items():
+    for mode in MODE_TOP10:
         limit = MODE_SLOT_LIMIT.get(mode, 1)
-        # Prefer mode-appropriate ordering strictly within owned_ids
-        mode_pref = [m["id"] for m in top10 if m["id"] in owned_ids]
-        ordered = []
-        for mid in (mode_pref + owned_ids):
-            if mid not in ordered:
-                ordered.append(mid)
+        if mode in ("titan", "base"):
+            # Fast modes prefer high-speed flash/hydrogen/groq models while staying high quality
+            ordered = [m["id"] for m in sorted(owned, key=lambda x: (-(x["score"] + (12 if any(k in x["id"].lower() for k in ("hydrogen", "flash", "groq", "lightning", "haiku", "luna")) else 0)), x["id"]))]
+        else:
+            ordered = [m["id"] for m in owned]
         if ordered:
             active = ordered[:limit]
             standby = ordered[limit:]
-            primary = active[0]
-            critics = active[1:]
+            primary, critics = active[0], active[1:]
         else:
             active, standby, primary, critics = [], [], "native/gemini-4-hydrogen", []
         selected[mode] = {
@@ -670,13 +790,13 @@ def auto_pick_models(store: dict) -> dict:
             "critics": critics,
             "active_10": active,
             "standby": standby,
+            "routes": {mid: routes[mid] for mid in (active + standby[:25]) if mid in routes},
             "failed": [],
             "live_available": len(ordered),
             "slot_limit": limit,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
     return selected
-
 
 def swap_failed_model(mode: str, failed_id: str, reason: str = "error_or_limit") -> dict:
     data = read_mode_models()
@@ -789,9 +909,28 @@ a{color:var(--accent2);text-decoration:none}
   <section id="sec-providers" class="section active">
     <div class="controls">
       <select id="providerSelect" style="min-width:250px"><option value="">-- Quick Select Provider --</option></select>
-      <input id="searchBox" class="search" type="text" placeholder="Search 70 providers (OpenAI, Anthropic, OpenRouter, Groq, Hugging Face, Ollama...)">
+      <input id="searchBox" class="search" type="text" placeholder="Search 70+ providers...">
+      <button class="btn primary" type="button" onclick="toggleCustomBox()">+ Add Custom Provider</button>
     </div>
     <div id="catBar" class="cats"></div>
+
+    <div id="customBox" class="key-box" style="border-color:var(--accent2)">
+      <div class="key-head">
+        <strong style="font-size:17px">Add Custom / Personal Provider</strong>
+        <button class="btn" type="button" onclick="toggleCustomBox(false)">Close</button>
+      </div>
+      <div class="key-row">
+        <div class="field"><label>Provider Name</label><input id="cpName" type="text" placeholder="e.g. My Proxy, Local vLLM, Company Gateway"></div>
+        <div class="field"><label>API Style</label><select id="cpStyle" style="width:100%"><option value="openai">OpenAI-Compatible (/v1/chat/completions)</option><option value="anthropic">Anthropic-Compatible (/v1/messages)</option><option value="local">Local / No-Key OpenAI-Compatible</option></select></div>
+        <div class="field"><label>Base URL</label><input id="cpBase" type="text" placeholder="https://api.example.com/v1"></div>
+        <div class="field"><label>API Key (stored locally chmod 600; optional for local)</label><div class="inp-wrap"><input id="cpKey" type="password" autocomplete="off" placeholder="sk-..."><button class="btn" type="button" onclick="const i=document.getElementById('cpKey');i.type=i.type==='password'?'text':'password'">Show</button></div></div>
+      </div>
+      <div class="field" style="margin-bottom:12px"><label>Manual Model IDs (optional — comma-separated, only needed if endpoint has no /models list)</label><input id="cpModels" type="text" placeholder="e.g. my-model-70b, deepseek-r1"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn primary" type="button" onclick="addCustomProvider()">Verify &amp; Add Custom Provider</button>
+      </div>
+      <div id="cpMsg" class="status-msg"></div>
+    </div>
 
     <div id="keyBox" class="key-box">
       <div class="key-head">
@@ -1033,6 +1172,38 @@ async function testProvider() {
   msg.textContent = res.message;
 }
 
+function toggleCustomBox(force) {
+  const b = document.getElementById("customBox");
+  if (typeof force === "boolean") b.classList.toggle("open", force);
+  else b.classList.toggle("open");
+}
+
+async function addCustomProvider() {
+  const msg = document.getElementById("cpMsg");
+  msg.className = "status-msg";
+  msg.textContent = "Verifying & discovering models...";
+  const res = await api("/api/custom-provider/add", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({
+      name: document.getElementById("cpName").value,
+      base_url: document.getElementById("cpBase").value,
+      api_key: document.getElementById("cpKey").value,
+      style: document.getElementById("cpStyle").value,
+      manual_models: document.getElementById("cpModels").value,
+    })
+  });
+  msg.className = "status-msg " + (res.ok ? "ok" : "err");
+  msg.textContent = res.message || (res.ok ? "Added" : "Failed");
+  if (res.ok) {
+    document.getElementById("cpName").value = "";
+    document.getElementById("cpBase").value = "";
+    document.getElementById("cpKey").value = "";
+    document.getElementById("cpModels").value = "";
+    await loadState();
+  }
+}
+
 async function deleteProvider() {
   if (!SELECTED_PID) return;
   const res = await api("/api/provider/delete", {
@@ -1101,7 +1272,7 @@ function renderModePanel() {
     return `<tr>
       <td class="rank">#${idx + 1}</td>
       <td><strong>${c.name || m.name}</strong><div style="font-size:11px;color:var(--muted)"><code>${m.id}</code></div></td>
-      <td>${c.role || "Discovered from your API key"}</td>
+      <td>${c.role || ("Intelligence Score: " + (m.score || "Auto"))}</td>
       <td>${c.ctx || "Auto"}</td>
       <td><span class="badge ok">Your Key: ${m.providers.join(", ")}</span></td>
       <td><input type="radio" name="primaryModel" ${isPrim ? 'checked' : ''} onchange="pickPrimary('${m.id}')"></td>
@@ -1277,7 +1448,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "verified": bool(v.get("verified", False)), "verify_msg": v.get("verify_msg", ""), "source": v.get("source", "gui"), "env_from": v.get("env_from", ""), "updated_at": v.get("updated_at", ""),
                 }
             return self._json(200, {
-                "providers": PROVIDERS,
+                "providers": get_all_providers(),
                 "saved_providers": safe_saved,
                 "mode_meta": MODE_META,
                 "mode_top10": MODE_TOP10,
@@ -1290,6 +1461,43 @@ class StudioHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         body = self._read_body()
+
+        if path == "/api/custom-provider/add":
+            name = str(body.get("name", "")).strip()
+            base_url = str(body.get("base_url", "")).strip().rstrip("/")
+            api_key = str(body.get("api_key", "")).strip()
+            style = str(body.get("style", "openai")).strip()
+            manual = [x.strip() for x in str(body.get("manual_models", "")).split(",") if x.strip()]
+            if not name or not base_url.startswith(("http://", "https://")):
+                return self._json(400, {"ok": False, "message": "Enter a Provider Name and a valid http(s):// Base URL."})
+            if not api_key and style != "local":
+                return self._json(400, {"ok": False, "message": "Paste an API key (or pick Local / No-Key style)."})
+            slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "provider"
+            pid = f"custom_{slug}"
+            custom_list = [c for c in load_custom_providers() if c.get("id") != pid]
+            new_meta = {
+                "id": pid, "name": name, "cat": "Custom", "env": f"CUSTOM_{slug.upper()}_API_KEY",
+                "base": base_url, "style": style if style in ("openai", "anthropic", "local") else "openai",
+                "key_url": base_url, "placeholder": "custom key", "manual_models": manual, "is_custom": True,
+            }
+            custom_list.append(new_meta)
+            save_custom_providers(custom_list)
+            get_all_providers()
+            check = test_provider_connection(pid, api_key, base_url)
+            if not check["ok"] and style != "local" and not manual:
+                save_custom_providers([c for c in custom_list if c.get("id") != pid])
+                get_all_providers()
+                return self._json(400, {"ok": False, "message": f"Custom provider check failed: {check['message']}"})
+            models = discover_provider_models(pid, api_key, base_url)
+            store = read_providers_store(include_env=False)
+            store[pid] = {
+                "api_key": api_key, "base_url": base_url, "env": new_meta["env"], "enabled": True,
+                "verified": bool(check["ok"]), "verify_msg": check["message"], "models": models,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+            write_providers_store(store)
+            write_mode_models(auto_pick_models(read_providers_store(include_env=True)))
+            return self._json(200, {"ok": True, "message": f"Added custom provider '{name}' ({len(models)} model(s) discovered) & re-ranked Best-10 pool."})
 
         if path == "/api/provider/save":
             pid = str(body.get("id", "")).strip()
@@ -1325,6 +1533,9 @@ class StudioHandler(BaseHTTPRequestHandler):
             store = read_providers_store(include_env=False)
             store.pop(pid, None)
             write_providers_store(store)
+            if pid.startswith("custom_"):
+                save_custom_providers([c for c in load_custom_providers() if c.get("id") != pid])
+                get_all_providers()
             write_mode_models(auto_pick_models(read_providers_store(include_env=True)))
             return self._json(200, {"ok": True, "message": f"Removed {pid} & refreshed Best-10 pool."})
 
@@ -1364,16 +1575,47 @@ class StudioHandler(BaseHTTPRequestHandler):
             })
 
         if path == "/api/modes/save":
+            store = read_providers_store(include_env=True)
+            owned = build_owned_models(store)
+            owned_ids = [m["id"] for m in owned]
+            routes = {m["id"]: m["provider"] for m in owned}
             cur = read_mode_models()
             for mode in MODE_TOP10:
-                if mode in body and isinstance(body[mode], dict):
-                    cur[mode] = {
-                        "primary": str(body[mode].get("primary", cur[mode]["primary"])),
-                        "critics": [str(x) for x in (body[mode].get("critics") or [])][:5],
-                        "updated_at": datetime.now(timezone.utc).isoformat(),
-                    }
+                if mode not in body or not isinstance(body[mode], dict):
+                    continue
+                lim = MODE_SLOT_LIMIT.get(mode, 1)
+                if not owned_ids:
+                    cur[mode] = {"primary": "native/gemini-4-hydrogen", "critics": [], "active_10": [], "standby": [], "routes": {}, "live_available": 0, "slot_limit": lim, "updated_at": datetime.now(timezone.utc).isoformat()}
+                    continue
+                prim = str(body[mode].get("primary", ""))
+                if prim not in owned_ids:
+                    prim = owned_ids[0]
+                picked = [prim]
+                for c in (body[mode].get("critics") or []):
+                    cs = str(c)
+                    if cs in owned_ids and cs not in picked:
+                        picked.append(cs)
+                # Fill remaining slots up to mode limit from top-ranked owned models
+                for mid in owned_ids:
+                    if len(picked) >= lim:
+                        break
+                    if mid not in picked:
+                        picked.append(mid)
+                active = picked[:lim]
+                standby = [m for m in owned_ids if m not in active]
+                cur[mode] = {
+                    "primary": active[0],
+                    "critics": active[1:],
+                    "active_10": active,
+                    "standby": standby,
+                    "routes": {mid: routes[mid] for mid in (active + standby[:25]) if mid in routes},
+                    "failed": (cur.get(mode) or {}).get("failed") or [],
+                    "live_available": len(owned_ids),
+                    "slot_limit": lim,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
             write_mode_models(cur)
-            return self._json(200, {"ok": True, "message": "Saved Top-10 mode model routing and synced GEMINI.md."})
+            return self._json(200, {"ok": True, "message": "Saved & synced active Red-Team pool and failover queue to GEMINI.md."})
 
         if path == "/api/action":
             act = str(body.get("action", ""))
