@@ -1394,19 +1394,6 @@ a{color:var(--accent2);text-decoration:none}
 
   <section id="sec-installer" class="section">
     <div class="inst-grid">
-      <!-- EXEC_MODE_CARD_START -->
-      <div class="icard" style="border-color:#2b6384">
-        <h3>Execution Mode Panel</h3>
-        <p style="font-size:13px;color:var(--muted)">Choose how Antigravity executes steps (<code>Turbo</code>, <code>Manual</code>, <code>Balanced</code>, <code>Autonomous</code>) and sync to <code>GEMINI.md</code>.</p>
-        <div id="stExecMode" style="margin-bottom:10px;font-size:13px"></div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button class="btn" type="button" onclick="setExecMode('turbo')">Turbo</button>
-          <button class="btn" type="button" onclick="setExecMode('manual')">Manual</button>
-          <button class="btn" type="button" onclick="setExecMode('balanced')">Balanced</button>
-          <button class="btn" type="button" onclick="setExecMode('autonomous')">Autonomous</button>
-        </div>
-      </div>
-      <!-- EXEC_MODE_CARD_END -->
       <!-- ULTRA_BANNER_CARD_START -->
       <div class="icard" style="border-color:#6b3b2b">
         <h3>Claude Code Ultra Sidebar Banner</h3>

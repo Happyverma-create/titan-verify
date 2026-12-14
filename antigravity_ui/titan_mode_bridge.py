@@ -57,52 +57,6 @@ def read_state():
     return {"mode": "intelligence", "effort": "high", "auto": True, **ALLOWED_MODES["intelligence"]}
 
 
-# ORION_EXEC_MODE_START
-EXEC_MODES = {
-    "turbo": {
-        "label": "Turbo",
-        "desc": "Fast autonomous execution with minimal pauses and rapid checks.",
-        "rule": "Execute commands and edits swiftly with minimal confirmation prompts; batch independent steps when safe.",
-    },
-    "manual": {
-        "label": "Manual",
-        "desc": "Step-by-step confirmation before running commands or modifying files.",
-        "rule": "Pause and ask for confirmation before running shell commands, destructive actions, or multi-file edits.",
-    },
-    "balanced": {
-        "label": "Balanced",
-        "desc": "Autonomous routine edits and tests, asking before high-impact or destructive actions.",
-        "rule": "Run routine reads, edits, and tests autonomously; confirm before destructive or external/system changes.",
-    },
-    "autonomous": {
-        "label": "Autonomous",
-        "desc": "End-to-end execution, verification, and self-correction until complete.",
-        "rule": "Drive tasks through implementation, testing, and error recovery autonomously until verified.",
-    },
-}
-EXEC_MODE_FILE = Path.home() / ".titan-verify" / "execution_mode.json"
-
-
-def read_exec_mode() -> dict:
-    cur = "balanced"
-    if EXEC_MODE_FILE.is_file():
-        try:
-            d = json.loads(EXEC_MODE_FILE.read_text(encoding="utf-8"))
-            if isinstance(d, dict) and d.get("exec_mode") in EXEC_MODES:
-                cur = d["exec_mode"]
-        except (OSError, ValueError):
-            pass
-    info = EXEC_MODES[cur]
-    return {"exec_mode": cur, "label": info["label"], "desc": info["desc"], "rule": info["rule"]}
-
-
-def write_exec_mode(exec_mode: str) -> dict:
-    em = exec_mode if exec_mode in EXEC_MODES else "balanced"
-    EXEC_MODE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    EXEC_MODE_FILE.write_text(json.dumps({"exec_mode": em}, indent=2) + "\n", encoding="utf-8")
-    sync_gemini_rules(read_state().get("mode", "titan-max"))
-    return read_exec_mode()
-# ORION_EXEC_MODE_END
 
 
 def sync_gemini_rules(mode):
@@ -197,6 +151,75 @@ def write_state(mode, effort, auto_mode):
     sync_gemini_rules(mode)
     return payload
 
+
+
+# ORION_EXEC_MODE_START
+import re as _orion_re
+
+EXEC_MODES = {
+    "turbo": {
+        "label": "Turbo",
+        "desc": "Fast autonomous execution with minimal pauses.",
+        "rule": "Execute commands and edits swiftly with minimal confirmation prompts; batch independent steps when safe.",
+    },
+    "manual": {
+        "label": "Manual",
+        "desc": "Ask before running commands or editing files.",
+        "rule": "Pause and ask for confirmation before running shell commands, destructive actions, or multi-file edits.",
+    },
+    "balanced": {
+        "label": "Balanced",
+        "desc": "Auto routine edits/tests; confirm risky actions.",
+        "rule": "Run routine reads, edits, and tests autonomously; confirm before destructive or external/system changes.",
+    },
+    "autonomous": {
+        "label": "Autonomous",
+        "desc": "End-to-end execution, verification, and self-recovery.",
+        "rule": "Drive tasks through implementation, testing, and error recovery autonomously until verified.",
+    },
+}
+EXEC_MODE_FILE = Path.home() / ".titan-verify" / "execution_mode.json"
+
+
+def read_exec_mode() -> dict:
+    cur = "balanced"
+    if EXEC_MODE_FILE.is_file():
+        try:
+            d = json.loads(EXEC_MODE_FILE.read_text(encoding="utf-8"))
+            if isinstance(d, dict) and d.get("exec_mode") in EXEC_MODES:
+                cur = d["exec_mode"]
+        except (OSError, ValueError):
+            pass
+    info = EXEC_MODES[cur]
+    return {"exec_mode": cur, "label": info["label"], "desc": info["desc"], "rule": info["rule"]}
+
+
+def inject_exec_mode_into_gemini():
+    gp = Path.home() / ".gemini" / "GEMINI.md"
+    if not gp.is_file():
+        return
+    em = read_exec_mode()
+    line = f"- **Execution Mode:** {em['label']} (`{em['exec_mode']}`) — {em['rule']}\n"
+    txt = gp.read_text(encoding="utf-8")
+    txt = _orion_re.sub(r"^- \*\*Execution Mode:\*\*.*\n?", "", txt, flags=_orion_re.MULTILINE)
+    if "<!-- TITAN_UI_MODE_END -->" in txt:
+        txt = txt.replace("<!-- TITAN_UI_MODE_END -->", line + "<!-- TITAN_UI_MODE_END -->", 1)
+    else:
+        txt = txt.rstrip() + "\n" + line
+    gp.write_text(txt, encoding="utf-8")
+
+
+def write_exec_mode(exec_mode: str) -> dict:
+    em = exec_mode if exec_mode in EXEC_MODES else "balanced"
+    EXEC_MODE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    EXEC_MODE_FILE.write_text(json.dumps({"exec_mode": em}, indent=2) + "\n", encoding="utf-8")
+    try:
+        sync_gemini_rules(read_state().get("mode", "titan-max"))
+    except Exception:
+        pass
+    inject_exec_mode_into_gemini()
+    return read_exec_mode()
+# ORION_EXEC_MODE_END
 
 class ReusableServer(ThreadingHTTPServer):
     allow_reuse_address = True
@@ -333,6 +356,19 @@ class ModeHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         return
 
+
+
+# ORION_EXEC_WRAP_START
+if "sync_gemini_rules" in globals():
+    _orion_orig_sync = sync_gemini_rules
+    def sync_gemini_rules(*args, **kwargs):
+        res = _orion_orig_sync(*args, **kwargs)
+        try:
+            inject_exec_mode_into_gemini()
+        except Exception:
+            pass
+        return res
+# ORION_EXEC_WRAP_END
 
 if __name__ == "__main__":
     print(f"[bridge] Listening on http://{HOST}:{PORT}", flush=True)

@@ -1801,3 +1801,212 @@
   setInterval(poll, 4000);
 })();
 /* ORION_ULTRA_BANNER_END */
+
+/* ORION_EXEC_SWITCHER_START */
+(function () {
+  const ROOT_ID = "orion-exec-mode-switcher";
+  const MENU_ID = "orion-exec-mode-menu";
+  const URL = "http://127.0.0.1:50888/execution-mode";
+  const MODES = [
+    { id: "turbo",      label: "Turbo",      icon: "⚡", color: "#f59e0b", desc: "Fast autonomous run, minimal pauses" },
+    { id: "manual",     label: "Manual",     icon: "✋", color: "#93c5fd", desc: "Ask before commands or file edits" },
+    { id: "balanced",   label: "Balanced",   icon: "⚖",  color: "#d4d4d8", desc: "Auto routine steps, confirm risky actions" },
+    { id: "autonomous", label: "Autonomous", icon: "◈",  color: "#d97757", desc: "End-to-end execution & self-recovery" },
+  ];
+  let current = "balanced";
+
+  function injectStyle() {
+    if (document.getElementById(ROOT_ID + "-style")) return;
+    const st = document.createElement("style");
+    st.id = ROOT_ID + "-style";
+    st.textContent = `
+      #${ROOT_ID} {
+        position: relative; display: inline-flex; align-items: center;
+        margin-right: 6px; font-family: Inter, system-ui, -apple-system, sans-serif;
+        user-select: none; z-index: 9998;
+      }
+      #${ROOT_ID} .oe-btn {
+        display: inline-flex; align-items: center; gap: 5px;
+        padding: 3px 9px; border-radius: 7px; font-size: 12px; font-weight: 600;
+        background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1);
+        color: #d4d4d8; cursor: pointer; line-height: 1.4;
+        transition: background .15s, border-color .15s;
+      }
+      #${ROOT_ID} .oe-btn:hover { background: rgba(255,255,255,0.09); border-color: rgba(217,119,87,0.55); }
+      #${ROOT_ID} .oe-caret { opacity: 0.6; font-size: 10px; margin-left: 1px; }
+      #${MENU_ID} {
+        position: fixed; z-index: 99999; min-width: 245px; padding: 6px;
+        border-radius: 11px; background: #18181b; border: 1px solid #2e2f36;
+        box-shadow: 0 12px 32px rgba(0,0,0,0.55); display: none;
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+      }
+      #${MENU_ID}.open { display: block; }
+      #${MENU_ID} .oe-hdr {
+        font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px;
+        color: #71717a; padding: 4px 8px 6px;
+      }
+      #${MENU_ID} .oe-item {
+        width: 100%; text-align: left; background: transparent; border: 0; border-radius: 8px;
+        padding: 7px 9px; cursor: pointer; display: flex; align-items: flex-start; gap: 8px;
+        color: #e4e4e7; transition: background .12s;
+      }
+      #${MENU_ID} .oe-item:hover { background: rgba(255,255,255,0.07); }
+      #${MENU_ID} .oe-item.active { background: rgba(217,119,87,0.16); }
+      #${MENU_ID} .oe-ic { font-size: 13px; line-height: 1.2; width: 16px; text-align: center; flex-shrink: 0; }
+      #${MENU_ID} .oe-lbl { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+      #${MENU_ID} .oe-desc { font-size: 11px; color: #9ca3af; margin-top: 1px; }
+      #${MENU_ID} .oe-chk { margin-left: auto; color: #d97757; font-size: 12px; font-weight: 700; }
+    `;
+    document.head.appendChild(st);
+  }
+
+  function getMeta(id) {
+    return MODES.find(m => m.id === id) || MODES[2];
+  }
+
+  function closeMenu() {
+    const m = document.getElementById(MENU_ID);
+    if (m) m.classList.remove("open");
+  }
+
+  async function selectMode(id) {
+    current = id;
+    updateButton();
+    closeMenu();
+    try {
+      const r = await fetch(URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ exec_mode: id }),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        if (d.exec_mode) current = d.exec_mode;
+      }
+    } catch (_) {}
+    updateButton();
+  }
+
+  function ensureMenu() {
+    let menu = document.getElementById(MENU_ID);
+    if (!menu) {
+      menu = document.createElement("div");
+      menu.id = MENU_ID;
+      document.body.appendChild(menu);
+      document.addEventListener("click", (e) => {
+        if (!e.target.closest("#" + ROOT_ID) && !e.target.closest("#" + MENU_ID)) closeMenu();
+      });
+      document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+    }
+    menu.innerHTML = `<div class="oe-hdr">Execution Mode</div>` + MODES.map(m => `
+      <button class="oe-item ${m.id === current ? "active" : ""}" data-id="${m.id}" type="button">
+        <span class="oe-ic" style="color:${m.color}">${m.icon}</span>
+        <span style="flex:1">
+          <div class="oe-lbl">${m.label}</div>
+          <div class="oe-desc">${m.desc}</div>
+        </span>
+        ${m.id === current ? '<span class="oe-chk">✓</span>' : ""}
+      </button>`).join("");
+    menu.querySelectorAll(".oe-item").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        selectMode(btn.dataset.id);
+      });
+    });
+    return menu;
+  }
+
+  function toggleMenu(btn) {
+    const menu = ensureMenu();
+    if (menu.classList.contains("open")) {
+      menu.classList.remove("open");
+      return;
+    }
+    const r = btn.getBoundingClientRect();
+    menu.style.visibility = "hidden";
+    menu.classList.add("open");
+    const mh = menu.offsetHeight || 190;
+    const mw = menu.offsetWidth || 245;
+    const top = Math.max(12, r.top - mh - 8);
+    const left = Math.max(12, Math.min(window.innerWidth - mw - 12, r.right - mw));
+    menu.style.top = top + "px";
+    menu.style.left = left + "px";
+    menu.style.visibility = "visible";
+  }
+
+  function updateButton() {
+    const root = document.getElementById(ROOT_ID);
+    if (!root) return;
+    const meta = getMeta(current);
+    const btn = root.querySelector(".oe-btn");
+    if (btn) {
+      btn.innerHTML = `<span style="color:${meta.color}">${meta.icon}</span><span>${meta.label}</span><span class="oe-caret">▾</span>`;
+      btn.title = `Execution Mode: ${meta.label} — ${meta.desc}`;
+    }
+  }
+
+  function findBottomBarAnchor() {
+    const labels = new Set(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5", "Hydrogen 4", "Auto"]);
+    const nodes = Array.from(document.querySelectorAll("button, span, div"));
+    const hit = nodes.find(el => {
+      const t = (el.textContent || "").trim();
+      if (!labels.has(t) || el.children.length > 2) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 16 && r.height > 10 && r.bottom > window.innerHeight - 130 && r.left > 180;
+    });
+    if (!hit) return null;
+    let cur = hit.parentElement;
+    for (let i = 0; i < 5 && cur; i++) {
+      const cs = getComputedStyle(cur);
+      const r = cur.getBoundingClientRect();
+      if ((cs.display === "flex" || cs.display === "inline-flex") && r.height <= 64 && r.width >= 100) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return hit.parentElement;
+  }
+
+  function mount() {
+    injectStyle();
+    let root = document.getElementById(ROOT_ID);
+    if (!root) {
+      root = document.createElement("div");
+      root.id = ROOT_ID;
+      const btn = document.createElement("button");
+      btn.className = "oe-btn";
+      btn.type = "button";
+      btn.addEventListener("click", (e) => { e.stopPropagation(); toggleMenu(btn); });
+      root.appendChild(btn);
+      updateButton();
+    }
+    const bar = findBottomBarAnchor();
+    if (bar && root.parentElement !== bar) {
+      root.style.position = "relative";
+      root.style.right = "";
+      root.style.bottom = "";
+      bar.insertBefore(root, bar.firstChild);
+    } else if (!root.parentElement) {
+      root.style.position = "fixed";
+      root.style.right = "24px";
+      root.style.bottom = "14px";
+      document.body.appendChild(root);
+    }
+  }
+
+  async function poll() {
+    try {
+      const r = await fetch(URL, { cache: "no-store" });
+      if (r.ok) {
+        const d = await r.json();
+        if (d.exec_mode) current = d.exec_mode;
+      }
+    } catch (_) {}
+    mount();
+    updateButton();
+  }
+
+  setTimeout(poll, 800);
+  setInterval(poll, 3500);
+})();
+/* ORION_EXEC_SWITCHER_END */
