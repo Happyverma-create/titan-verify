@@ -55,3 +55,7 @@ Desktop.ini
 .vscode/
 *token*
 mcp_config.json
+providers.json
+custom_providers.json
+mode_models.json
+discovered_models.json

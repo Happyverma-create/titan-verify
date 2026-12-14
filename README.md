@@ -1,38 +1,52 @@
 <!-- ORION_V9_START -->
-# Orion V9 Update (TITAN-VERIFY)
+# Orion V9 Update (TITAN-VERIFY) — Windows & Linux
 
-Adds a standalone **Claude Code UI BetterGravity plugin**, persistent `systemd` model/effort switching, updated reasoning & media tiers, and a **$0 local + cloud MCP media studio** to TITAN-VERIFY.
+Browser-based **Orion V9 Setup Studio (`orion`)**, **compulsory Kaggle API token setup**, **70+ built-in & Custom AI providers**, strict **`$0` free-tier model discovery**, live **`orion-redteam` MCP** with **automatic `#11+` failover**, standalone **Claude Code UI BetterGravity plugin**, and native **Windows 10/11 + Linux** installers.
 
-## What's New in Orion V9
-- **Orion V9 Setup Studio Web GUI (`./orion-gui.sh` -> `http://127.0.0.1:50889`):** Browser-based installer with **70 AI providers**, dynamic masked API-key paste & connection test boxes, **Top-10 curated model selectors** per mode with 1-click Auto-Pick, and 1-click plugin/bridge management.
-- **Standalone Claude Code UI Plugin (`plugins/claude-code-ui/`):** Dark workspace UI, centered single-line prompt bar, silent model dropdown, automatic startup sync, and native **Gemini 4 Hydrogen** effort switching (`Low` / `Medium` / `High` / `Max`).
-- **Persistent Mode Bridge (`antigravity_ui/titan_mode_bridge.py` + `systemd`):** Runs automatically on login at `127.0.0.1:50888`, syncs `~/.gemini/GEMINI.md` and `~/.titan-verify/active_mode.json`, and keeps the underlying Gemini 4 Hydrogen runtime separated from Standard/Base mode.
-- **Zero-Cost Media & Video MCP Stack:**
-  - **Hugging Face ZeroGPU (`huggingface`):** Free Read token (`hf_...`) with `gr1_z_image_turbo_generate` and `dynamic_space` for on-demand image/video/audio Spaces.
-  - **Local Video Editing (`kinocut` / `ffmpeg-studio`):** Unlimited local cuts, overlays, audio sync, and keyframe extraction for visual self-critique.
-  - **Extra Local & Overflow Media (`antigravity_ui/extra_media_mcp.py`):** `render_local_card`, `render_local_video_clip`, and `pollinations_draft_image` for zero-quota rendering and draft overflow.
-
-## Model & Media Tiers
-| UI Model | Mode Tag | Reasoning Tier | Media & Video Protocol |
-| --- | --- | --- | --- |
-| **Fable 5.2** | `@intelligence` | **BEST:** 5-provider fusion, Red-Team, Arbiter, Best-of-N verification, fresh-context critic | `extra-media` drafts -> free Hugging Face ZeroGPU hero shots -> local `kinocut`/`ffmpeg-studio` edits + multi-frame critique |
-| **Opus 5.5** | `@titan-max` | **INSANE:** Deep local TDD, external cloud critic cascade, adversarial edge-case review, checkpointed retries | Free Hugging Face ZeroGPU + `extra-media` drafts + local video compositing with keyframe inspection |
-| **Sonnet 5.5** | `@titan-gpu` | **HIGH-SPEED PRO:** Local TDD + OpenRouter & Kaggle Dual-T4 critic ensemble | Free Hugging Face ZeroGPU + `extra-media` drafts + local edits with single-pass check |
-| **Haiku 5.5** | `@titan` | **FAST VERIFIED:** Local TDD, polyglot checks, mutation & receipts | Local `extra-media` cards/clips and `kinocut`/`ffmpeg-studio` cuts, fast ZeroGPU images on request |
-| **Hydrogen 4** | *(Base)* | **STANDARD:** Direct Gemini 4 Hydrogen execution | Invokes media MCP tools only when explicitly requested |
+## What's New
+- **Compulsory Kaggle Token Setup (Top of Web Studio):** Accepts modern `KGAT_...` API tokens, pasted `kaggle.json`, or direct `Upload kaggle.json`; verifies live against the Kaggle API and saves locally to `~/.kaggle/` + `~/.titan-verify/.env`.
+- **Orion V9 Setup Studio (`http://127.0.0.1:50889`):** 70+ providers with logos, live auth verification, automatic `Env Locked` detection, **`+ Add Custom Provider`** (any OpenAI/Anthropic Base URL), and benchmark-ranked `$0` model discovery.
+- **Live `orion-redteam` MCP + `#11+` Failover:** Runs parallel adversarial reviews across your top 10 accessible models in **Fable 5.2 (`@intelligence`)** and **Opus 5.5 (`@titan-max`)**, auto-swapping failed or rate-limited models to standby `#11+`.
+- **Standalone Claude Code UI Plugin (`plugins/claude-code-ui/`):** Dark UI, centered prompt bar, silent model dropdown, and Gemini 4 Hydrogen effort switcher.
+- **Persistent Mode Bridge (`127.0.0.1:50888`):** Auto-starts on login via `systemd --user` (Linux) or a silent Startup `.vbs` launcher (Windows).
 
 ## Quick Install
-- **Add Claude Code UI plugin only:**
-```bash
-bash scripts/install-claude-code-plugin.sh
+
+### Windows 10/11 (PowerShell — requires Python 3.10+ on PATH)
+```powershell
+git clone https://github.com/Happyverma-create/titan-verify.git
+cd titan-verify
+powershell -ExecutionPolicy Bypass -File .\install-orion-v9.ps1
 ```
-- **Install full Orion V9 update (plugin + `systemd` bridge + MCP template):**
+- Plugin only (Windows): `powershell -ExecutionPolicy Bypass -File .\scripts\install-claude-code-plugin.ps1`
+
+### Linux (Bash)
 ```bash
+git clone https://github.com/Happyverma-create/titan-verify.git
+cd titan-verify
 bash install-orion-v9.sh
-# Launch the Web Setup GUI anytime:
-bash orion-gui.sh
 ```
-Then replace `YOUR_HF_TOKEN_HERE` in `~/.gemini/config/mcp_config.json` with a free Hugging Face **Read** token and restart Antigravity.
+- Plugin only (Linux): `bash scripts/install-claude-code-plugin.sh`
+
+### Required First Step
+1. Open the Setup Studio (launches automatically or run `orion`).
+2. Paste your **compulsory Kaggle API token** (`KGAT_...` from `https://www.kaggle.com/settings/api`) or upload `kaggle.json` and click **Verify & Save Kaggle Token**.
+3. Add any free/personal LLM provider keys (OpenRouter, Gemini, NVIDIA NIM, Groq, Mistral, Requesty, Ollama, or **+ Add Custom Provider**) and restart Antigravity.
+
+## `orion` CLI (Windows & Linux)
+- `orion` — Open Orion V9 Setup Studio (`http://127.0.0.1:50889`)
+- `orion status` — Check bridge, Web Studio, and Kaggle status
+- `orion redteam` — View active 10-model Red-Team pool & `#11+` standby queue
+- `orion stop` — Stop the local Web Studio server
+
+## Tiers
+| UI Model | Mode Tag | Active Models | Protocol |
+| --- | --- | --- | --- |
+| **Fable 5.2** | `@intelligence` | Up to 10 (Red-Team + `#11+` failover) | Full fusion, `orion-redteam`, Arbiter + $0 media studio |
+| **Opus 5.5** | `@titan-max` | Up to 10 (Red-Team + `#11+` failover) | Deep TDD, `orion-redteam`, critic cascade + keyframe checks |
+| **Sonnet 5.5** | `@titan-gpu` | Up to 3 (1 Primary + 2 Critics) | Fast balanced ensemble + ZeroGPU/local video |
+| **Haiku 5.5** | `@titan` | 1 Direct (No Red-Team) | Fast local TDD & drafts |
+| **Hydrogen 4** | *(Base)* | 1 Direct (No Red-Team) | Direct Gemini 4 Hydrogen |
 
 ---
 <!-- ORION_V9_END -->

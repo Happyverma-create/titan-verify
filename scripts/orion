@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -e
+REPO="$HOME/titan-verify"
+URL="http://127.0.0.1:50889"
+
+case "${1:-gui}" in
+  status)
+    echo "Bridge: $(systemctl --user is-active titan-mode-bridge.service 2>/dev/null || echo stopped)"
+    curl -sS --max-time 2 "$URL/api/state" >/dev/null 2>&1 && echo "Web GUI: running ($URL)" || echo "Web GUI: stopped"
+    grep -A6 "TITAN_UI_MODE_START" ~/.gemini/GEMINI.md 2>/dev/null || echo "GEMINI.md: no mode block"
+    ;;
+  redteam)
+    printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"redteam_status","arguments":{}}}\n' \
+      | python3 "$REPO/antigravity_ui/orion_redteam_mcp.py" \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["content"][0]["text"])'
+    ;;
+  stop)
+    pkill -f "orion_web_gui.py" 2>/dev/null || true
+    echo "[OK] Orion Web Studio stopped."
+    ;;
+  *)
+    bash "$REPO/orion-gui.sh"
+    ;;
+esac

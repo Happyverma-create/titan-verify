@@ -9,6 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import orion_web_gui as og
+for _s in (sys.stdin, sys.stdout):
+    hasattr(_s, 'reconfigure') and _s.reconfigure(encoding='utf-8', errors='replace')
 
 _SWAP_LOCK = threading.Lock()
 

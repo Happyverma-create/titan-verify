@@ -1,8 +1,9 @@
+import tempfile
 #!/usr/bin/env python3
 import json, subprocess, sys, urllib.parse, urllib.request
 from pathlib import Path
 
-OUT_DIR = Path("/tmp/titan_media_out")
+OUT_DIR = Path(tempfile.gettempdir()) / "titan_media_out"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 TOOLS = [

@@ -41,7 +41,7 @@
     "huggingface": {
       "serverUrl": "https://huggingface.co/mcp?gradio=black-forest-labs/FLUX.1-schnell",
       "headers": {
-        "Authorization": "Bearer YOUR_HF_TOKEN_HERE"
+        "Authorization": "Bearer YOUR_TOKEN_HERE"
       },
       "timeoutSeconds": 300
     },
@@ -49,6 +49,13 @@
       "command": "/usr/bin/python3",
       "args": [
         "$HOME/titan-verify/antigravity_ui/extra_media_mcp.py"
+      ],
+      "timeoutSeconds": 180
+    },
+    "orion-redteam": {
+      "command": "/usr/bin/python3",
+      "args": [
+        "$HOME/titan-verify/antigravity_ui/orion_redteam_mcp.py"
       ],
       "timeoutSeconds": 180
     }

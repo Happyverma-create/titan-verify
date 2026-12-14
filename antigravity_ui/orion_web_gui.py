@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Orion V9 Web Setup Studio: 70+ providers, key manager, Top-10 model picker per mode, and 1-click installer."""
+import base64
 import json
 import os
+import sys
 import re
 import shutil
 import stat
@@ -241,6 +243,129 @@ RANKED_POOL = [
 ]
 
 
+# ORION_WIN_KAGGLE_START
+KAGGLE_DIR = Path(os.environ.get("KAGGLE_CONFIG_DIR") or (HOME / ".kaggle"))
+KAGGLE_TOKEN_FILE = KAGGLE_DIR / "access_token"
+KAGGLE_JSON_FILE = KAGGLE_DIR / "kaggle.json"
+
+def get_bettergravity_dir() -> Path:
+    return (Path(os.environ.get("APPDATA") or (HOME / "AppData/Roaming")) / "BetterGravity") if os.name == "nt" else (HOME / ".config/BetterGravity")
+
+def detect_kaggle_config() -> dict:
+    tok = (os.environ.get("KAGGLE_API_TOKEN") or "").strip()
+    if tok and "YOUR_" not in tok:
+        return {"configured": True, "mode": "token", "token": tok, "masked": mask_key(tok), "source": "process.env"}
+    if KAGGLE_TOKEN_FILE.is_file() and KAGGLE_TOKEN_FILE.read_text(encoding="utf-8", errors="ignore").strip():
+        t = KAGGLE_TOKEN_FILE.read_text(encoding="utf-8", errors="ignore").strip()
+        return {"configured": True, "mode": "token", "token": t, "masked": mask_key(t), "source": str(KAGGLE_TOKEN_FILE)}
+    u, k = (os.environ.get("KAGGLE_USERNAME") or "").strip(), (os.environ.get("KAGGLE_KEY") or "").strip()
+    if u and k:
+        return {"configured": True, "mode": "legacy", "username": u, "key": k, "masked": f"{u} ({mask_key(k)})", "source": "process.env"}
+    if KAGGLE_JSON_FILE.is_file():
+        try:
+            d = json.loads(KAGGLE_JSON_FILE.read_text(encoding="utf-8"))
+            if d.get("username") and d.get("key"):
+                return {"configured": True, "mode": "legacy", "username": d["username"], "key": d["key"], "masked": f"{d['username']} ({mask_key(d['key'])})", "source": str(KAGGLE_JSON_FILE)}
+        except (OSError, ValueError):
+            pass
+    kv, origin = {}, ""
+    for fp in (HOME / ".profile", HOME / ".bashrc", HOME / ".zshrc", HOME / ".env", REPO_DIR / ".env", ENV_FILE):
+        if not fp.is_file():
+            continue
+        for line in fp.read_text(encoding="utf-8", errors="ignore").splitlines():
+            m = re.match(r'^\s*(?:export\s+)?(KAGGLE_[A-Z_]+)\s*=\s*["\']?([^"\'#]+)["\']?', line)
+            if m and m.group(2).strip() and "YOUR_" not in m.group(2):
+                kv[m.group(1)], origin = m.group(2).strip(), str(fp)
+    if kv.get("KAGGLE_API_TOKEN"):
+        return {"configured": True, "mode": "token", "token": kv["KAGGLE_API_TOKEN"], "masked": mask_key(kv["KAGGLE_API_TOKEN"]), "source": origin}
+    if kv.get("KAGGLE_USERNAME") and kv.get("KAGGLE_KEY"):
+        return {"configured": True, "mode": "legacy", "username": kv["KAGGLE_USERNAME"], "key": kv["KAGGLE_KEY"], "masked": f"{kv['KAGGLE_USERNAME']} ({mask_key(kv['KAGGLE_KEY'])})", "source": origin}
+    return {"configured": False, "mode": "", "masked": "", "source": ""}
+
+def parse_kaggle_input(raw_token: str, username: str = "") -> dict:
+    raw, user = (raw_token or "").strip(), (username or "").strip()
+    if raw.startswith("{"):
+        try:
+            d = json.loads(raw)
+            if d.get("username") and d.get("key"):
+                return {"mode": "legacy", "username": str(d["username"]).strip(), "key": str(d["key"]).strip()}
+        except ValueError:
+            pass
+    if ":" in raw and not raw.startswith("KGAT_"):
+        u, k = raw.split(":", 1)
+        if u.strip() and k.strip():
+            return {"mode": "legacy", "username": u.strip(), "key": k.strip()}
+    if user and raw and not raw.startswith("KGAT_"):
+        return {"mode": "legacy", "username": user, "key": raw}
+    return {"mode": "token", "token": raw} if raw else {}
+
+def verify_kaggle_credentials(cred: dict) -> dict:
+    if not cred:
+        return {"ok": False, "message": "Paste a Kaggle token (KGAT_...) or upload/paste kaggle.json."}
+    hdrs = {"User-Agent": "Orion-V9-Studio/1.0"}
+    hdrs["Authorization"] = f"Bearer {cred['token']}" if cred["mode"] == "token" else "Basic " + base64.b64encode(f"{cred['username']}:{cred['key']}".encode()).decode("ascii")
+    try:
+        with urllib.request.urlopen(urllib.request.Request("https://www.kaggle.com/api/v1/datasets/list?page=1&pageSize=1", headers=hdrs), timeout=10) as r:
+            return {"ok": 200 <= r.getcode() < 300, "message": f"Kaggle API verified (HTTP {r.getcode()})"}
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "message": f"Kaggle rejected credentials (HTTP {e.code}) — check your token or kaggle.json."}
+    except Exception as exc:
+        return {"ok": False, "message": f"Kaggle error: {exc}"}
+
+def save_kaggle_credentials(cred: dict):
+    KAGGLE_DIR.mkdir(parents=True, exist_ok=True)
+    if cred["mode"] == "token":
+        secure_write(KAGGLE_TOKEN_FILE, cred["token"] + "\n")
+        os.environ["KAGGLE_API_TOKEN"] = cred["token"]
+    else:
+        secure_write(KAGGLE_JSON_FILE, json.dumps({"username": cred["username"], "key": cred["key"]}, indent=2) + "\n")
+        os.environ["KAGGLE_USERNAME"], os.environ["KAGGLE_KEY"] = cred["username"], cred["key"]
+    write_providers_store(read_providers_store(include_env=False))
+
+def install_claude_plugin_local() -> str:
+    pkg = REPO_DIR / "plugins/claude-code-ui"
+    if not pkg.is_dir():
+        return "plugins/claude-code-ui not found in repo."
+    targets = [get_bettergravity_dir()]
+    if os.name == "nt" and (HOME / ".config/BetterGravity") not in targets:
+        targets.append(HOME / ".config/BetterGravity")
+    for base in targets:
+        (base / "plugins").mkdir(parents=True, exist_ok=True)
+        (base / "themes").mkdir(parents=True, exist_ok=True)
+        for d in ((pkg / "plugins").iterdir() if (pkg / "plugins").is_dir() else []):
+            if d.is_dir():
+                dst = base / "plugins" / d.name
+                if dst.exists():
+                    shutil.rmtree(dst)
+                shutil.copytree(d, dst)
+        for f in ((pkg / "themes").glob("*.css") if (pkg / "themes").is_dir() else []):
+            shutil.copy2(f, base / "themes" / f.name)
+    return f"Installed Claude Code UI plugin to {targets[0]}. Restart Antigravity."
+
+def restart_bridge_cross_platform() -> tuple:
+    br = REPO_DIR / "antigravity_ui/titan_mode_bridge.py"
+    if os.name == "nt":
+        pyw = Path(sys.executable).with_name("pythonw.exe")
+        py = str(pyw if pyw.is_file() else Path(sys.executable))
+        startup = Path(os.environ.get("APPDATA", HOME / "AppData/Roaming")) / "Microsoft/Windows/Start Menu/Programs/Startup"
+        startup.mkdir(parents=True, exist_ok=True)
+        (startup / "orion-mode-bridge.vbs").write_text(f'CreateObject("WScript.Shell").Run """{py}"" -u ""{br}""", 0, False\n', encoding="utf-8")
+        try:
+            urllib.request.urlopen(BRIDGE_URL, timeout=1)
+        except Exception:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+            subprocess.Popen([py, "-u", str(br)], creationflags=flags, close_fds=True)
+        notify_bridge_sync()
+        return True, "Windows mode bridge running & added to Startup."
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
+    subprocess.run(["systemctl", "--user", "reset-failed", "titan-mode-bridge.service"], check=False)
+    r = subprocess.run(["systemctl", "--user", "enable", "--now", "titan-mode-bridge.service"], capture_output=True, text=True)
+    subprocess.run(["systemctl", "--user", "restart", "titan-mode-bridge.service"], check=False)
+    notify_bridge_sync()
+    return r.returncode == 0, "Linux systemd bridge restarted & synced."
+# ORION_WIN_KAGGLE_END
+
+
 def ensure_dirs():
     TITAN_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -249,7 +374,8 @@ def secure_write(path: Path, text: str):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(text, encoding="utf-8")
-    os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)
+    if os.name != "nt":
+        os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)
     tmp.replace(path)
 
 
@@ -389,6 +515,13 @@ def write_providers_store(store: dict):
         if meta and key:
             safe_val = key.replace('"', '\\"')
             lines.append(f'{meta["env"]}="{safe_val}"')
+    kg = detect_kaggle_config()
+    if kg.get("configured"):
+        if kg.get("mode") == "token":
+            lines.append(f'KAGGLE_API_TOKEN="{kg["token"]}"')
+        elif kg.get("username") and kg.get("key"):
+            lines.append(f'KAGGLE_USERNAME="{kg["username"]}"')
+            lines.append(f'KAGGLE_KEY="{kg["key"]}"')
     secure_write(ENV_FILE, "\n".join(lines) + "\n")
     # Auto-sync Hugging Face token to ~/.gemini/config/mcp_config.json if set
     hf_entry = store.get("huggingface") or {}
@@ -537,33 +670,21 @@ def test_provider_connection(pid: str, key: str, base_url: str) -> dict:
         return {"ok": False, "message": f"Connection error: {exc}"}
 
 def system_status() -> dict:
-    bridge_active = False
-    active_mode = {}
-    try:
-        r = subprocess.run(["systemctl", "--user", "is-active", "titan-mode-bridge.service"], capture_output=True, text=True, timeout=3)
-        bridge_active = r.stdout.strip() == "active"
-    except Exception:
-        pass
+    bridge_active, active_mode = False, {}
     try:
         with urllib.request.urlopen(BRIDGE_URL, timeout=1.5) as resp:
-            active_mode = json.loads(resp.read().decode("utf-8"))
+            active_mode, bridge_active = json.loads(resp.read().decode("utf-8")), True
     except Exception:
-        pass
-    plugin_installed = (HOME / ".config/BetterGravity/plugins/titan-mode-switcher").is_dir()
-    mcp_servers = []
-    if MCP_CONFIG_FILE.is_file():
-        try:
-            mcp_servers = list(json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8")).get("mcpServers", {}).keys())
-        except Exception:
-            pass
-    return {
-        "bridge_active": bridge_active,
-        "active_mode": active_mode,
-        "plugin_installed": plugin_installed,
-        "mcp_servers": mcp_servers,
-        "repo_dir": str(REPO_DIR),
-    }
-
+        if os.name != "nt":
+            try:
+                bridge_active = subprocess.run(["systemctl", "--user", "is-active", "titan-mode-bridge.service"], capture_output=True, text=True, timeout=3).stdout.strip() == "active"
+            except Exception:
+                pass
+    bg = get_bettergravity_dir()
+    plugin_installed = (bg / "plugins/titan-mode-switcher").is_dir() or (HOME / ".config/BetterGravity/plugins/titan-mode-switcher").is_dir()
+    mcp_servers = list(json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8")).get("mcpServers", {}).keys()) if MCP_CONFIG_FILE.is_file() else []
+    kg = detect_kaggle_config()
+    return {"bridge_active": bridge_active, "active_mode": active_mode, "plugin_installed": plugin_installed, "mcp_servers": mcp_servers, "repo_dir": str(REPO_DIR), "platform": "windows" if os.name == "nt" else sys.platform, "kaggle_configured": bool(kg.get("configured")), "kaggle_masked": kg.get("masked", ""), "kaggle_source": kg.get("source", "")}
 
 MEDIA_ONLY_PROVIDERS = {"huggingface", "fal", "pollinations", "runway", "kling", "elevenlabs"}
 MODE_SLOT_LIMIT = {"intelligence": 10, "titan-max": 10, "titan-gpu": 3, "titan": 1, "base": 1}
@@ -679,7 +800,7 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list:
         elif pid == "google_gemini":
             req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models?key={key}", headers=hdrs)
             data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
-            raw = ["google/" + m["name"].replace("models/", "") for m in data.get("models", []) if "generateContent" in (m.get("supportedGenerationMethods") or [])]
+            raw = ["google/" + m["name"].replace("models/", "") for m in data.get("models", []) if "generateContent" in (m.get("supportedGenerationMethods") or []) and any(k in m["name"].lower() for k in ("flash", "gemma", "hydrogen"))]
         elif style == "anthropic":
             req = urllib.request.Request(f"{url}/models", headers={**hdrs, "x-api-key": key, "anthropic-version": "2023-06-01"})
             data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
@@ -900,6 +1021,28 @@ a{color:var(--accent2);text-decoration:none}
     <div id="sysPills" style="display:flex;gap:8px;flex-wrap:wrap"></div>
   </header>
 
+  <!-- KAGGLE_BANNER_START -->
+  <div id="kaggleBanner" class="key-box open" style="border-color:#f59e0b;margin-bottom:16px">
+    <div class="key-head" style="margin-bottom:8px">
+      <div><strong style="font-size:16px">Required Setup: Kaggle API Token (Compulsory)</strong> <span id="kgBadge" class="pill" style="margin-left:8px;color:#fde68a;border-color:#92400e;background:#2b1d08">REQUIRED</span></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <a href="https://www.kaggle.com/settings/api" target="_blank" rel="noopener">Get Token &#8599;</a>
+        <label class="btn" style="margin:0;cursor:pointer">Upload kaggle.json<input type="file" accept=".json,application/json" style="display:none" onchange="loadKaggleFile(this)"></label>
+        <button id="kgToggleBtn" class="btn" type="button" onclick="toggleKaggleForm()" style="display:none">Update</button>
+      </div>
+    </div>
+    <div id="kgSummary" style="font-size:13px;color:var(--muted);margin-bottom:8px">Compulsory for Orion V9 Kaggle Dual-T4 GPU &amp; critic pipelines (Windows &amp; Linux).</div>
+    <div id="kgForm">
+      <div class="key-row">
+        <div class="field"><label>Kaggle Token (<code>KGAT_...</code>) OR paste <code>kaggle.json</code> / <code>username:key</code></label><div class="inp-wrap"><input id="kgToken" type="password" autocomplete="off" placeholder='KGAT_... or {"username":"...","key":"..."}'><button class="btn" type="button" onclick="const i=document.getElementById('kgToken');i.type=i.type==='password'?'text':'password'">Show</button></div></div>
+        <div class="field"><label>Kaggle Username (optional — only for legacy key)</label><input id="kgUser" type="text" placeholder="Optional for KGAT_ token"></div>
+      </div>
+      <div style="display:flex;gap:8px"><button class="btn primary" type="button" onclick="saveKaggle()">Verify &amp; Save Kaggle Token</button><button class="btn danger" type="button" onclick="deleteKaggle()">Remove</button></div>
+      <div id="kgMsg" class="status-msg"></div>
+    </div>
+  </div>
+  <!-- KAGGLE_BANNER_END -->
+
   <div class="tabs">
     <button class="tab active" data-tab="providers">1. Providers &amp; API Keys (70)</button>
     <button class="tab" data-tab="modes">2. Modes &amp; Top-10 Models</button>
@@ -1034,15 +1177,44 @@ async function loadState() {
   renderInstaller();
 }
 
+let KG_OPEN = false;
+function toggleKaggleForm() { KG_OPEN = !KG_OPEN; renderKaggleBanner(); }
+function loadKaggleFile(inp) {
+  const f = inp.files && inp.files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => { document.getElementById("kgToken").value = String(r.result || "").trim(); KG_OPEN = true; renderKaggleBanner(); saveKaggle(); };
+  r.readAsText(f); inp.value = "";
+}
+function renderKaggleBanner() {
+  const s = STATE.system || {}, ok = !!s.kaggle_configured;
+  document.getElementById("kaggleBanner").style.borderColor = ok ? "#23664d" : "#f59e0b";
+  const b = document.getElementById("kgBadge");
+  b.textContent = ok ? "Kaggle Ready ✓" : "REQUIRED";
+  b.style.color = ok ? "var(--ok)" : "#fde68a";
+  document.getElementById("kgSummary").innerHTML = ok ? `Configured: <code>${s.kaggle_masked}</code> (${s.kaggle_source})` : 'Compulsory for Orion V9 Kaggle Dual-T4 GPU &amp; critic pipelines (Windows &amp; Linux). Paste <code>KGAT_...</code> or upload <code>kaggle.json</code>.';
+  document.getElementById("kgToggleBtn").style.display = ok ? "inline-block" : "none";
+  document.getElementById("kgForm").style.display = (!ok || KG_OPEN) ? "block" : "none";
+}
+async function saveKaggle() {
+  const m = document.getElementById("kgMsg"); m.className = "status-msg"; m.textContent = "Verifying Kaggle...";
+  const res = await api("/api/kaggle/save", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({token: document.getElementById("kgToken").value, username: document.getElementById("kgUser").value})});
+  m.className = "status-msg " + (res.ok ? "ok" : "err"); m.textContent = res.message;
+  if (res.ok) { document.getElementById("kgToken").value = ""; KG_OPEN = false; await loadState(); }
+}
+async function deleteKaggle() {
+  const res = await api("/api/kaggle/delete", {method: "POST"});
+  document.getElementById("kgMsg").className = "status-msg ok"; document.getElementById("kgMsg").textContent = res.message;
+  await loadState();
+}
 function renderHeader() {
-  const saved = Object.keys(STATE.saved_providers || {}).length;
-  document.getElementById("savedCount").textContent = saved + " Configured";
-  const s = STATE.system || {};
-  const m = (s.active_mode && s.active_mode.label) ? s.active_mode.label : "Unknown";
+  document.getElementById("savedCount").textContent = Object.keys(STATE.saved_providers || {}).length + " Configured";
+  const s = STATE.system || {}, m = (s.active_mode && s.active_mode.label) ? s.active_mode.label : "Unknown";
   document.getElementById("sysPills").innerHTML =
+    `<span class="pill ${s.kaggle_configured ? 'ok' : ''}">Kaggle: ${s.kaggle_configured ? 'Ready ✓' : 'REQUIRED'}</span>` +
     `<span class="pill ${s.bridge_active ? 'ok' : ''}">Bridge: ${s.bridge_active ? 'Active' : 'Stopped'}</span>` +
-    `<span class="pill ${s.plugin_installed ? 'ok' : ''}">Claude UI Plugin: ${s.plugin_installed ? 'Installed' : 'Not Installed'}</span>` +
-    `<span class="pill accent">Active Mode: ${m}</span>`;
+    `<span class="pill ${s.plugin_installed ? 'ok' : ''}">Claude UI: ${s.plugin_installed ? 'Installed' : 'Not Installed'}</span>` +
+    `<span class="pill accent">Mode: ${m}</span>`;
+  renderKaggleBanner();
 }
 
 function renderCategories() {
@@ -1462,6 +1634,22 @@ class StudioHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         body = self._read_body()
 
+        if path == "/api/kaggle/save":
+            cred = parse_kaggle_input(str(body.get("token", "")), str(body.get("username", "")))
+            chk = verify_kaggle_credentials(cred)
+            if not chk["ok"]:
+                return self._json(400, {"ok": False, "message": chk["message"]})
+            save_kaggle_credentials(cred)
+            return self._json(200, {"ok": True, "message": f"Verified & saved Kaggle credentials ({chk['message']})."})
+
+        if path == "/api/kaggle/delete":
+            KAGGLE_TOKEN_FILE.unlink(missing_ok=True)
+            KAGGLE_JSON_FILE.unlink(missing_ok=True)
+            for k in ("KAGGLE_API_TOKEN", "KAGGLE_USERNAME", "KAGGLE_KEY"):
+                os.environ.pop(k, None)
+            write_providers_store(read_providers_store(include_env=False))
+            return self._json(200, {"ok": True, "message": "Removed Kaggle credentials."})
+
         if path == "/api/custom-provider/add":
             name = str(body.get("name", "")).strip()
             base_url = str(body.get("base_url", "")).strip().rstrip("/")
@@ -1620,24 +1808,15 @@ class StudioHandler(BaseHTTPRequestHandler):
         if path == "/api/action":
             act = str(body.get("action", ""))
             if act == "install_plugin":
-                script = REPO_DIR / "scripts" / "install-claude-code-plugin.sh"
-                if not script.is_file():
-                    return self._json(404, {"ok": False, "message": "Plugin installer script not found."})
-                r = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=20)
-                return self._json(200, {"ok": r.returncode == 0, "message": (r.stdout or r.stderr).strip()})
+                return self._json(200, {"ok": True, "message": install_claude_plugin_local()})
             if act == "restart_bridge":
-                subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
-                subprocess.run(["systemctl", "--user", "reset-failed", "titan-mode-bridge.service"], check=False)
-                r = subprocess.run(["systemctl", "--user", "enable", "--now", "titan-mode-bridge.service"], capture_output=True, text=True)
-                subprocess.run(["systemctl", "--user", "restart", "titan-mode-bridge.service"], check=False)
-                notify_bridge_sync()
-                return self._json(200, {"ok": r.returncode == 0, "message": "Bridge restarted and synced."})
+                ok, msg = restart_bridge_cross_platform()
+                return self._json(200, {"ok": ok, "message": msg})
             if act == "switch_mode":
                 mode = str(body.get("mode", "titan-max"))
                 try:
-                    req = urllib.request.Request(BRIDGE_URL, data=json.dumps({"mode": mode}).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
-                    urllib.request.urlopen(req, timeout=3).read()
-                    return self._json(200, {"ok": True, "message": f"Switched active mode to {mode} and updated GEMINI.md."})
+                    urllib.request.urlopen(urllib.request.Request(BRIDGE_URL, data=json.dumps({"mode": mode}).encode(), headers={"Content-Type": "application/json"}, method="POST"), timeout=3).read()
+                    return self._json(200, {"ok": True, "message": f"Switched active mode to {mode}."})
                 except Exception as exc:
                     return self._json(500, {"ok": False, "message": f"Bridge unreachable: {exc}"})
             return self._json(400, {"ok": False, "message": "Unknown action"})
