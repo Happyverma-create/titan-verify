@@ -92,7 +92,7 @@ def sync_gemini_rules(mode):
             elif mode in ("intelligence", "titan-max"):
                 routing_line = (
                     f"- **Active Red-Team Pool ({len(act)}/10 strictly from your API keys):** `{'`, `'.join(act[:10])}`\n"
-                    + (f"- **Owned Failover Standby (#11+):** `{'`, `'.join(st[:8])}` — on any error, timeout, or rate limit, swap via `POST http://127.0.0.1:50888/failover`.\n" if st else "")
+                    + (f"- **Owned Failover Standby (#11+):** `{'`, `'.join(st[:8])}` — on any error, timeout, or rate limit, call `run_redteam` from the `orion-redteam` MCP server (parallel Red-Team + automatic #11+ failover on 402/429/errors).\n" if st else "")
                 )
             elif mode == "titan-gpu":
                 routing_line = (
