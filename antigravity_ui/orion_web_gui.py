@@ -530,8 +530,8 @@ def system_status() -> dict:
 MEDIA_ONLY_PROVIDERS = {"huggingface", "fal", "pollinations", "runway", "kling", "elevenlabs"}
 MODE_SLOT_LIMIT = {"intelligence": 10, "titan-max": 10, "titan-gpu": 3, "titan": 1, "base": 1}
 BAD_MODEL_TOKENS = ("embed", "whisper", "tts", "dall-e", "moderation", "transcribe", "rerank", "sora", "veo", "imagen", "audio", "speech", "realtime", "aqa", "bison", "decider", "guard", "ocr")
-FREE_TIER_PROVIDERS = {"openrouter", "google_gemini", "groq", "cerebras", "sambanova", "nvidia_nim", "mistral", "cloudflare_ai", "ollama", "lmstudio", "vllm", "llamacpp", "jan", "localai"}
 FREE_QUALITY_HINTS = ("nemotron", "gemma", "flint", "deepseek", "qwen", "llama", "mistral", "kimi", "glm", "minimax", "gpt-oss", "coder", "devstral", "hermes", "r1", "thinking", "ultra", "super", "70b", "120b", "31b", "32b", "flash")
+_TRIED_DISCOVERY = set()
 
 
 def openrouter_has_paid_credits(key: str) -> bool:
@@ -540,7 +540,7 @@ def openrouter_has_paid_credits(key: str) -> bool:
 
 def discover_provider_models(pid: str, key: str, base_url: str) -> list:
     meta = PROVIDER_MAP.get(pid)
-    if not meta or pid in MEDIA_ONLY_PROVIDERS or pid not in FREE_TIER_PROVIDERS:
+    if not meta or pid in MEDIA_ONLY_PROVIDERS:
         return []
     url = (base_url or meta["base"]).rstrip("/")
     style = meta["style"]
@@ -555,19 +555,20 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list:
                     continue
                 mid = str(m["id"])
                 low = mid.lower()
-                if not mid.endswith(":free") or any(t in low for t in BAD_MODEL_TOKENS):
+                if mid == "openrouter/free" or any(t in low for t in BAD_MODEL_TOKENS):
                     continue
                 pr = m.get("pricing") or {}
                 try:
-                    if float(pr.get("prompt", "1") or 1) != 0.0 or float(pr.get("completion", "1") or 1) != 0.0:
-                        continue
+                    is_zero = (float(pr.get("prompt", "1") or 1) == 0.0 and float(pr.get("completion", "1") or 1) == 0.0)
                 except (ValueError, TypeError):
+                    is_zero = False
+                if not (mid.endswith(":free") or is_zero):
                     continue
                 ctx = int(m.get("context_length") or 0)
                 hint = sum(1 for h in FREE_QUALITY_HINTS if h in low)
-                scored.append((hint, ctx, mid))
-            scored.sort(key=lambda x: (-x[0], -x[1], x[2]))
-            return [x[2] for x in scored[:45]]
+                scored.append((1 if mid.endswith(":free") else 0, hint, ctx, mid))
+            scored.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3]))
+            return [x[3] for x in scored[:45]]
         if pid == "google_gemini":
             req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models?key={key}", headers=hdrs)
             data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
@@ -575,17 +576,21 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list:
                 "google/" + m["name"].replace("models/", "")
                 for m in data.get("models", [])
                 if "generateContent" in (m.get("supportedGenerationMethods") or [])
-                and any(k in m["name"].lower() for k in ("flash", "gemma", "hydrogen"))
             ]
+        elif style == "anthropic":
+            req = urllib.request.Request(f"{url}/models", headers={**hdrs, "x-api-key": key, "anthropic-version": "2023-06-01"})
+            data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
+            raw = ["anthropic/" + m["id"] for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
         elif style in ("openai", "local"):
             h = {**hdrs, "Authorization": f"Bearer {key}"} if key else hdrs
             req = urllib.request.Request(f"{url}/models", headers=h)
             data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
-            raw = [
-                m["id"] if ("/" in m["id"] or pid in ROUTER_PROVIDERS) else f"{pid}/{m['id']}"
-                for m in (data.get("data", []) if isinstance(data, dict) else [])
-                if isinstance(m, dict) and m.get("id")
-            ]
+            items = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+            raw = []
+            for m in items:
+                mid = m.get("id") if isinstance(m, dict) else (m if isinstance(m, str) else None)
+                if mid:
+                    raw.append(mid if ("/" in mid or pid in ROUTER_PROVIDERS) else f"{pid}/{mid}")
         else:
             raw = []
     except Exception:
@@ -594,19 +599,47 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list:
     for mid in raw:
         if not any(t in mid.lower() for t in BAD_MODEL_TOKENS) and mid not in clean:
             clean.append(mid)
-    return clean[:30]
+    return clean[:35]
+
+
+def ensure_discovered_models(store: dict, force: bool = False):
+    import concurrent.futures
+    cache = read_discovered_cache()
+    todo = []
+    for pid, entry in store.items():
+        if pid in MEDIA_ONLY_PROVIDERS or not isinstance(entry, dict):
+            continue
+        if not entry.get("api_key") and PROVIDER_MAP.get(pid, {}).get("style") != "local":
+            continue
+        if force or (not entry.get("models") and pid not in _TRIED_DISCOVERY):
+            todo.append((pid, entry))
+    if not todo:
+        return
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(todo))) as ex:
+        futs = {ex.submit(discover_provider_models, pid, e.get("api_key", ""), e.get("base_url", "")): (pid, e) for pid, e in todo}
+        changed = False
+        for fut, (pid, e) in futs.items():
+            _TRIED_DISCOVERY.add(pid)
+            found = fut.result() or []
+            if found:
+                e["models"] = found
+                cache[pid] = found
+                changed = True
+        if changed:
+            write_discovered_cache(cache)
 
 
 def build_owned_models(store: dict) -> list:
+    ensure_discovered_models(store, force=False)
     llm_saved = {
         pid: v for pid, v in store.items()
-        if pid in FREE_TIER_PROVIDERS and isinstance(v, dict) and ((v.get("api_key") and v.get("verified", True)) or (PROVIDER_MAP.get(pid, {}).get("style") == "local" and v.get("enabled")))
+        if pid not in MEDIA_ONLY_PROVIDERS and isinstance(v, dict) and ((v.get("api_key") and v.get("verified", True)) or (PROVIDER_MAP.get(pid, {}).get("style") == "local" and v.get("enabled")))
     }
     owned, seen = [], set()
     for pid, entry in llm_saved.items():
-        tag = "openrouter ($0 :free)" if pid == "openrouter" else f"{pid} (free tier)"
+        tag = "openrouter ($0 :free)" if pid == "openrouter" else pid
         for mid in (entry.get("models") or []):
-            if pid == "openrouter" and not str(mid).endswith(":free"):
+            if pid == "openrouter" and not str(mid).endswith(":free") and "/" not in str(mid):
                 continue
             if mid not in seen:
                 seen.add(mid)
@@ -1312,8 +1345,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             store = read_providers_store(include_env=True)
             cache = read_discovered_cache()
             changed = False
-            for pid, entry in store.items():
-                if pid not in MEDIA_ONLY_PROVIDERS and isinstance(entry, dict) and entry.get("api_key") and not entry.get("models"):
+            ensure_discovered_models(store, force=True)
+            for pid, entry in ():
                     found = discover_provider_models(pid, entry["api_key"], entry.get("base_url", ""))
                     if found:
                         entry["models"] = found
