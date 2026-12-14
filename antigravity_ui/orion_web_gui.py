@@ -226,16 +226,129 @@ def secure_write(path: Path, text: str):
     tmp.replace(path)
 
 
-def read_providers_store() -> dict:
-    if PROVIDERS_FILE.is_file():
+DISCOVERED_FILE = TITAN_DIR / "discovered_models.json"
+ENV_ALIASES = {
+    "openrouter": ["OPENROUTER_API_KEY", "OPENROUTER_KEY"],
+    "google_gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+    "huggingface": ["HF_TOKEN", "HUGGINGFACE_API_KEY", "HUGGINGFACEHUB_API_TOKEN"],
+}
+
+
+def read_discovered_cache() -> dict:
+    if DISCOVERED_FILE.is_file():
         try:
-            d = json.loads(PROVIDERS_FILE.read_text(encoding="utf-8"))
+            d = json.loads(DISCOVERED_FILE.read_text(encoding="utf-8"))
             if isinstance(d, dict):
                 return d
         except (OSError, ValueError):
             pass
     return {}
 
+
+def write_discovered_cache(cache: dict):
+    ensure_dirs()
+    tmp = DISCOVERED_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cache, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(DISCOVERED_FILE)
+
+
+def detect_env_providers() -> dict:
+    # Collect env vars from live process.env + local .env/shell profiles (never modifies them)
+    vals, origins = {}, {}
+    sources = [
+        ("~/.profile", HOME / ".profile"),
+        ("~/.bashrc", HOME / ".bashrc"),
+        ("~/.zshrc", HOME / ".zshrc"),
+        ("~/.env", HOME / ".env"),
+        ("titan-verify/.env", REPO_DIR / ".env"),
+        ("~/.titan-verify/.env", ENV_FILE),
+    ]
+    line_rx = re.compile(r"^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.+)\s*$")
+    for label, fp in sources:
+        if not fp.is_file():
+            continue
+        try:
+            for line in fp.read_text(encoding="utf-8", errors="ignore").splitlines():
+                m = line_rx.match(line)
+                if not m:
+                    continue
+                k, v = m.group(1), m.group(2).strip()
+                if not v or v.startswith("$"):
+                    continue
+                if (v[0] == v[-1] and v[0] in ("'", '"')) and len(v) >= 2:
+                    v = v[1:-1]
+                else:
+                    v = v.split(" #", 1)[0].strip()
+                if v and "YOUR_" not in v:
+                    vals[k], origins[k] = v, label
+        except OSError:
+            pass
+    for k, v in os.environ.items():
+        if v and v.strip() and "YOUR_" not in v:
+            vals[k], origins[k] = v.strip(), "process.env"
+
+    detected = {}
+    for p in PROVIDERS:
+        pid = p["id"]
+        names = ENV_ALIASES.get(pid, [p["env"]])
+        for env_name in names:
+            if env_name in vals:
+                detected[pid] = {
+                    "api_key": vals[env_name],
+                    "base_url": p["base"],
+                    "env": env_name,
+                    "enabled": True,
+                    "verified": True,
+                    "source": "env",
+                    "env_from": origins[env_name],
+                    "verify_msg": f"Detected from {origins[env_name]} ({env_name})",
+                }
+                break
+
+    # Also detect Hugging Face Bearer token already saved in ~/.gemini/config/mcp_config.json
+    if "huggingface" not in detected and MCP_CONFIG_FILE.is_file():
+        try:
+            cfg = json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8"))
+            auth = ((cfg.get("mcpServers") or {}).get("huggingface") or {}).get("headers", {}).get("Authorization", "")
+            tok = auth.replace("Bearer ", "").strip()
+            if tok and "YOUR_" not in tok:
+                detected["huggingface"] = {
+                    "api_key": tok,
+                    "base_url": PROVIDER_MAP["huggingface"]["base"],
+                    "env": "HF_TOKEN",
+                    "enabled": True,
+                    "verified": True,
+                    "source": "env",
+                    "env_from": "mcp_config.json",
+                    "verify_msg": "Detected from ~/.gemini/config/mcp_config.json",
+                }
+        except Exception:
+            pass
+    return detected
+
+
+def read_providers_store(include_env: bool = True) -> dict:
+    gui_store = {}
+    if PROVIDERS_FILE.is_file():
+        try:
+            d = json.loads(PROVIDERS_FILE.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                gui_store = d
+        except (OSError, ValueError):
+            pass
+    merged = {}
+    if include_env:
+        merged.update(detect_env_providers())
+    for pid, v in gui_store.items():
+        if isinstance(v, dict):
+            entry = dict(v)
+            entry.setdefault("source", "gui")
+            merged[pid] = entry
+    cache = read_discovered_cache()
+    for pid, entry in merged.items():
+        if not entry.get("models") and cache.get(pid):
+            entry["models"] = cache[pid]
+    return merged
 
 def write_providers_store(store: dict):
     ensure_dirs()
@@ -798,7 +911,7 @@ function renderProviders() {
   document.getElementById("providerGrid").innerHTML = list.map(p => {
     const sv = STATE.saved_providers[p.id];
     const cls = ["pcard", sv ? "saved" : "", SELECTED_PID === p.id ? "selected" : ""].join(" ");
-    const tag = sv ? (sv.verified ? "Verified ✓" : "Saved") : p.cat;
+    const tag = sv ? (sv.source === "env" ? "Env Locked ✓" : (sv.verified ? "Verified ✓" : "Saved")) : p.cat;
     return `<div class="${cls}" onclick="openProvider('${p.id}')">
       <div class="top">
         <div style="display:flex;align-items:center;gap:9px;min-width:0">${logoHtml(p)}<div class="name">${p.name}</div></div>
@@ -824,7 +937,7 @@ function openProvider(pid) {
   keyInp.type = "password";
   keyInp.placeholder = sv.masked ? ("Saved: " + sv.masked + " (paste new key to replace)") : p.placeholder;
   document.getElementById("kbSavedHint").textContent = sv.masked
-    ? ("Currently saved: " + sv.masked + " | Leave blank & click Save to keep existing key.")
+    ? ((sv.source === "env" ? "Env Locked (" + (sv.env_from || "process.env") + "): " : "Currently saved: ") + sv.masked + " | Active now (paste only to override).")
     : (p.style === "local" ? "Local runtime: key is optional; click Save to mark enabled." : "Paste your key above and click Save.");
   document.getElementById("kbBase").value = sv.base_url || p.base;
   document.getElementById("kbMsg").textContent = "";
@@ -1126,7 +1239,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "masked": mask_key(v.get("api_key", "")),
                     "base_url": v.get("base_url", ""),
                     "enabled": bool(v.get("enabled", True)),
-                    "verified": bool(v.get("verified", False)), "verify_msg": v.get("verify_msg", ""), "updated_at": v.get("updated_at", ""),
+                    "verified": bool(v.get("verified", False)), "verify_msg": v.get("verify_msg", ""), "source": v.get("source", "gui"), "env_from": v.get("env_from", ""), "updated_at": v.get("updated_at", ""),
                 }
             return self._json(200, {
                 "providers": PROVIDERS,
@@ -1148,7 +1261,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             meta = PROVIDER_MAP.get(pid)
             if not meta:
                 return self._json(400, {"ok": False, "message": "Unknown provider"})
-            store = read_providers_store()
+            store = read_providers_store(include_env=False)
             prev = store.get(pid) or {}
             new_key = str(body.get("api_key", "")).strip() or str(prev.get("api_key", "")).strip()
             base_url = str(body.get("base_url", "")).strip() or meta["base"]
@@ -1168,16 +1281,16 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
             write_providers_store(store)
-            write_mode_models(auto_pick_models(store))
+            write_mode_models(auto_pick_models(read_providers_store(include_env=True)))
             extra = " + synced Hugging Face MCP" if pid == "huggingface" else ""
             return self._json(200, {"ok": True, "message": f"Verified & saved {meta['name']} ({check['message']}){extra}. Updated Best-10 + #11+ pool."})
 
         if path == "/api/provider/delete":
             pid = str(body.get("id", "")).strip()
-            store = read_providers_store()
+            store = read_providers_store(include_env=False)
             store.pop(pid, None)
             write_providers_store(store)
-            write_mode_models(auto_pick_models(store))
+            write_mode_models(auto_pick_models(read_providers_store(include_env=True)))
             return self._json(200, {"ok": True, "message": f"Removed {pid} & refreshed Best-10 pool."})
 
         if path == "/api/pool/failover":
@@ -1194,21 +1307,25 @@ class StudioHandler(BaseHTTPRequestHandler):
             return self._json(200, test_provider_connection(pid, key, base_url))
 
         if path == "/api/modes/autopick":
-            store = read_providers_store()
+            store = read_providers_store(include_env=True)
+            cache = read_discovered_cache()
             changed = False
             for pid, entry in store.items():
                 if pid not in MEDIA_ONLY_PROVIDERS and isinstance(entry, dict) and entry.get("api_key") and not entry.get("models"):
-                    entry["models"] = discover_provider_models(pid, entry["api_key"], entry.get("base_url", ""))
-                    changed = True
+                    found = discover_provider_models(pid, entry["api_key"], entry.get("base_url", ""))
+                    if found:
+                        entry["models"] = found
+                        cache[pid] = found
+                        changed = True
             if changed:
-                write_providers_store(store)
+                write_discovered_cache(cache)
             picked = auto_pick_models(store)
             write_mode_models(picked)
             n_owned = len(build_owned_models(store))
             return self._json(200, {
                 "ok": True,
                 "mode_models": picked,
-                "message": f"Auto-picked strictly from your {n_owned} available API-key model(s) and synced GEMINI.md." if n_owned else "No LLM API keys found yet — set all modes to native Gemini 4 Hydrogen.",
+                "message": f"Auto-picked strictly from your {n_owned} available API-key model(s) (including Env Locked keys) and synced GEMINI.md." if n_owned else "No LLM API keys detected yet — set all modes to native Gemini 4 Hydrogen.",
             })
 
         if path == "/api/modes/save":
