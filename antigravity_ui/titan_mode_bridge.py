@@ -85,9 +85,16 @@ def sync_gemini_rules(mode):
     if mm_file.is_file():
         try:
             mm = json.loads(mm_file.read_text(encoding="utf-8")).get(mode) or {}
-            if mm.get("primary"):
-                crits = ", ".join(mm.get("critics") or [])
-                routing_line = f"- **Selected Top-10 Models:** Primary `{mm['primary']}`" + (f" | Critics/Fallbacks: `{crits}`" if crits else "") + "\n"
+            a10 = mm.get("active_10") or ([mm["primary"]] + list(mm.get("critics") or []) if mm.get("primary") else [])
+            st = mm.get("standby") or []
+            if a10:
+                if mode in ("intelligence", "titan-max"):
+                    routing_line = (
+                        f"- **Active 10-Model Red-Team Pool (#1-#10 from verified keys):** `{'`, `'.join(a10[:10])}`\n"
+                        + (f"- **Standby Overflow (#11+ Auto-Failover):** `{'`, `'.join(st[:8])}` — if any active model hits an error, timeout, or 429 rate limit, swap it immediately for the next Standby model (#11 -> #12...) via `POST http://127.0.0.1:50888/failover` so Red-Team stays at 10 models.\n" if st else "")
+                    )
+                else:
+                    routing_line = f"- **Selected Models:** Primary `{a10[0]}`" + (f" | Fallbacks: `{'`, `'.join(a10[1:4])}`" if len(a10) > 1 else "") + "\n"
         except (OSError, ValueError):
             pass
     block = (
@@ -176,6 +183,31 @@ class ModeHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not found"})
 
     def do_POST(self):
+        if self.path == "/failover":
+            try:
+                ln = min(int(self.headers.get("Content-Length", "0")), 2048)
+                p = json.loads(self.rfile.read(ln).decode("utf-8"))
+                mode = str(p.get("mode", read_state().get("mode", "intelligence")))
+                fid = str(p.get("failed_model", "")).strip()
+                mm_p = Path.home() / ".titan-verify" / "mode_models.json"
+                data = json.loads(mm_p.read_text(encoding="utf-8")) if mm_p.is_file() else {}
+                e = data.get(mode) or {}
+                act, st = list(e.get("active_10") or []), list(e.get("standby") or [])
+                if not st:
+                    return self._send_json(409, {"ok": False, "error": "no standby models left"})
+                nxt = st.pop(0)
+                if fid in act:
+                    act[act.index(fid)] = nxt
+                elif act:
+                    act[-1] = nxt
+                e.update({"active_10": act[:10], "standby": st, "primary": act[0] if act else nxt, "critics": act[1:10]})
+                data[mode] = e
+                mm_p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+                sync_gemini_rules(read_state().get("mode", mode))
+                print(f"[bridge] FAILOVER {mode}: {fid} -> {nxt}", flush=True)
+                return self._send_json(200, {"ok": True, "replaced": fid, "with": nxt, "active_10": act[:10], "standby_left": len(st)})
+            except Exception as exc:
+                return self._send_json(400, {"ok": False, "error": str(exc)})
         if self.path == "/debug":
             length = min(int(self.headers.get("Content-Length", "0")), 8192)
             raw = self.rfile.read(length).decode("utf-8", errors="replace")

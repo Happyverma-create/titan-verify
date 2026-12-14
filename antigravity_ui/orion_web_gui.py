@@ -186,6 +186,34 @@ MODE_TOP10 = {
 }
 
 
+RANKED_POOL = [
+    {"id": "anthropic/claude-fable-5.2", "name": "Claude Fable 5.2", "providers": ["anthropic", "aws_bedrock", "google_vertex", "openrouter"]},
+    {"id": "openai/gpt-6.3-astra", "name": "GPT-6.3 Astra", "providers": ["openai", "azure_foundry", "openrouter"]},
+    {"id": "google/gemini-4-neon", "name": "Gemini 4 Neon", "providers": ["google_gemini", "google_vertex", "openrouter"]},
+    {"id": "anthropic/claude-opus-5.5", "name": "Claude Opus 5.5", "providers": ["anthropic", "aws_bedrock", "google_vertex", "openrouter"]},
+    {"id": "openai/gpt-6.2-astra", "name": "GPT-6.2 Astra", "providers": ["openai", "azure_foundry", "openrouter"]},
+    {"id": "google/gemini-4-carbon", "name": "Gemini 4 Carbon", "providers": ["google_gemini", "google_vertex", "openrouter"]},
+    {"id": "anthropic/claude-sonnet-5.5", "name": "Claude Sonnet 5.5", "providers": ["anthropic", "aws_bedrock", "openrouter"]},
+    {"id": "openai/gpt-6.2-sol", "name": "GPT-6.2 Sol", "providers": ["openai", "azure_foundry", "openrouter"]},
+    {"id": "meta/muse-wonder-full", "name": "Muse Wonder Full", "providers": ["meta_ai", "openrouter"]},
+    {"id": "xai/grok-4.7", "name": "Grok 4.7", "providers": ["xai", "openrouter"]},
+    {"id": "deepseek/deepseek-v4-pro", "name": "DeepSeek V4-Pro", "providers": ["deepseek", "together", "fireworks", "deepinfra", "openrouter"]},
+    {"id": "alibaba/qwen4-max", "name": "Qwen4 Max", "providers": ["dashscope", "together", "fireworks", "openrouter"]},
+    {"id": "moonshot/kimi-k3.1-pro", "name": "Kimi K3.1 Pro", "providers": ["moonshot", "together", "openrouter"]},
+    {"id": "mistral/mistral-large-4", "name": "Mistral Large 4", "providers": ["mistral", "together", "deepinfra", "openrouter"]},
+    {"id": "google/gemini-4-argon", "name": "Gemini 4 Argon", "providers": ["google_gemini", "google_vertex", "openrouter"]},
+    {"id": "deepseek/deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash", "providers": ["deepseek", "baseten", "together", "fireworks", "groq", "cerebras", "openrouter"]},
+    {"id": "alibaba/qwen3.8-max", "name": "Qwen3.8 Max", "providers": ["dashscope", "together", "fireworks", "siliconflow", "openrouter"]},
+    {"id": "zhipu/glm-5.3", "name": "GLM-5.3", "providers": ["zhipu", "together", "siliconflow", "openrouter"]},
+    {"id": "minimax/minimax-m3.1-flash", "name": "MiniMax M3.1 Flash", "providers": ["minimax", "together", "openrouter"]},
+    {"id": "anthropic/claude-haiku-5.5", "name": "Claude Haiku 5.5", "providers": ["anthropic", "aws_bedrock", "openrouter"]},
+    {"id": "openai/gpt-6-luna", "name": "GPT-6 Luna", "providers": ["openai", "azure_foundry", "openrouter"]},
+    {"id": "google/gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "providers": ["google_gemini", "google_vertex", "openrouter"]},
+    {"id": "cohere/command-a-plus", "name": "Command A+", "providers": ["cohere", "openrouter"]},
+    {"id": "local/gemma-4", "name": "Gemma 4 (Local)", "providers": ["ollama", "lmstudio", "vllm", "llamacpp"]},
+]
+
+
 def ensure_dirs():
     TITAN_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -300,40 +328,66 @@ def test_provider_connection(pid: str, key: str, base_url: str) -> dict:
     meta = PROVIDER_MAP.get(pid)
     if not meta:
         return {"ok": False, "message": "Unknown provider"}
+    key = (key or "").strip()
     url = (base_url or meta["base"]).rstrip("/")
     style = meta["style"]
-    headers = {"User-Agent": "Orion-V9-Studio/1.0"}
-    if style == "hf":
-        test_url = "https://huggingface.co/api/whoami-v2"
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
-    elif style == "anthropic":
-        test_url = f"{url}/models"
-        if key:
-            headers["x-api-key"] = key
-            headers["anthropic-version"] = "2023-06-01"
-    elif style == "local":
-        test_url = f"{url}/models" if not url.endswith("/models") else url
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
-    else:
-        test_url = f"{url}/models" if style == "openai" else url
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
+    if not key and style != "local":
+        return {"ok": False, "message": "API key is empty."}
+    hdrs = {"User-Agent": "Orion-V9-Studio/1.0"}
+
+    def req_code(u, h, method="GET", body=None):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        if data is not None:
+            h = {**h, "Content-Type": "application/json"}
+        req = urllib.request.Request(u, data=data, headers=h, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                return resp.getcode(), resp.read().decode("utf-8", errors="ignore")[:300]
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", errors="ignore")[:240]
+
     try:
-        req = urllib.request.Request(test_url, headers=headers, method="GET")
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            code = resp.getcode()
-            return {"ok": 200 <= code < 300, "message": f"Connected (HTTP {code}) via {test_url}"}
-    except urllib.error.HTTPError as e:
-        if e.code in (401, 403):
-            return {"ok": False, "message": f"Auth rejected (HTTP {e.code}) — check your API key."}
-        if e.code in (404, 405):
-            return {"ok": True, "message": f"Endpoint reachable (HTTP {e.code}); key saved for runtime calls."}
-        return {"ok": False, "message": f"HTTP {e.code} from {test_url}"}
+        if pid == "huggingface":
+            code, txt = req_code("https://huggingface.co/api/whoami-v2", {**hdrs, "Authorization": f"Bearer {key}"})
+            if code == 200:
+                who = json.loads(txt).get("name", "verified") if txt.startswith("{") else "verified"
+                return {"ok": True, "message": f"Verified Hugging Face user: {who} (HTTP 200)"}
+            return {"ok": False, "message": f"Invalid HF token (HTTP {code})"}
+        if pid == "openrouter":
+            code, _ = req_code("https://openrouter.ai/api/v1/auth/key", {**hdrs, "Authorization": f"Bearer {key}"})
+            return {"ok": code == 200, "message": "Verified OpenRouter key (HTTP 200)" if code == 200 else f"Invalid OpenRouter key (HTTP {code})"}
+        if pid == "google_gemini":
+            code, _ = req_code(f"https://generativelanguage.googleapis.com/v1beta/models?key={key}", hdrs)
+            return {"ok": code == 200, "message": "Verified Gemini API key (HTTP 200)" if code == 200 else f"Invalid Gemini key (HTTP {code})"}
+        if style == "anthropic":
+            code, _ = req_code(f"{url}/models", {**hdrs, "x-api-key": key, "anthropic-version": "2023-06-01"})
+            return {"ok": code == 200, "message": "Verified Anthropic key (HTTP 200)" if code == 200 else f"Invalid Anthropic key (HTTP {code})"}
+        if pid == "replicate":
+            code, _ = req_code("https://api.replicate.com/v1/account", {**hdrs, "Authorization": f"Bearer {key}"})
+            return {"ok": code == 200, "message": "Verified Replicate token (HTTP 200)" if code == 200 else f"Invalid Replicate token (HTTP {code})"}
+        if pid == "elevenlabs":
+            code, _ = req_code("https://api.elevenlabs.io/v1/user", {**hdrs, "xi-api-key": key})
+            return {"ok": code == 200, "message": "Verified ElevenLabs key (HTTP 200)" if code == 200 else f"Invalid ElevenLabs key (HTTP {code})"}
+        if style == "local":
+            code, _ = req_code(f"{url}/models" if pid != "pollinations" else url, hdrs)
+            return {"ok": 200 <= code < 500, "message": f"Local/free endpoint reachable (HTTP {code})"}
+
+        auth_h = {**hdrs, "Authorization": f"Bearer {key}"}
+        code, _ = req_code(f"{url}/models", auth_h)
+        if code in (401, 403):
+            return {"ok": False, "message": f"Invalid API key — auth rejected (HTTP {code})"}
+        # Zero-cost auth probe (catches endpoints whose /models list is public)
+        pcode, _ = req_code(
+            f"{url}/chat/completions", auth_h, method="POST",
+            body={"model": "__orion_key_check__", "messages": [{"role": "user", "content": "1"}], "max_tokens": 1},
+        )
+        if pcode in (401, 403):
+            return {"ok": False, "message": f"Invalid API key — auth rejected on probe (HTTP {pcode})"}
+        if code == 200 or pcode in (200, 400, 404, 422, 429):
+            return {"ok": True, "message": f"Verified key accepted by {meta['name']} (HTTP {code}/{pcode})"}
+        return {"ok": False, "message": f"Unexpected HTTP {code}/{pcode} from {url}"}
     except Exception as exc:
         return {"ok": False, "message": f"Connection error: {exc}"}
-
 
 def system_status() -> dict:
     bridge_active = False
@@ -365,28 +419,55 @@ def system_status() -> dict:
 
 
 def auto_pick_models(store: dict) -> dict:
-    saved_ids = {pid for pid, v in store.items() if (v or {}).get("api_key") or (PROVIDER_MAP.get(pid, {}).get("style") == "local" and (v or {}).get("enabled"))}
+    saved_ids = {
+        pid for pid, v in store.items()
+        if isinstance(v, dict) and ((v.get("api_key") and v.get("verified", True)) or (PROVIDER_MAP.get(pid, {}).get("style") == "local" and v.get("enabled")))
+    }
     has_router = bool(saved_ids & ROUTER_PROVIDERS)
+    global_avail = [m["id"] for m in RANKED_POOL if (set(m["providers"]) & saved_ids) or (has_router and "openrouter" in m["providers"])]
     selected = {}
     for mode, models in MODE_TOP10.items():
-        avail = [m for m in models if (set(m["providers"]) & saved_ids) or (has_router and "openrouter" in m["providers"])]
-        chosen = avail if avail else models
-        primary = chosen[0]["id"]
-        critics = [m["id"] for m in chosen[1:3]]
-        if len(critics) < 2:
-            for m in models:
-                if m["id"] != primary and m["id"] not in critics:
-                    critics.append(m["id"])
-                if len(critics) == 2:
-                    break
+        mode_avail = [m["id"] for m in models if (set(m["providers"]) & saved_ids) or (has_router and "openrouter" in m["providers"])]
+        ordered = []
+        for mid in (mode_avail + global_avail):
+            if mid not in ordered:
+                ordered.append(mid)
+        if ordered:
+            active_10 = ordered[:10]
+            standby = ordered[10:]
+        else:
+            active_10 = [m["id"] for m in models[:10]]
+            standby = [m["id"] for m in RANKED_POOL if m["id"] not in active_10]
         selected[mode] = {
-            "primary": primary,
-            "critics": critics,
-            "matched_count": len(avail),
+            "primary": active_10[0],
+            "critics": active_10[1:10] if mode in ("intelligence", "titan-max") else active_10[1:3],
+            "active_10": active_10,
+            "standby": standby,
+            "failed": [],
+            "live_available": len(ordered),
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
     return selected
 
+
+def swap_failed_model(mode: str, failed_id: str, reason: str = "rate_limit_or_error") -> dict:
+    data = read_mode_models()
+    entry = data.get(mode) or {}
+    active = list(entry.get("active_10") or [entry.get("primary", "")] + list(entry.get("critics") or []))
+    standby = list(entry.get("standby") or [m["id"] for m in RANKED_POOL if m["id"] not in active])
+    failed = list(entry.get("failed") or [])
+    if not standby:
+        return {"ok": False, "message": "No standby (#11+) models remaining in pool.", "entry": entry}
+    nxt = standby.pop(0)
+    if failed_id in active:
+        active[active.index(failed_id)] = nxt
+    else:
+        active[-1] = nxt
+    failed.append({"model": failed_id, "replaced_by": nxt, "reason": reason, "at": datetime.now(timezone.utc).isoformat()})
+    entry.update({"active_10": active[:10], "standby": standby, "failed": failed[-20:], "primary": active[0], "critics": active[1:10]})
+    data[mode] = entry
+    write_mode_models(data)
+    return {"ok": True, "message": f"Swapped {failed_id} -> {nxt} (next best available) & synced GEMINI.md.", "entry": entry}
 
 HTML_PAGE = r'''<!DOCTYPE html>
 <html lang="en">
@@ -434,7 +515,7 @@ input:focus,select:focus{border-color:var(--accent)}
 .pcard:hover{border-color:var(--accent2);transform:translateY(-1px)}
 .pcard.selected{border-color:var(--accent);background:#231f20}
 .pcard.saved{border-color:#23664d}
-.pcard .top{display:flex;justify-content:space-between;align-items:flex-start;gap:6px}
+.plogo{width:26px;height:26px;border-radius:7px;background:#14161a;border:1px solid #303440;display:inline-flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0}.plogo img{width:18px;height:18px;object-fit:contain}.pfb{font-size:10px;font-weight:700;color:var(--accent2);align-items:center;justify-content:center}.pcard .top{display:flex;justify-content:space-between;align-items:flex-start;gap:6px}
 .pcard .name{font-weight:650;font-size:14px}
 .pcard .sub{font-size:12px;color:var(--muted);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .badge{font-size:11px;padding:2px 7px;border-radius:6px;background:#262932;color:var(--muted)}
@@ -483,7 +564,7 @@ a{color:var(--accent2);text-decoration:none}
     <div id="keyBox" class="key-box">
       <div class="key-head">
         <div>
-          <strong id="kbName" style="font-size:17px"></strong>
+          <span id="kbLogo" style="vertical-align:middle;margin-right:8px"></span><strong id="kbName" style="font-size:17px"></strong>
           <span id="kbCat" class="pill" style="margin-left:8px"></span>
           <span id="kbEnv" class="pill" style="margin-left:6px"></span>
         </div>
@@ -616,6 +697,14 @@ function renderProviderDropdown() {
     }).join("");
 }
 
+function logoHtml(p) {
+  let host = "";
+  try { host = new URL(p.key_url).hostname.replace(/^(platform|console|app|dash|dashboard|cloud|studio|aistudio|developers|docs|build|suite|accounts|ai)\./, ""); } catch (_) {}
+  const init = p.name.slice(0, 2).toUpperCase();
+  const src = host ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64` : "";
+  return `<span class="plogo">${src ? `<img src="${src}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">` : ""}<span class="pfb" style="display:${src ? 'none' : 'flex'}">${init}</span></span>`;
+}
+
 function renderProviders() {
   const q = document.getElementById("searchBox").value.trim().toLowerCase();
   const list = STATE.providers.filter(p =>
@@ -625,10 +714,11 @@ function renderProviders() {
   document.getElementById("providerGrid").innerHTML = list.map(p => {
     const sv = STATE.saved_providers[p.id];
     const cls = ["pcard", sv ? "saved" : "", SELECTED_PID === p.id ? "selected" : ""].join(" ");
+    const tag = sv ? (sv.verified ? "Verified ✓" : "Saved") : p.cat;
     return `<div class="${cls}" onclick="openProvider('${p.id}')">
       <div class="top">
-        <div class="name">${p.name}</div>
-        <span class="badge ${sv ? 'ok' : ''}">${sv ? 'Saved' : p.cat}</span>
+        <div style="display:flex;align-items:center;gap:9px;min-width:0">${logoHtml(p)}<div class="name">${p.name}</div></div>
+        <span class="badge ${sv ? 'ok' : ''}">${tag}</span>
       </div>
       <div class="sub">${sv ? (sv.masked || 'Enabled') : p.env}</div>
     </div>`;
@@ -640,6 +730,7 @@ function openProvider(pid) {
   if (!p) return;
   SELECTED_PID = pid;
   const sv = STATE.saved_providers[pid] || {};
+  document.getElementById("kbLogo").innerHTML = logoHtml(p);
   document.getElementById("kbName").textContent = p.name;
   document.getElementById("kbCat").textContent = p.cat;
   document.getElementById("kbEnv").textContent = p.env;
@@ -761,6 +852,20 @@ function renderModePanel() {
     </tr>`;
   }).join("");
 
+  const active10 = sel.active_10 || models.map(m => m.id);
+  const standby = sel.standby || [];
+  const liveN = sel.live_available || 0;
+  const poolHtml = `
+    <div style="margin:12px 0;padding:12px;border:1px solid #2e3340;border-radius:10px;background:#16181d">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+        <strong style="font-size:13px;color:var(--ok)">Live 10-Model Red-Team Pool (${liveN ? Math.min(liveN,10) + '/10 backed by your verified keys' : 'paste keys in Tab 1 to activate live pool'})</strong>
+        <span class="pill">Standby Overflow (#11+): ${standby.length} ready</span>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+        ${active10.map((id, i) => `<span class="pill" style="display:inline-flex;align-items:center;gap:6px">#${i+1} <code>${id}</code> <button class="btn" style="padding:1px 6px;font-size:11px" title="Simulate error/limit and swap with #11" onclick="testFailover('${id}')">Swap</button></span>`).join("")}
+      </div>
+      <div style="font-size:12px;color:var(--muted)">Next on deck if any model hits an error/rate limit: ${standby.length ? standby.slice(0, 5).map((id, i) => `<code>#${11+i} ${id}</code>`).join(" ") : "Add more provider keys (or OpenRouter) to populate #11+ overflow."}</div>
+    </div>`;
   document.getElementById("modeCard").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
       <div>
@@ -769,10 +874,19 @@ function renderModePanel() {
       </div>
       <div class="pill accent">Primary: ${sel.primary}</div>
     </div>
+    ${poolHtml}
     <table>
       <thead><tr><th>Rank</th><th>Model (Top 10)</th><th>Best Role</th><th>Context</th><th>Provider Status</th><th>Primary</th><th>Critic / Fallback</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>`;
+}
+
+async function testFailover(id) {
+  const res = await api("/api/pool/failover", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({mode:ACTIVE_MODE, failed_model:id, reason:"manual_or_429_test"})});
+  const msg = document.getElementById("modeMsg");
+  msg.className = "status-msg " + (res.ok ? "ok" : "err");
+  msg.textContent = res.message;
+  await loadState();
 }
 
 function pickPrimary(id) {
@@ -906,7 +1020,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "masked": mask_key(v.get("api_key", "")),
                     "base_url": v.get("base_url", ""),
                     "enabled": bool(v.get("enabled", True)),
-                    "updated_at": v.get("updated_at", ""),
+                    "verified": bool(v.get("verified", False)), "verify_msg": v.get("verify_msg", ""), "updated_at": v.get("updated_at", ""),
                 }
             return self._json(200, {
                 "providers": PROVIDERS,
@@ -933,23 +1047,36 @@ class StudioHandler(BaseHTTPRequestHandler):
             base_url = str(body.get("base_url", "")).strip() or meta["base"]
             if not new_key and meta["style"] != "local":
                 return self._json(400, {"ok": False, "message": "Please paste an API key before saving."})
+            check = test_provider_connection(pid, new_key, base_url)
+            if not check["ok"] and meta["style"] != "local":
+                return self._json(400, {"ok": False, "message": f"Key verification failed — not saved: {check['message']}"})
             store[pid] = {
                 "api_key": new_key,
                 "base_url": base_url,
                 "env": meta["env"],
                 "enabled": True,
+                "verified": bool(check["ok"]),
+                "verify_msg": check["message"],
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
             write_providers_store(store)
-            extra = " (also synced to ~/.gemini/config/mcp_config.json)" if pid == "huggingface" else ""
-            return self._json(200, {"ok": True, "message": f"Saved {meta['name']} securely to ~/.titan-verify/providers.json & .env{extra}."})
+            write_mode_models(auto_pick_models(store))
+            extra = " + synced Hugging Face MCP" if pid == "huggingface" else ""
+            return self._json(200, {"ok": True, "message": f"Verified & saved {meta['name']} ({check['message']}){extra}. Updated Best-10 + #11+ pool."})
 
         if path == "/api/provider/delete":
             pid = str(body.get("id", "")).strip()
             store = read_providers_store()
             store.pop(pid, None)
             write_providers_store(store)
-            return self._json(200, {"ok": True, "message": f"Removed {pid}."})
+            write_mode_models(auto_pick_models(store))
+            return self._json(200, {"ok": True, "message": f"Removed {pid} & refreshed Best-10 pool."})
+
+        if path == "/api/pool/failover":
+            mode = str(body.get("mode", "intelligence"))
+            failed_id = str(body.get("failed_model", ""))
+            reason = str(body.get("reason", "error_or_limit"))
+            return self._json(200, swap_failed_model(mode, failed_id, reason))
 
         if path == "/api/provider/test":
             pid = str(body.get("id", "")).strip()
