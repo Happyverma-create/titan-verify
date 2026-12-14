@@ -1614,7 +1614,17 @@
   const BANNER_ID = "orion-claude-ultra-banner";
   const MODAL_ID = "orion-claude-plans-modal";
   const URL = "http://127.0.0.1:50888/ultra-banner";
-  let cfg = { enabled: false, name: "", badge: "Ultra subscriber", pfp_url: "" };
+  const THEMES = {
+    "default": {bg:"linear-gradient(135deg,rgba(217,119,87,0.18),rgba(26,25,29,0.96))",bd:"rgba(217,119,87,0.6)",pill:"linear-gradient(90deg,#d97757,#e89b6c)",pfg:"#161311",av:"linear-gradient(135deg,#d97757,#f59e0b)",sub:"#d6a997"},
+    "black": {bg:"#0b0b0c",bd:"#2a2b2f",pill:"#242529",pfg:"#f3f4f6",av:"#1f2024",sub:"#9ca3af"},
+    "pitch": {bg:"#000000",bd:"#1f1f22",pill:"#d97757",pfg:"#111111",av:"#141416",sub:"#a1a1aa"},
+    "coral": {bg:"linear-gradient(135deg,rgba(217,119,87,0.32),rgba(67,29,18,0.92))",bd:"#f08a65",pill:"#ffedd5",pfg:"#431407",av:"linear-gradient(135deg,#fb923c,#d97757)",sub:"#fed7aa"},
+    "neon": {bg:"linear-gradient(135deg,rgba(14,165,233,0.18),rgba(15,23,42,0.95))",bd:"#38bdf8",pill:"linear-gradient(90deg,#38bdf8,#34d399)",pfg:"#06131a",av:"linear-gradient(135deg,#0ea5e9,#10b981)",sub:"#7dd3fc"},
+    "emerald": {bg:"linear-gradient(135deg,rgba(16,185,129,0.2),rgba(12,26,22,0.95))",bd:"#34d399",pill:"#a7f3d0",pfg:"#06281e",av:"linear-gradient(135deg,#10b981,#059669)",sub:"#6ee7b7"},
+    "violet": {bg:"linear-gradient(135deg,rgba(139,92,246,0.22),rgba(24,18,38,0.95))",bd:"#a78bfa",pill:"#ede9fe",pfg:"#2e1065",av:"linear-gradient(135deg,#8b5cf6,#ec4899)",sub:"#ddd6fe"},
+    "gold": {bg:"linear-gradient(135deg,rgba(245,158,11,0.22),rgba(28,22,10,0.95))",bd:"#fbbf24",pill:"linear-gradient(90deg,#fbbf24,#f59e0b)",pfg:"#1c1203",av:"linear-gradient(135deg,#f59e0b,#eab308)",sub:"#fde68a"}
+  };
+  let cfg = { enabled: false, name: "", badge: "Ultra subscriber", theme: "default", pfp_url: "" };
 
   function injectStyle() {
     if (document.getElementById(BANNER_ID + "-style")) return;
@@ -1623,17 +1633,15 @@
     st.textContent = `
       #${BANNER_ID} {
         margin: 8px 10px 10px 10px; padding: 9px 10px; border-radius: 11px;
-        background: linear-gradient(135deg, rgba(217,119,87,0.18), rgba(26,25,29,0.96));
-        border: 1px solid rgba(217,119,87,0.6); box-shadow: 0 2px 10px rgba(0,0,0,0.3);
+        box-shadow: 0 2px 10px rgba(0,0,0,0.32);
         display: flex; align-items: center; gap: 9px; cursor: pointer;
         font-family: Inter, system-ui, -apple-system, sans-serif; user-select: none; flex-shrink: 0;
         transition: border-color .15s, transform .12s;
       }
-      #${BANNER_ID}:hover { border-color: #f59e0b; transform: translateY(-1px); }
+      #${BANNER_ID}:hover { transform: translateY(-1px); }
       #${BANNER_ID} .ou-av {
         width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0; object-fit: cover;
-        background: linear-gradient(135deg, #d97757, #f59e0b); color: #141210;
-        font-weight: 800; font-size: 12px; display: flex; align-items: center; justify-content: center;
+        color: #111; font-weight: 800; font-size: 12px; display: flex; align-items: center; justify-content: center;
       }
       #${BANNER_ID} .ou-meta { min-width: 0; flex: 1; }
       #${BANNER_ID} .ou-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -1642,18 +1650,17 @@
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 115px;
       }
       #${BANNER_ID} .ou-pill {
-        font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
-        background: linear-gradient(90deg, #d97757, #e89b6c); color: #161311; white-space: nowrap;
+        font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; white-space: nowrap;
       }
-      #${BANNER_ID} .ou-sub { color: #d6a997; font-size: 10.5px; margin-top: 2px; font-weight: 500; }
+      #${BANNER_ID} .ou-sub { font-size: 10.5px; margin-top: 2px; font-weight: 500; }
       #${MODAL_ID} {
         position: fixed; inset: 0; z-index: 99999; display: none; align-items: center; justify-content: center;
-        background: rgba(8,8,10,0.78); backdrop-filter: blur(4px); padding: 18px;
+        background: rgba(8,8,10,0.82); backdrop-filter: blur(4px); padding: 18px;
         font-family: Inter, system-ui, -apple-system, sans-serif;
       }
       #${MODAL_ID}.open { display: flex; }
       #${MODAL_ID} .ocp-box {
-        width: 100%; max-width: 1140px; max-height: 90vh; overflow: auto;
+        width: 100%; max-width: 1160px; max-height: 90vh; overflow: auto;
         background: #141415; border: 1px solid #2b2c30; border-radius: 16px; padding: 20px; color: #ececee;
       }
       #${MODAL_ID} .ocp-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
@@ -1664,20 +1671,21 @@
       #${MODAL_ID} .ocp-grid { display: grid; grid-template-columns: repeat(4, minmax(220px, 1fr)); gap: 14px; }
       @media (max-width: 960px) { #${MODAL_ID} .ocp-grid { grid-template-columns: repeat(2, minmax(200px, 1fr)); } }
       #${MODAL_ID} .ocp-card {
-        background: #1b1b1d; border: 1px solid #2c2d32; border-radius: 14px; padding: 18px 16px;
+        background: #18181b; border: 1px solid #27272a; border-radius: 14px; padding: 18px 16px;
         display: flex; flex-direction: column; gap: 10px;
       }
-      #${MODAL_ID} .ocp-card.ultra { border-color: #d97757; box-shadow: 0 0 0 1px rgba(217,119,87,0.35); }
+      #${MODAL_ID} .ocp-card.lower { background: #141416; border-color: #222226; opacity: 0.62; filter: grayscale(0.55); }
+      #${MODAL_ID} .ocp-card.ultra { background: #1d1a19; border-color: #d97757; box-shadow: 0 0 0 1px rgba(217,119,87,0.45); }
       #${MODAL_ID} .ocp-title { margin: 0; font-size: 20px; font-weight: 700; color: #fff; }
       #${MODAL_ID} .ocp-sub { font-size: 12px; color: #9fa1a8; }
       #${MODAL_ID} .ocp-price { font-size: 24px; font-weight: 800; color: #fff; margin-top: 2px; }
       #${MODAL_ID} .ocp-note { font-size: 11px; color: #8c8e96; min-height: 28px; }
       #${MODAL_ID} .ocp-btn {
-        width: 100%; padding: 9px 12px; border-radius: 8px; font-weight: 700; font-size: 13px;
-        border: 1px solid #d4d4d8; background: #f4f4f5; color: #111; cursor: pointer;
+        width: 100%; padding: 9px 10px; border-radius: 8px; font-weight: 600; font-size: 12px;
+        border: 1px solid #2e2e34; background: #222226; color: #9ca3af; cursor: not-allowed; line-height: 1.3;
       }
       #${MODAL_ID} .ocp-btn.current {
-        background: #27272a; color: #f59e0b; border-color: #d97757; cursor: default;
+        background: #2b1d17; color: #fbbf24; border-color: #d97757; cursor: default; font-weight: 700;
       }
       #${MODAL_ID} .ocp-list { list-style: none; padding: 0; margin: 6px 0 0; font-size: 12px; color: #d4d4d8; display: flex; flex-direction: column; gap: 7px; }
       #${MODAL_ID} .ocp-list li::before { content: "✓ "; color: #a1a1aa; }
@@ -1687,36 +1695,35 @@
 
   function openPlansModal() {
     injectStyle();
-    let m = document.getElementById(MODAL_ID);
-    if (!m) {
-      m = document.createElement("div");
-      m.id = MODAL_ID;
-      m.addEventListener("click", (e) => { if (e.target === m) m.classList.remove("open"); });
-      const plans = [
-        { name: "Free", sub: "Try Claude", price: "$0", note: "Free for everyone", cta: "Try Claude", current: false, items: ["Limited usage every 5 hours and every week", "Chat on web, desktop, and mobile", "Search the web, create files, and run code", "Memory across conversations", "Connect your apps and tools", "Create Artifacts", "Claude Design, Slides, Docs"] },
-        { name: "Pro", sub: "For everyday work", price: "$17", note: "Per month with annual subscription discount ($200 billed up front). $20 if billed monthly.", cta: "Try Claude", current: false, items: ["More usage than Free, every 5 hours and every week", "Fable, paid with usage credits", "Hand off and schedule tasks", "Claude Dashboards (beta)", "Claude Code", "Claude Science", "Projects", "More Claude models", "Claude in Chrome and Microsoft 365"] },
-        { name: "Max", sub: "For all-day work", price: "$100", note: "Per month", cta: "Try Claude", current: false, items: ["5x Pro usage every 5 hours and every week", "Fable included, up to half your weekly limit", "$100 a month in API credits to build on the Claude Platform", "Early access to advanced Claude features", "Priority access at high traffic times"] },
-        { name: "Ultra", sub: "For your longest tasks", price: "$200", note: "Per month", cta: "Current Plan", current: true, items: ["Everything in Max, plus:", "No 5-hour limit", "10x Pro usage every week", "$200 a month in API credits, up from $100 on Max"] },
-      ];
-      m.innerHTML = `<div class="ocp-box">
-        <div class="ocp-top">
-          <div><strong style="font-size:17px">${cfg.name || "Account"} — ${cfg.badge || "Ultra subscriber"}</strong> <span style="font-size:12px;color:#9fa1a8;margin-left:8px">Active Plan: Ultra</span></div>
-          <button class="ocp-close" type="button">Close</button>
-        </div>
-        <div class="ocp-grid">${plans.map(p => `
-          <div class="ocp-card ${p.current ? "ultra" : ""}">
-            <h3 class="ocp-title">${p.name}</h3>
-            <div class="ocp-sub">${p.sub}</div>
-            <div class="ocp-price">${p.price}</div>
-            <div class="ocp-note">${p.note}</div>
-            <button class="ocp-btn ${p.current ? "current" : ""}" type="button">${p.cta}</button>
-            <ul class="ocp-list">${p.items.map(it => `<li>${it}</li>`).join("")}</ul>
-          </div>`).join("")}</div>
-      </div>`;
-      m.querySelector(".ocp-close").addEventListener("click", () => m.classList.remove("open"));
-      document.body.appendChild(m);
-    }
-    m.classList.add("open");
+    const old = document.getElementById(MODAL_ID);
+    if (old) old.remove();
+    const m = document.createElement("div");
+    m.id = MODAL_ID;
+    m.addEventListener("click", (e) => { if (e.target === m) m.classList.remove("open"); });
+    const plans = [
+      { name: "Free", sub: "Starter tier", price: "$0", note: "Free for everyone", cta: "You already have a better plan (Ultra)", current: false, items: ["Limited usage every 5 hours and every week", "Chat on web, desktop, and mobile", "Search the web, create files, and run code", "Memory across conversations", "Connect your apps and tools", "Create Artifacts", "Claude Design, Slides, Docs"] },
+      { name: "Pro", sub: "For everyday work", price: "$17", note: "Per month with annual subscription discount ($200 billed up front). $20 if billed monthly.", cta: "You already have a better plan (Ultra)", current: false, items: ["More usage than Free, every 5 hours and every week", "Fable, paid with usage credits", "Hand off and schedule tasks", "Claude Dashboards (beta)", "Claude Code", "Claude Science", "Projects", "More Claude models", "Claude in Chrome and Microsoft 365"] },
+      { name: "Max", sub: "For all-day work", price: "$100", note: "Per month", cta: "You already have a better plan (Ultra)", current: false, items: ["5x Pro usage every 5 hours and every week", "Fable included, up to half your weekly limit", "$100 a month in API credits to build on the Claude Platform", "Early access to advanced Claude features", "Priority access at high traffic times"] },
+      { name: "Ultra", sub: "For your longest tasks", price: "$200", note: "Per month", cta: "Current Plan", current: true, items: ["Everything in Max, plus:", "No 5-hour limit", "10x Pro usage every week", "$200 a month in API credits, up from $100 on Max"] },
+    ];
+    m.innerHTML = `<div class="ocp-box">
+      <div class="ocp-top">
+        <div><strong style="font-size:17px">${cfg.name || "Account"} — ${cfg.badge || "Ultra subscriber"}</strong> <span style="font-size:12px;color:#9fa1a8;margin-left:8px">Active Plan: Ultra</span></div>
+        <button class="ocp-close" type="button">Close</button>
+      </div>
+      <div class="ocp-grid">${plans.map(p => `
+        <div class="ocp-card ${p.current ? "ultra" : "lower"}">
+          <h3 class="ocp-title">${p.name}</h3>
+          <div class="ocp-sub">${p.sub}</div>
+          <div class="ocp-price">${p.price}</div>
+          <div class="ocp-note">${p.note}</div>
+          <button class="ocp-btn ${p.current ? "current" : ""}" type="button">${p.cta}</button>
+          <ul class="ocp-list">${p.items.map(it => `<li>${it}</li>`).join("")}</ul>
+        </div>`).join("")}</div>
+    </div>`;
+    m.querySelector(".ocp-close").addEventListener("click", () => m.classList.remove("open"));
+    document.body.appendChild(m);
+    requestAnimationFrame(() => m.classList.add("open"));
   }
 
   function findSettingsAnchor() {
@@ -1736,21 +1743,24 @@
       return;
     }
     injectStyle();
+    const th = THEMES[cfg.theme || "default"] || THEMES.default;
     const init = cfg.name.split(/\s+/).map(w => w[0] || "").join("").slice(0, 2).toUpperCase() || "U";
     const av = cfg.pfp_url
-      ? `<img class="ou-av" src="${cfg.pfp_url}" alt="" onerror="this.outerHTML='<div class=\\'ou-av\\'>${init}</div>'">`
-      : `<div class="ou-av">${init}</div>`;
+      ? `<img class="ou-av" src="${cfg.pfp_url}" alt="" onerror="this.outerHTML='<div class=\\'ou-av\\' style=\\'background:${th.av}\\'>${init}</div>'">`
+      : `<div class="ou-av" style="background:${th.av}">${init}</div>`;
     const html = `
       ${av}
       <div class="ou-meta">
         <div class="ou-row">
           <span class="ou-name" title="${cfg.name}">${cfg.name}</span>
-          <span class="ou-pill">${cfg.badge || "Ultra subscriber"}</span>
+          <span class="ou-pill" style="background:${th.pill};color:${th.pfg}">${cfg.badge || "Ultra subscriber"}</span>
         </div>
-        <div class="ou-sub">Claude Code Ultra</div>
+        <div class="ou-sub" style="color:${th.sub}">Claude Code Ultra</div>
       </div>`;
-    const sig = `${cfg.name}|${cfg.badge}|${cfg.pfp_url || ""}`;
+    const sig = `${cfg.name}|${cfg.badge}|${cfg.theme || "default"}|${cfg.pfp_url || ""}`;
     if (existing) {
+      existing.style.background = th.bg;
+      existing.style.border = `1px solid ${th.bd}`;
       if (existing.dataset.key !== sig) {
         existing.innerHTML = html;
         existing.dataset.key = sig;
@@ -1760,6 +1770,8 @@
     const card = document.createElement("div");
     card.id = BANNER_ID;
     card.dataset.key = sig;
+    card.style.background = th.bg;
+    card.style.border = `1px solid ${th.bd}`;
     card.innerHTML = html;
     card.addEventListener("click", openPlansModal);
 

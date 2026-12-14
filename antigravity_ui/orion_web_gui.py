@@ -381,8 +381,24 @@ def find_pfp_file() -> Path:
     return None
 
 
+BANNER_THEMES = {
+    "default": {"label": "Default (Coral Glass)", "bg": "linear-gradient(135deg, rgba(217,119,87,0.18), rgba(26,25,29,0.96))", "border": "rgba(217,119,87,0.6)", "pill": "linear-gradient(90deg, #d97757, #e89b6c)", "pill_fg": "#161311", "av": "linear-gradient(135deg, #d97757, #f59e0b)", "sub": "#d6a997"},
+    "black": {"label": "Black Banner", "bg": "#0b0b0c", "border": "#2a2b2f", "pill": "#242529", "pill_fg": "#f3f4f6", "av": "#1f2024", "sub": "#9ca3af"},
+    "pitch": {"label": "Pitch Void (Pure #000)", "bg": "#000000", "border": "#1f1f22", "pill": "#d97757", "pill_fg": "#111111", "av": "#141416", "sub": "#a1a1aa"},
+    "coral": {"label": "Claude Coral Forge", "bg": "linear-gradient(135deg, rgba(217,119,87,0.32), rgba(67,29,18,0.92))", "border": "#f08a65", "pill": "#ffedd5", "pill_fg": "#431407", "av": "linear-gradient(135deg, #fb923c, #d97757)", "sub": "#fed7aa"},
+    "neon": {"label": "Cyber Neon", "bg": "linear-gradient(135deg, rgba(14,165,233,0.18), rgba(15,23,42,0.95))", "border": "#38bdf8", "pill": "linear-gradient(90deg, #38bdf8, #34d399)", "pill_fg": "#06131a", "av": "linear-gradient(135deg, #0ea5e9, #10b981)", "sub": "#7dd3fc"},
+    "emerald": {"label": "Emerald Ultra", "bg": "linear-gradient(135deg, rgba(16,185,129,0.2), rgba(12,26,22,0.95))", "border": "#34d399", "pill": "#a7f3d0", "pill_fg": "#06281e", "av": "linear-gradient(135deg, #10b981, #059669)", "sub": "#6ee7b7"},
+    "violet": {"label": "Royal Violet", "bg": "linear-gradient(135deg, rgba(139,92,246,0.22), rgba(24,18,38,0.95))", "border": "#a78bfa", "pill": "#ede9fe", "pill_fg": "#2e1065", "av": "linear-gradient(135deg, #8b5cf6, #ec4899)", "sub": "#ddd6fe"},
+    "gold": {"label": "Gold Crown", "bg": "linear-gradient(135deg, rgba(245,158,11,0.22), rgba(28,22,10,0.95))", "border": "#fbbf24", "pill": "linear-gradient(90deg, #fbbf24, #f59e0b)", "pill_fg": "#1c1203", "av": "linear-gradient(135deg, #f59e0b, #eab308)", "sub": "#fde68a"},
+}
+
+
+def get_banner_theme(theme_id: str) -> dict:
+    return BANNER_THEMES.get(theme_id or "default", BANNER_THEMES["default"])
+
+
 def read_ultra_banner() -> dict:
-    d = {"enabled": False, "name": "", "badge": "Ultra subscriber", "has_pfp": False, "pfp_url": ""}
+    d = {"enabled": False, "name": "", "badge": "Ultra subscriber", "theme": "default", "has_pfp": False, "pfp_url": ""}
     if ULTRA_BANNER_FILE.is_file():
         try:
             loaded = json.loads(ULTRA_BANNER_FILE.read_text(encoding="utf-8"))
@@ -536,7 +552,7 @@ def build_ultra_plugin_js(name: str, badge: str) -> str:
 """
 
 
-def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber", pfp_data_url: str = "") -> dict:
+def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber", pfp_data_url: str = "", theme: str = "default") -> dict:
     name = (name or "").strip()
     badge = (badge or "Ultra subscriber").strip()
     if not name:
@@ -545,7 +561,7 @@ def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber", pfp_
     if pfp_data_url:
         save_pfp_data_url(pfp_data_url)
     pfp = find_pfp_file()
-    cfg = {"enabled": True, "name": name, "badge": badge, "has_pfp": bool(pfp), "pfp_url": f"http://127.0.0.1:50888/ultra-pfp?t={int(pfp.stat().st_mtime)}" if pfp else "", "updated_at": datetime.now(timezone.utc).isoformat()}
+    cfg = {"enabled": True, "name": name, "badge": badge, "theme": theme if theme in BANNER_THEMES else "default", "has_pfp": bool(pfp), "pfp_url": f"http://127.0.0.1:50888/ultra-pfp?t={int(pfp.stat().st_mtime)}" if pfp else "", "updated_at": datetime.now(timezone.utc).isoformat()}
     ULTRA_BANNER_FILE.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     manifest = {
         "name": "orion-ultra-banner",
@@ -1357,6 +1373,19 @@ a{color:var(--accent2);text-decoration:none}
           <label>Badge Text</label>
           <input id="ubBadge" type="text" value="Ultra subscriber" oninput="renderUltraPreview()">
         </div>
+        <div class="field" style="margin-bottom:10px">
+          <label>Banner Theme</label>
+          <select id="ubTheme" style="width:100%" onchange="renderUltraPreview()">
+            <option value="default">Default (Coral Glass)</option>
+            <option value="black">Black Banner</option>
+            <option value="pitch">Pitch Void (Pure Black)</option>
+            <option value="coral">Claude Coral Forge</option>
+            <option value="neon">Cyber Neon</option>
+            <option value="emerald">Emerald Ultra</option>
+            <option value="violet">Royal Violet</option>
+            <option value="gold">Gold Crown</option>
+          </select>
+        </div>
         <div id="ubPreview" style="margin-bottom:12px"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn primary" type="button" onclick="saveUltraBanner()">Install / Update Ultra Banner</button>
@@ -1762,48 +1791,51 @@ async function saveModes() {
 
 let UB_PFP_DATA = "";
 let UB_PFP_URL = "";
+const UB_THEMES = {
+  "default": {bg:"linear-gradient(135deg,rgba(217,119,87,.18),rgba(26,25,29,.96))",bd:"rgba(217,119,87,.6)",pill:"linear-gradient(90deg,#d97757,#e89b6c)",pfg:"#161311",av:"linear-gradient(135deg,#d97757,#f59e0b)",sub:"#d6a997"},
+  "black": {bg:"#0b0b0c",bd:"#2a2b2f",pill:"#242529",pfg:"#f3f4f6",av:"#1f2024",sub:"#9ca3af"},
+  "pitch": {bg:"#000000",bd:"#1f1f22",pill:"#d97757",pfg:"#111111",av:"#141416",sub:"#a1a1aa"},
+  "coral": {bg:"linear-gradient(135deg,rgba(217,119,87,.32),rgba(67,29,18,.92))",bd:"#f08a65",pill:"#ffedd5",pfg:"#431407",av:"linear-gradient(135deg,#fb923c,#d97757)",sub:"#fed7aa"},
+  "neon": {bg:"linear-gradient(135deg,rgba(14,165,233,.18),rgba(15,23,42,.95))",bd:"#38bdf8",pill:"linear-gradient(90deg,#38bdf8,#34d399)",pfg:"#06131a",av:"linear-gradient(135deg,#0ea5e9,#10b981)",sub:"#7dd3fc"},
+  "emerald": {bg:"linear-gradient(135deg,rgba(16,185,129,.2),rgba(12,26,22,.95))",bd:"#34d399",pill:"#a7f3d0",pfg:"#06281e",av:"linear-gradient(135deg,#10b981,#059669)",sub:"#6ee7b7"},
+  "violet": {bg:"linear-gradient(135deg,rgba(139,92,246,.22),rgba(24,18,38,.95))",bd:"#a78bfa",pill:"#ede9fe",pfg:"#2e1065",av:"linear-gradient(135deg,#8b5cf6,#ec4899)",sub:"#ddd6fe"},
+  "gold": {bg:"linear-gradient(135deg,rgba(245,158,11,.22),rgba(28,22,10,.95))",bd:"#fbbf24",pill:"linear-gradient(90deg,#fbbf24,#f59e0b)",pfg:"#1c1203",av:"linear-gradient(135deg,#f59e0b,#eab308)",sub:"#fde68a"}
+};
 
 function handlePfpSelect(inp) {
   const f = inp.files && inp.files[0];
   if (!f) return;
   document.getElementById("ubPfpName").textContent = f.name;
   const reader = new FileReader();
-  reader.onload = () => {
-    UB_PFP_DATA = String(reader.result || "");
-    UB_PFP_URL = UB_PFP_DATA;
-    renderUltraPreview();
-  };
-  reader.readAsDataURL(f);
-  inp.value = "";
+  reader.onload = () => { UB_PFP_DATA = String(reader.result || ""); UB_PFP_URL = UB_PFP_DATA; renderUltraPreview(); };
+  reader.readAsDataURL(f); inp.value = "";
 }
 
 function renderUltraPreview() {
   const name = (document.getElementById("ubName")?.value || "").trim() || "Your Name";
   const badge = (document.getElementById("ubBadge")?.value || "").trim() || "Ultra subscriber";
+  const th = UB_THEMES[document.getElementById("ubTheme")?.value || "default"] || UB_THEMES.default;
   const init = name.split(/\s+/).map(w => w[0] || "").join("").slice(0, 2).toUpperCase() || "U";
-  const imgSrc = UB_PFP_URL || "";
-  const avHtml = imgSrc
-    ? `<img src="${imgSrc}" alt="" style="width:28px;height:28px;border-radius:8px;object-fit:cover;flex-shrink:0">`
-    : `<div style="width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,#d97757,#f59e0b);color:#141210;font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center;flex-shrink:0">${init}</div>`;
+  const avHtml = UB_PFP_URL
+    ? `<img src="${UB_PFP_URL}" alt="" style="width:28px;height:28px;border-radius:8px;object-fit:cover;flex-shrink:0">`
+    : `<div style="width:28px;height:28px;border-radius:8px;background:${th.av};color:#111;font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center;flex-shrink:0">${init}</div>`;
   const el = document.getElementById("ubPreview");
   if (!el) return;
-  el.innerHTML = `<div style="padding:10px 11px;border-radius:11px;background:linear-gradient(135deg,rgba(217,119,87,.16),rgba(30,28,32,.95));border:1px solid rgba(217,119,87,.55);display:flex;align-items:center;gap:9px">
+  el.innerHTML = `<div style="padding:10px 11px;border-radius:11px;background:${th.bg};border:1px solid ${th.bd};display:flex;align-items:center;gap:9px">
     ${avHtml}
-    <div><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><strong style="font-size:13px">${name}</strong><span style="font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:linear-gradient(90deg,#d97757,#e89b6c);color:#161311">${badge}</span></div><div style="font-size:10.5px;color:#c8a293;margin-top:2px">Claude Code Ultra</div></div>
+    <div><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><strong style="font-size:13px">${name}</strong><span style="font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:${th.pill};color:${th.pfg}">${badge}</span></div><div style="font-size:10.5px;color:${th.sub};margin-top:2px">Claude Code Ultra</div></div>
   </div>`;
 }
 
 async function saveUltraBanner() {
   const msg = document.getElementById("instMsg");
-  msg.className = "status-msg"; msg.textContent = "Saving PFP & installing Ultra sidebar banner...";
+  msg.className = "status-msg"; msg.textContent = "Saving banner & theme...";
   const res = await api("/api/ultra-banner/save", {
     method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({name: document.getElementById("ubName").value, badge: document.getElementById("ubBadge").value, pfp_data_url: UB_PFP_DATA})
+    body: JSON.stringify({name: document.getElementById("ubName").value, badge: document.getElementById("ubBadge").value, theme: document.getElementById("ubTheme")?.value || "default", pfp_data_url: UB_PFP_DATA})
   });
   msg.className = "status-msg " + (res.ok ? "ok" : "err");
-  msg.textContent = res.message;
-  UB_PFP_DATA = "";
-  await loadState();
+  msg.textContent = res.message; UB_PFP_DATA = ""; await loadState();
 }
 
 async function removeUltraBanner() {
@@ -1826,6 +1858,7 @@ function renderInstaller() {
   const ub = STATE.ultra_banner || {};
   if (document.getElementById("ubName") && !document.getElementById("ubName").value && ub.name) document.getElementById("ubName").value = ub.name;
   if (document.getElementById("ubBadge") && ub.badge) document.getElementById("ubBadge").value = ub.badge;
+  if (document.getElementById("ubTheme") && ub.theme) document.getElementById("ubTheme").value = ub.theme;
   if (!UB_PFP_DATA && ub.pfp_url) { UB_PFP_URL = ub.pfp_url; if (document.getElementById("ubPfpName")) document.getElementById("ubPfpName").textContent = "Custom PFP active"; }
   renderUltraPreview();
   document.getElementById("stMcp").innerHTML =
@@ -2105,7 +2138,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "message": "Saved & synced active Red-Team pool and failover queue to GEMINI.md."})
 
         if path == "/api/ultra-banner/save":
-            return self._json(200, install_ultra_banner_plugin(str(body.get("name", "")), str(body.get("badge", "Ultra subscriber")), str(body.get("pfp_data_url", ""))))
+            return self._json(200, install_ultra_banner_plugin(str(body.get("name", "")), str(body.get("badge", "Ultra subscriber")), str(body.get("pfp_data_url", "")), str(body.get("theme", "default"))))
 
         if path == "/api/ultra-banner/delete":
             return self._json(200, remove_ultra_banner_plugin())
