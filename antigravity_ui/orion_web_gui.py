@@ -594,6 +594,46 @@ def remove_ultra_banner_plugin() -> dict:
 # ORION_ULTRA_BANNER_END
 
 
+# ORION_EXEC_PANEL_START
+EXEC_MODE_FILE = TITAN_DIR / "execution_mode.json"
+EXEC_MODES_META = {
+    "turbo": {"label": "Turbo", "desc": "Fast autonomous execution with minimal pauses."},
+    "manual": {"label": "Manual", "desc": "Confirm before running commands or editing files."},
+    "balanced": {"label": "Balanced", "desc": "Autonomous routine edits/tests; confirm risky actions."},
+    "autonomous": {"label": "Autonomous", "desc": "Full end-to-end execution and error recovery."},
+}
+
+
+def read_exec_mode_state() -> dict:
+    cur = "balanced"
+    if EXEC_MODE_FILE.is_file():
+        try:
+            d = json.loads(EXEC_MODE_FILE.read_text(encoding="utf-8"))
+            if isinstance(d, dict) and d.get("exec_mode") in EXEC_MODES_META:
+                cur = d["exec_mode"]
+        except (OSError, ValueError):
+            pass
+    return {"exec_mode": cur, **EXEC_MODES_META[cur]}
+
+
+def set_exec_mode_state(mode_key: str) -> dict:
+    mk = mode_key if mode_key in EXEC_MODES_META else "balanced"
+    ensure_dirs()
+    EXEC_MODE_FILE.write_text(json.dumps({"exec_mode": mk}, indent=2) + "\n", encoding="utf-8")
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:50888/execution-mode",
+            data=json.dumps({"exec_mode": mk}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=2).read()
+    except Exception:
+        pass
+    return {"ok": True, "message": f"Execution mode set to {EXEC_MODES_META[mk]['label']} ({mk}).", **read_exec_mode_state()}
+# ORION_EXEC_PANEL_END
+
+
 def ensure_dirs():
     TITAN_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -1354,6 +1394,19 @@ a{color:var(--accent2);text-decoration:none}
 
   <section id="sec-installer" class="section">
     <div class="inst-grid">
+      <!-- EXEC_MODE_CARD_START -->
+      <div class="icard" style="border-color:#2b6384">
+        <h3>Execution Mode Panel</h3>
+        <p style="font-size:13px;color:var(--muted)">Choose how Antigravity executes steps (<code>Turbo</code>, <code>Manual</code>, <code>Balanced</code>, <code>Autonomous</code>) and sync to <code>GEMINI.md</code>.</p>
+        <div id="stExecMode" style="margin-bottom:10px;font-size:13px"></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn" type="button" onclick="setExecMode('turbo')">Turbo</button>
+          <button class="btn" type="button" onclick="setExecMode('manual')">Manual</button>
+          <button class="btn" type="button" onclick="setExecMode('balanced')">Balanced</button>
+          <button class="btn" type="button" onclick="setExecMode('autonomous')">Autonomous</button>
+        </div>
+      </div>
+      <!-- EXEC_MODE_CARD_END -->
       <!-- ULTRA_BANNER_CARD_START -->
       <div class="icard" style="border-color:#6b3b2b">
         <h3>Claude Code Ultra Sidebar Banner</h3>
@@ -1861,6 +1914,8 @@ function renderInstaller() {
   if (document.getElementById("ubTheme") && ub.theme) document.getElementById("ubTheme").value = ub.theme;
   if (!UB_PFP_DATA && ub.pfp_url) { UB_PFP_URL = ub.pfp_url; if (document.getElementById("ubPfpName")) document.getElementById("ubPfpName").textContent = "Custom PFP active"; }
   renderUltraPreview();
+  const em = STATE.exec_mode || {label: "Balanced", exec_mode: "balanced", desc: ""};
+  if (document.getElementById("stExecMode")) document.getElementById("stExecMode").innerHTML = `<span class="badge ok">Active: ${em.label} (${em.exec_mode})</span><div style="font-size:12px;color:var(--muted);margin-top:4px">${em.desc || ""}</div>`;
   document.getElementById("stMcp").innerHTML =
     'MCP Servers: ' + ((s.mcp_servers && s.mcp_servers.length) ? s.mcp_servers.map(x => `<code>${x}</code>`).join(" ") : 'none');
 }
@@ -1874,6 +1929,14 @@ async function runAction(action) {
     headers: {"Content-Type": "application/json"},
     body: JSON.stringify({action})
   });
+  msg.className = "status-msg " + (res.ok ? "ok" : "err");
+  msg.textContent = res.message;
+  await loadState();
+}
+
+async function setExecMode(exec_mode) {
+  const msg = document.getElementById("instMsg");
+  const res = await api("/api/exec-mode", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({exec_mode})});
   msg.className = "status-msg " + (res.ok ? "ok" : "err");
   msg.textContent = res.message;
   await loadState();
@@ -1958,6 +2021,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "mode_models": read_mode_models(),
                 "owned_models": build_owned_models(raw_store),
                 "system": system_status(),
+                "exec_mode": read_exec_mode_state(),
                 "ultra_banner": read_ultra_banner(),
             })
         return self._json(404, {"error": "not found"})
@@ -2142,6 +2206,9 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if path == "/api/ultra-banner/delete":
             return self._json(200, remove_ultra_banner_plugin())
+
+        if path == "/api/exec-mode":
+            return self._json(200, set_exec_mode_state(str(body.get("exec_mode", "balanced"))))
 
         if path == "/api/action":
             act = str(body.get("action", ""))

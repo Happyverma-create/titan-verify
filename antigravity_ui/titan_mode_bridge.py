@@ -57,6 +57,54 @@ def read_state():
     return {"mode": "intelligence", "effort": "high", "auto": True, **ALLOWED_MODES["intelligence"]}
 
 
+# ORION_EXEC_MODE_START
+EXEC_MODES = {
+    "turbo": {
+        "label": "Turbo",
+        "desc": "Fast autonomous execution with minimal pauses and rapid checks.",
+        "rule": "Execute commands and edits swiftly with minimal confirmation prompts; batch independent steps when safe.",
+    },
+    "manual": {
+        "label": "Manual",
+        "desc": "Step-by-step confirmation before running commands or modifying files.",
+        "rule": "Pause and ask for confirmation before running shell commands, destructive actions, or multi-file edits.",
+    },
+    "balanced": {
+        "label": "Balanced",
+        "desc": "Autonomous routine edits and tests, asking before high-impact or destructive actions.",
+        "rule": "Run routine reads, edits, and tests autonomously; confirm before destructive or external/system changes.",
+    },
+    "autonomous": {
+        "label": "Autonomous",
+        "desc": "End-to-end execution, verification, and self-correction until complete.",
+        "rule": "Drive tasks through implementation, testing, and error recovery autonomously until verified.",
+    },
+}
+EXEC_MODE_FILE = Path.home() / ".titan-verify" / "execution_mode.json"
+
+
+def read_exec_mode() -> dict:
+    cur = "balanced"
+    if EXEC_MODE_FILE.is_file():
+        try:
+            d = json.loads(EXEC_MODE_FILE.read_text(encoding="utf-8"))
+            if isinstance(d, dict) and d.get("exec_mode") in EXEC_MODES:
+                cur = d["exec_mode"]
+        except (OSError, ValueError):
+            pass
+    info = EXEC_MODES[cur]
+    return {"exec_mode": cur, "label": info["label"], "desc": info["desc"], "rule": info["rule"]}
+
+
+def write_exec_mode(exec_mode: str) -> dict:
+    em = exec_mode if exec_mode in EXEC_MODES else "balanced"
+    EXEC_MODE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    EXEC_MODE_FILE.write_text(json.dumps({"exec_mode": em}, indent=2) + "\n", encoding="utf-8")
+    sync_gemini_rules(read_state().get("mode", "titan-max"))
+    return read_exec_mode()
+# ORION_EXEC_MODE_END
+
+
 def sync_gemini_rules(mode):
     targets = [Path.home() / ".gemini" / "GEMINI.md"]
     alt = Path.home() / ".gemini" / "antigravity" / "GEMINI.md"
@@ -107,10 +155,13 @@ def sync_gemini_rules(mode):
                 )
         except (OSError, ValueError):
             pass
+    em_info = read_exec_mode()
+    exec_line = f"- **Execution Mode:** {em_info['label']} (`{em_info['exec_mode']}`) — {em_info['rule']}\n"
     block = (
         f"{RULE_START}\n"
         f"## Active UI Mode Override\n"
         f"{active_line}\n"
+        f"{exec_line}"
         f"- **Reasoning Protocol:** {info['reasoning_rule']}\n"
         f"- **Media & Video Protocol:** {info['media_rule']}\n"
         f"{routing_line}"
@@ -174,6 +225,8 @@ class ModeHandler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == "/mode":
             return self._send_json(200, read_state())
+        if u.path == "/execution-mode":
+            return self._send_json(200, read_exec_mode())
         if u.path == "/ultra-banner":
             uf = Path.home() / ".titan-verify" / "ultra_banner.json"
             if uf.is_file():
@@ -217,6 +270,13 @@ class ModeHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not found"})
 
     def do_POST(self):
+        if self.path == "/execution-mode":
+            try:
+                ln = min(int(self.headers.get("Content-Length", "0")), 2048)
+                p = json.loads(self.rfile.read(ln).decode("utf-8"))
+                return self._send_json(200, write_exec_mode(str(p.get("exec_mode", "balanced"))))
+            except Exception as exc:
+                return self._send_json(400, {"ok": False, "error": str(exc)})
         if self.path == "/failover":
             try:
                 ln = min(int(self.headers.get("Content-Length", "0")), 2048)
