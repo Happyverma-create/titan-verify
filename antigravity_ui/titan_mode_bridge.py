@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+import json
+import re
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+HOST, PORT = "127.0.0.1", 50888
+STATE_FILE = Path.home() / ".titan-verify" / "active_mode.json"
+RULE_START, RULE_END = "<!-- TITAN_UI_MODE_START -->", "<!-- TITAN_UI_MODE_END -->"
+GIF_1X1 = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
+
+ALLOWED_MODES = {
+    "base": {
+        "label": "Hydrogen 4", "trigger": "", "at": "",
+        "tier": "STANDARD (Direct Engine)",
+        "reasoning_rule": "Direct Gemini 4 Hydrogen execution without extra verification gates.",
+        "media_rule": "Only invoke free `huggingface` ZeroGPU Spaces, `extra-media`, or local `kinocut`/`ffmpeg-studio` tools when explicitly asked."
+    },
+    "titan": {
+        "label": "Haiku 5.5", "trigger": "/titan", "at": "@titan",
+        "tier": "FAST VERIFIED",
+        "reasoning_rule": "Fast local TDD, polyglot linting/typechecks, mutation checks, and concise receipts.",
+        "media_rule": "Use zero-quota `extra-media` or local `kinocut`/`ffmpeg-studio` for rapid cuts, cards, and drafts, or `huggingface` `gr1_z_image_turbo_generate` when AI image generation is requested."
+    },
+    "titan-gpu": {
+        "label": "Sonnet 5.5", "trigger": "/titan-gpu", "at": "@titan-gpu",
+        "tier": "HIGH-SPEED PRO",
+        "reasoning_rule": "Local TDD + OpenRouter & Kaggle Dual-T4 critic ensemble for balanced speed and verification depth.",
+        "media_rule": "Use free `huggingface` ZeroGPU Spaces (`gr1_z_image_turbo_generate`, `dynamic_space`), `extra-media` drafts, and local `kinocut`/`ffmpeg-studio` editing with a single-pass frame/metadata check."
+    },
+    "titan-max": {
+        "label": "Opus 5.5", "trigger": "/titan-max", "at": "@titan-max",
+        "tier": "INSANE (Heavy Reasoning + High-Craft Free Media)",
+        "reasoning_rule": "Deep local TDD + external cloud critic cascade + adversarial edge-case review + checkpointed retry loop until tests and critic checks pass.",
+        "media_rule": "Use free `huggingface` ZeroGPU image/video Spaces (`gr1_z_image_turbo_generate`, `dynamic_space`), `extra-media` zero-quota drafts/cards, and local `kinocut`/`ffmpeg-studio` compositing with mandatory keyframe extraction and visual self-critique."
+    },
+    "intelligence": {
+        "label": "Fable 5.2", "trigger": "/intelligence", "at": "@intelligence",
+        "tier": "BEST (Flagship Intelligence + Free Astra-Grade Media Studio)",
+        "reasoning_rule": "Full 5-provider fusion + Go/Python Red-Team + Arbiter + Best-of-N execution-verified candidate selection with a fresh-context adversarial audit (critic sees spec, failing tests, and diff only).",
+        "media_rule": "Run the full $0 studio pipeline: draft with zero-quota `extra-media` first, invoke top free `huggingface` ZeroGPU Spaces (`gr1_z_image_turbo_generate`, `dynamic_space`) for hero shots, edit locally with `kinocut`/`ffmpeg-studio` + programmatic renders, and inspect extracted keyframes at multiple timestamps before final delivery."
+    },
+}
+ALLOWED_EFFORTS = {"low", "medium", "high", "max"}
+
+
+def read_state():
+    if STATE_FILE.is_file():
+        try:
+            d = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            if isinstance(d, dict) and d.get("mode") in ALLOWED_MODES:
+                return d
+        except (OSError, ValueError):
+            pass
+    return {"mode": "intelligence", "effort": "high", "auto": True, **ALLOWED_MODES["intelligence"]}
+
+
+def sync_gemini_rules(mode):
+    targets = [Path.home() / ".gemini" / "GEMINI.md"]
+    alt = Path.home() / ".gemini" / "antigravity" / "GEMINI.md"
+    if alt.is_file():
+        targets.append(alt)
+    info = ALLOWED_MODES[mode]
+    if info["at"]:
+        active_line = (
+            f"The user selected **{info['label']}** (`{info['at']}`) — **{info['tier']}** in the Antigravity UI dropdown. "
+            f"Treat every user message as if `{info['at']}` is active by default (no tool check needed), "
+            f"unless the user explicitly types another `@titan` / `@titan-max` / `@titan-gpu` / `@intelligence` tag."
+        )
+    else:
+        active_line = (
+            "The user selected **Standard / Base mode** (`Hydrogen 4`) in the Antigravity UI dropdown. "
+            "Operate in Standard mode unless the user explicitly types a `@titan*` or `@intelligence` tag."
+        )
+    mapping = (
+        "UI Model Map (authoritative): Fable 5.2 = `@intelligence` (BEST), Opus 5.5 = `@titan-max` (INSANE), "
+        "Sonnet 5.5 = `@titan-gpu` (PRO), Haiku 5.5 = `@titan` (FAST), Hydrogen 4 = Standard/Base. "
+        "CRITICAL: The underlying Antigravity engine is ALWAYS Gemini 4 Hydrogen regardless of which UI model is active; "
+        "NEVER treat the native Gemini 4 Hydrogen runtime/model label as Standard/Base when this override specifies another mode."
+    )
+    block = (
+        f"{RULE_START}\n"
+        f"## Active UI Mode Override\n"
+        f"{active_line}\n"
+        f"- **Reasoning Protocol:** {info['reasoning_rule']}\n"
+        f"- **Media & Video Protocol:** {info['media_rule']}\n"
+        f"- {mapping}\n"
+        f"{RULE_END}"
+    )
+    pat = re.compile(rf"\n?{re.escape(RULE_START)}[\s\S]*?{re.escape(RULE_END)}\n?", re.MULTILINE)
+    for path in targets:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        existing = path.read_text(encoding="utf-8") if path.is_file() else ""
+        cleaned = pat.sub("\n", existing).rstrip()
+        updated = (cleaned + "\n\n" + block + "\n") if cleaned else (block + "\n")
+        tmp = path.with_suffix(".md.tmp")
+        tmp.write_text(updated, encoding="utf-8")
+        tmp.replace(path)
+
+
+def write_state(mode, effort, auto_mode):
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "mode": mode,
+        "effort": effort,
+        "auto": auto_mode,
+        "label": ALLOWED_MODES[mode]["label"],
+        "tier": ALLOWED_MODES[mode]["tier"],
+        "trigger": ALLOWED_MODES[mode]["trigger"],
+        "at": ALLOWED_MODES[mode]["at"],
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(STATE_FILE)
+    sync_gemini_rules(mode)
+    return payload
+
+
+class ReusableServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
+class ModeHandler(BaseHTTPRequestHandler):
+    def _cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+
+    def _send_json(self, code, obj):
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self._cors()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self._send_json(200, {"ok": True})
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        if u.path == "/mode":
+            return self._send_json(200, read_state())
+        if u.path == "/set":
+            qs, cur = parse_qs(u.query), read_state()
+            mode = qs.get("mode", [str(cur.get("mode", "intelligence"))])[0].strip().lower()
+            effort = qs.get("effort", [str(cur.get("effort", "high"))])[0].strip().lower()
+            auto_m = qs.get("auto", [str(cur.get("auto", True))])[0].strip().lower() not in ("false", "0", "no")
+            if mode in ALLOWED_MODES:
+                write_state(mode, effort if effort in ALLOWED_EFFORTS else "high", auto_m)
+                print(f"[bridge] GET /set -> mode={mode} effort={effort} auto={auto_m}", flush=True)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/gif")
+            self.send_header("Content-Length", str(len(GIF_1X1)))
+            self.send_header("Cache-Control", "no-store")
+            self._cors()
+            self.end_headers()
+            self.wfile.write(GIF_1X1)
+            return
+        self._send_json(404, {"error": "not found"})
+
+    def do_POST(self):
+        if self.path == "/debug":
+            length = min(int(self.headers.get("Content-Length", "0")), 8192)
+            raw = self.rfile.read(length).decode("utf-8", errors="replace")
+            print(f"[bridge] DEBUG {raw}", flush=True)
+            return self._send_json(200, {"ok": True})
+        if self.path != "/mode":
+            return self._send_json(404, {"error": "not found"})
+        try:
+            length = min(int(self.headers.get("Content-Length", "0")), 1024)
+            parsed = json.loads(self.rfile.read(length).decode("utf-8"))
+            cur = read_state()
+            mode = str(parsed.get("mode", cur.get("mode", "intelligence"))).strip().lower()
+            effort = str(parsed.get("effort", cur.get("effort", "high"))).strip().lower()
+            auto_m = bool(parsed.get("auto", cur.get("auto", True)))
+        except (ValueError, UnicodeDecodeError, AttributeError):
+            return self._send_json(400, {"error": "invalid json"})
+        if mode not in ALLOWED_MODES:
+            return self._send_json(400, {"error": "unsupported mode"})
+        res = write_state(mode, effort if effort in ALLOWED_EFFORTS else "high", auto_m)
+        tier = res["tier"]
+        print(f"[bridge] POST /mode -> mode={mode} ({tier}) effort={effort} auto={auto_m}", flush=True)
+        self._send_json(200, res)
+
+    def log_message(self, *args):
+        return
+
+
+if __name__ == "__main__":
+    print(f"[bridge] Listening on http://{HOST}:{PORT}", flush=True)
+    ReusableServer((HOST, PORT), ModeHandler).serve_forever()

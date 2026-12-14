@@ -1,0 +1,12 @@
+{
+  "name": "orion-claude-code-ui",
+  "displayName": "Orion V9 \u2014 Claude Code UI & Model/Effort Switcher",
+  "version": "9.0.0",
+  "plugins": [
+    "titan-mode-switcher"
+  ],
+  "themes": [
+    "claude-dark.css",
+    "claude-light.css"
+  ]
+}

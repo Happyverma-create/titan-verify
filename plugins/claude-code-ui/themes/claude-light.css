@@ -1,0 +1,65 @@
+/**
+ * @name        Claude Light
+ * @description Exact 1:1 Claude Code Desktop light skin (#FAF9F5 canvas, #F3F1EA sidebar, #C96442 accent).
+ * @author      titan-verify
+ * @version     4.0.0
+ */
+
+:root, html, body {
+  --background: #faf9f5 !important;
+  --foreground: #141413 !important;
+  --primary: #c96442 !important;
+  --primary-foreground: #ffffff !important;
+  --secondary: #f0eee6 !important;
+  --secondary-foreground: #1f1f1e !important;
+  --muted: #f0eee6 !important;
+  --muted-foreground: #5c5a54 !important;
+  --border: #e2ded2 !important;
+  --card: #ffffff !important;
+  --card-border: #dcd7ca !important;
+  --sidebar: #f3f1ea !important;
+  --sidebar-secondary: #e8e5db !important;
+  --sidebar-muted: #6b6860 !important;
+  --placeholder: #8a867d !important;
+  --link: #b55434 !important;
+  --error: #dc2626 !important;
+  --warning: #d97706 !important;
+  --success: #16a34a !important;
+  --code-foreground: #1f1f1e !important;
+  --focus-ring-color: #c96442 !important;
+  color-scheme: light !important;
+}
+
+html, body, #root, main, [role="main"] {
+  background-color: #faf9f5 !important;
+  color: #141413 !important;
+  font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+}
+
+[data-testid="conversation-list-sidebar"],
+[data-testid="title-menu-bar"],
+aside,
+nav {
+  background-color: #f3f1ea !important;
+  border-color: #e2ded2 !important;
+}
+
+[data-testid="model-selector-trigger"],
+svg[data-titan-hidden="true"],
+[data-titan-welcome-hidden="true"] {
+  display: none !important;
+}
+
+[data-testid="agent-input-box"] {
+  background-color: #ffffff !important;
+  border: 1px solid #dcd7ca !important;
+  border-radius: 12px !important;
+}
+
+[data-testid="send-button"] {
+  background-color: #c96442 !important;
+  color: #ffffff !important;
+  border-radius: 8px !important;
+  width: 28px !important;
+  height: 28px !important;
+}

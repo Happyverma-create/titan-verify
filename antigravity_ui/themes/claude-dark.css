@@ -1,0 +1,56 @@
+/**
+ * @name        Claude Dark
+ * @description Anthropic Claude Code warm charcoal dark palette for Antigravity.
+ * @author      titan-verify
+ * @version     1.0.0
+ */
+
+:root {
+  --background: #1f1f1e !important;
+  --foreground: #f6f6f4 !important;
+  --primary: #d97757 !important;
+  --primary-foreground: #ffffff !important;
+  --secondary: #2b2a28 !important;
+  --secondary-foreground: #e8e6df !important;
+  --muted: #262626 !important;
+  --muted-foreground: #a8a49c !important;
+  --border: #3a3733 !important;
+  --card: #262626 !important;
+  --card-border: #3a3733 !important;
+  --sidebar: #191918 !important;
+  --sidebar-secondary: #242321 !important;
+  --sidebar-muted: #9e9a92 !important;
+  --placeholder: #7c7972 !important;
+  --link: #e3886a !important;
+  --error: #ef4444 !important;
+  --warning: #f59e0b !important;
+  --success: #22c55e !important;
+  --code-foreground: #f3efe6 !important;
+  --focus-ring-color: #d97757 !important;
+  color-scheme: dark !important;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 2px;
+  z-index: 2147483000;
+  background: linear-gradient(90deg, #d97757, transparent 55%);
+  pointer-events: none;
+}
+
+[data-testid="agent-input-box"] {
+  background-color: #262626 !important;
+  border: 1px solid #3a3733 !important;
+  border-radius: 16px !important;
+}
+
+[data-testid="agent-input-box"]:focus-within {
+  border-color: #d97757 !important;
+  box-shadow: 0 0 0 1px rgba(217, 119, 87, 0.35) !important;
+}
+
+::selection {
+  background: rgba(217, 119, 87, 0.24) !important;
+}

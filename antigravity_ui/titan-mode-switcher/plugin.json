@@ -1,0 +1,7 @@
+{
+  "name": "Titan Verify 5-Mode Switcher & Claude Theme",
+  "description": "Adds Base, Titan, Titan Max, Titan GPU, and Intelligence dropdown next to the model selector plus 1-click Claude Dark/Light toggle.",
+  "version": "1.0.0",
+  "author": "titan-verify",
+  "main": "index.js"
+}

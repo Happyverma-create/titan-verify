@@ -1,0 +1,27 @@
+/**
+ * @name        Claude Dark
+ * @description Deeper Claude Code dark palette (#171716 canvas, #1F1F1E sidebar, #2B2B29 single-row prompt bar).
+ * @author      titan-verify
+ * @version     11.0.0
+ */
+
+:root, html, body {
+  --background: #171716 !important;
+  --foreground: #ecebe6 !important;
+  --primary: #d97757 !important;
+  --primary-foreground: #ffffff !important;
+  --secondary: #2b2b29 !important;
+  --secondary-foreground: #e5e4df !important;
+  --muted: #20201f !important;
+  --muted-foreground: #8f8d87 !important;
+  --border: #2a2a28 !important;
+  --card: #1d1d1c !important;
+  --card-border: #2f2f2c !important;
+  --sidebar: #1f1f1e !important;
+  --sidebar-secondary: #2b2b29 !important;
+  --sidebar-muted: #8f8d87 !important;
+  --placeholder: #888680 !important;
+  --link: #e3886a !important;
+  --focus-ring-color: #d97757 !important;
+  color-scheme: dark !important;
+}

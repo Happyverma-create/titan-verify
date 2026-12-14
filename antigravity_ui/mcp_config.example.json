@@ -1,0 +1,56 @@
+{
+  "mcpServers": {
+    "context7": {
+      "args": [
+        "-y",
+        "@upstash/context7-mcp@latest"
+      ],
+      "command": "/usr/bin/npx"
+    },
+    "fetch": {
+      "args": [
+        "-y",
+        "mcp-fetch-server"
+      ],
+      "command": "/usr/bin/npx"
+    },
+    "memory": {
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-memory"
+      ],
+      "command": "/usr/bin/npx"
+    },
+    "playwright": {
+      "args": [
+        "-y",
+        "@playwright/mcp@latest"
+      ],
+      "command": "/usr/bin/npx"
+    },
+    "kinocut": {
+      "command": "$HOME/.local/bin/uvx",
+      "args": [
+        "--from",
+        "kinocut==2.4.0",
+        "kino",
+        "--mcp"
+      ],
+      "timeoutSeconds": 300
+    },
+    "huggingface": {
+      "serverUrl": "https://huggingface.co/mcp?gradio=black-forest-labs/FLUX.1-schnell",
+      "headers": {
+        "Authorization": "Bearer YOUR_HF_TOKEN_HERE"
+      },
+      "timeoutSeconds": 300
+    },
+    "extra-media": {
+      "command": "/usr/bin/python3",
+      "args": [
+        "$HOME/titan-verify/antigravity_ui/extra_media_mcp.py"
+      ],
+      "timeoutSeconds": 180
+    }
+  }
+}

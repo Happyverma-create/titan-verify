@@ -1,0 +1,13 @@
+[Unit]
+Description=Titan Mode Bridge for Antigravity
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 -u %h/titan-verify/antigravity_ui/titan_mode_bridge.py
+Restart=always
+RestartSec=1
+StandardOutput=append:/tmp/titan-mode-bridge.log
+StandardError=append:/tmp/titan-mode-bridge.log
+
+[Install]
+WantedBy=default.target
