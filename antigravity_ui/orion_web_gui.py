@@ -366,6 +366,173 @@ def restart_bridge_cross_platform() -> tuple:
 # ORION_WIN_KAGGLE_END
 
 
+# ORION_ULTRA_BANNER_START
+ULTRA_BANNER_FILE = TITAN_DIR / "ultra_banner.json"
+
+
+def read_ultra_banner() -> dict:
+    if ULTRA_BANNER_FILE.is_file():
+        try:
+            d = json.loads(ULTRA_BANNER_FILE.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                return d
+        except (OSError, ValueError):
+            pass
+    return {"enabled": False, "name": "", "badge": "Ultra subscriber"}
+
+
+def build_ultra_plugin_js(name: str, badge: str) -> str:
+    safe_name = json.dumps(name)
+    safe_badge = json.dumps(badge or "Ultra subscriber")
+    return f"""// Orion V9 — Claude Code Ultra Sidebar Banner Plugin
+(function () {{
+  const USER_NAME = {safe_name};
+  const BADGE_TEXT = {safe_badge};
+  const BANNER_ID = "orion-claude-ultra-banner";
+
+  function injectStyle() {{
+    if (document.getElementById(BANNER_ID + "-style")) return;
+    const st = document.createElement("style");
+    st.id = BANNER_ID + "-style";
+    st.textContent = `
+      #${{BANNER_ID}} {{
+        margin: 8px 10px 10px 10px;
+        padding: 10px 11px;
+        border-radius: 11px;
+        background: linear-gradient(135deg, rgba(217,119,87,0.16), rgba(30,28,32,0.95));
+        border: 1px solid rgba(217,119,87,0.55);
+        box-shadow: 0 2px 10px rgba(0,0,0,0.28);
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+        user-select: none;
+        flex-shrink: 0;
+      }}
+      #${{BANNER_ID}} .ou-avatar {{
+        width: 28px; height: 28px; border-radius: 8px;
+        background: linear-gradient(135deg, #d97757, #f59e0b);
+        color: #141210; font-weight: 800; font-size: 12px;
+        display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+      }}
+      #${{BANNER_ID}} .ou-meta {{ min-width: 0; flex: 1; }}
+      #${{BANNER_ID}} .ou-row {{ display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }}
+      #${{BANNER_ID}} .ou-name {{
+        color: #f3f4f6; font-size: 12.5px; font-weight: 700;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 115px;
+      }}
+      #${{BANNER_ID}} .ou-pill {{
+        font-size: 10px; font-weight: 700; letter-spacing: 0.2px;
+        padding: 2px 7px; border-radius: 999px;
+        background: linear-gradient(90deg, #d97757, #e89b6c);
+        color: #161311; white-space: nowrap;
+      }}
+      #${{BANNER_ID}} .ou-sub {{
+        color: #c8a293; font-size: 10.5px; margin-top: 2px; font-weight: 500;
+      }}
+    `;
+    document.head.appendChild(st);
+  }}
+
+  function findSidebar() {{
+    const els = Array.from(document.querySelectorAll("button, a, div, span"));
+    const anchor = els.find(el => {{
+      const t = (el.textContent || "").trim();
+      return t === "Settings" || t === "+ New Conversation" || t === "New Conversation";
+    }});
+    if (anchor) {{
+      let p = anchor.parentElement;
+      for (let i = 0; i < 8 && p; i++) {{
+        const r = p.getBoundingClientRect();
+        if (r.width >= 150 && r.width <= 420 && r.height >= 260 && r.left < 80) return p;
+        p = p.parentElement;
+      }}
+    }}
+    return document.querySelector("aside, nav") || null;
+  }}
+
+  function mount() {{
+    if (!USER_NAME) return;
+    injectStyle();
+    if (document.getElementById(BANNER_ID)) return;
+    const sidebar = findSidebar();
+    const initials = USER_NAME.split(/\\s+/).map(w => w[0] || "").join("").slice(0, 2).toUpperCase() || "U";
+    const card = document.createElement("div");
+    card.id = BANNER_ID;
+    card.innerHTML = `
+      <div class="ou-avatar">${{initials}}</div>
+      <div class="ou-meta">
+        <div class="ou-row">
+          <span class="ou-name" title="${{USER_NAME}}">${{USER_NAME}}</span>
+          <span class="ou-pill">${{BADGE_TEXT}}</span>
+        </div>
+        <div class="ou-sub">Claude Code Ultra</div>
+      </div>
+    `;
+    if (sidebar) {{
+      const settingsEl = Array.from(sidebar.querySelectorAll("button, a, div")).find(
+        el => (el.textContent || "").trim() === "Settings"
+      );
+      if (settingsEl && settingsEl.parentElement && sidebar.contains(settingsEl.parentElement)) {{
+        settingsEl.parentElement.insertBefore(card, settingsEl);
+      }} else {{
+        sidebar.appendChild(card);
+      }}
+    }} else {{
+      card.style.position = "fixed";
+      card.style.left = "10px";
+      card.style.bottom = "48px";
+      card.style.width = "220px";
+      card.style.zIndex = "9999";
+      document.body.appendChild(card);
+    }}
+  }}
+
+  const obs = new MutationObserver(() => mount());
+  if (document.body) obs.observe(document.body, {{ childList: true, subtree: true }});
+  setTimeout(mount, 600);
+  setInterval(mount, 2500);
+}})();
+"""
+
+
+def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber") -> dict:
+    name = (name or "").strip()
+    badge = (badge or "Ultra subscriber").strip()
+    if not name:
+        return {"ok": False, "message": "Enter your name first."}
+    ensure_dirs()
+    cfg = {"enabled": True, "name": name, "badge": badge, "updated_at": datetime.now(timezone.utc).isoformat()}
+    ULTRA_BANNER_FILE.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    manifest = {
+        "name": "orion-ultra-banner",
+        "displayName": "Orion Claude Code Ultra Banner",
+        "version": "1.0.0",
+        "description": "Displays a Claude Code Ultra subscriber banner beside your name in the Antigravity left sidebar.",
+        "main": "index.js",
+    }
+    js_code = build_ultra_plugin_js(name, badge)
+    targets = [get_bettergravity_dir() / "plugins" / "orion-ultra-banner"]
+    if os.name == "nt":
+        alt = HOME / ".config/BetterGravity/plugins/orion-ultra-banner"
+        if alt not in targets:
+            targets.append(alt)
+    for dst in targets:
+        dst.mkdir(parents=True, exist_ok=True)
+        (dst / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        (dst / "index.js").write_text(js_code, encoding="utf-8")
+    return {"ok": True, "message": f"Installed Claude Code Ultra banner for '{name}' ({badge}) in {targets[0]}. Restart Antigravity to see it in the left sidebar."}
+
+
+def remove_ultra_banner_plugin() -> dict:
+    ULTRA_BANNER_FILE.unlink(missing_ok=True)
+    for dst in (get_bettergravity_dir() / "plugins" / "orion-ultra-banner", HOME / ".config/BetterGravity/plugins/orion-ultra-banner"):
+        if dst.exists():
+            shutil.rmtree(dst, ignore_errors=True)
+    return {"ok": True, "message": "Removed Claude Code Ultra sidebar banner plugin. Restart Antigravity."}
+# ORION_ULTRA_BANNER_END
+
+
 def ensure_dirs():
     TITAN_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -1126,6 +1293,25 @@ a{color:var(--accent2);text-decoration:none}
 
   <section id="sec-installer" class="section">
     <div class="inst-grid">
+      <!-- ULTRA_BANNER_CARD_START -->
+      <div class="icard" style="border-color:#6b3b2b">
+        <h3>Claude Code Ultra Sidebar Banner</h3>
+        <p style="font-size:13px;color:var(--muted)">Type your name to add a <strong>Claude Code Ultra</strong> banner with an <code>Ultra subscriber</code> badge in Antigravity's left sidebar.</p>
+        <div class="field" style="margin-bottom:8px">
+          <label>Your Display Name</label>
+          <input id="ubName" type="text" placeholder="e.g. Ayushman Singh" oninput="renderUltraPreview()">
+        </div>
+        <div class="field" style="margin-bottom:10px">
+          <label>Badge Text</label>
+          <input id="ubBadge" type="text" value="Ultra subscriber" oninput="renderUltraPreview()">
+        </div>
+        <div id="ubPreview" style="margin-bottom:12px"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn primary" type="button" onclick="saveUltraBanner()">Install / Update Ultra Banner</button>
+          <button class="btn danger" type="button" onclick="removeUltraBanner()">Remove</button>
+        </div>
+      </div>
+      <!-- ULTRA_BANNER_CARD_END -->
       <div class="icard">
         <h3>Claude Code UI Plugin</h3>
         <p style="font-size:13px;color:var(--muted)">Installs the dark Claude Code UI, centered prompt bar, silent dropdown, and Gemini 4 Hydrogen effort switcher into BetterGravity.</p>
@@ -1522,6 +1708,37 @@ async function saveModes() {
   await loadState();
 }
 
+function renderUltraPreview() {
+  const name = (document.getElementById("ubName")?.value || "").trim() || "Your Name";
+  const badge = (document.getElementById("ubBadge")?.value || "").trim() || "Ultra subscriber";
+  const init = name.split(/\s+/).map(w => w[0] || "").join("").slice(0, 2).toUpperCase() || "U";
+  const el = document.getElementById("ubPreview");
+  if (!el) return;
+  el.innerHTML = `<div style="padding:10px 11px;border-radius:11px;background:linear-gradient(135deg,rgba(217,119,87,.16),rgba(30,28,32,.95));border:1px solid rgba(217,119,87,.55);display:flex;align-items:center;gap:9px">
+    <div style="width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,#d97757,#f59e0b);color:#141210;font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center">${init}</div>
+    <div><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><strong style="font-size:13px">${name}</strong><span style="font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:linear-gradient(90deg,#d97757,#e89b6c);color:#161311">${badge}</span></div><div style="font-size:10.5px;color:#c8a293;margin-top:2px">Claude Code Ultra</div></div>
+  </div>`;
+}
+
+async function saveUltraBanner() {
+  const msg = document.getElementById("instMsg");
+  msg.className = "status-msg"; msg.textContent = "Installing Ultra sidebar banner...";
+  const res = await api("/api/ultra-banner/save", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({name: document.getElementById("ubName").value, badge: document.getElementById("ubBadge").value})
+  });
+  msg.className = "status-msg " + (res.ok ? "ok" : "err");
+  msg.textContent = res.message;
+  await loadState();
+}
+
+async function removeUltraBanner() {
+  const msg = document.getElementById("instMsg");
+  const res = await api("/api/ultra-banner/delete", {method: "POST"});
+  msg.className = "status-msg ok"; msg.textContent = res.message;
+  await loadState();
+}
+
 function renderInstaller() {
   const s = STATE.system || {};
   document.getElementById("stPlugin").innerHTML = s.plugin_installed
@@ -1530,6 +1747,10 @@ function renderInstaller() {
   document.getElementById("stBridge").innerHTML = s.bridge_active
     ? '<span class="badge ok">Running (systemd --user active)</span>'
     : '<span class="badge">Stopped</span>';
+  const ub = STATE.ultra_banner || {};
+  if (document.getElementById("ubName") && !document.getElementById("ubName").value && ub.name) document.getElementById("ubName").value = ub.name;
+  if (document.getElementById("ubBadge") && ub.badge) document.getElementById("ubBadge").value = ub.badge;
+  renderUltraPreview();
   document.getElementById("stMcp").innerHTML =
     'MCP Servers: ' + ((s.mcp_servers && s.mcp_servers.length) ? s.mcp_servers.map(x => `<code>${x}</code>`).join(" ") : 'none');
 }
@@ -1627,6 +1848,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "mode_models": read_mode_models(),
                 "owned_models": build_owned_models(raw_store),
                 "system": system_status(),
+                "ultra_banner": read_ultra_banner(),
             })
         return self._json(404, {"error": "not found"})
 
@@ -1804,6 +2026,12 @@ class StudioHandler(BaseHTTPRequestHandler):
                 }
             write_mode_models(cur)
             return self._json(200, {"ok": True, "message": "Saved & synced active Red-Team pool and failover queue to GEMINI.md."})
+
+        if path == "/api/ultra-banner/save":
+            return self._json(200, install_ultra_banner_plugin(str(body.get("name", "")), str(body.get("badge", "Ultra subscriber"))))
+
+        if path == "/api/ultra-banner/delete":
+            return self._json(200, remove_ultra_banner_plugin())
 
         if path == "/api/action":
             act = str(body.get("action", ""))
