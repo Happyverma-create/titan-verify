@@ -332,33 +332,32 @@ def get_mode_pools(mode: str, max_models: int = 10) -> tuple:
 
 
 def _load_files_context(file_paths) -> str:
-    if not file_paths:
-        return ""
-    if isinstance(file_paths, str):
-        file_paths = [file_paths]
+    import re as _re
+    if not file_paths: return ""
+    if isinstance(file_paths, str): file_paths = [file_paths]
     chunks, used = [], 0
     for fp in file_paths:
-        p = Path(str(fp)).expanduser()
+        raw, start_line, end_line = str(fp).strip(), None, None
+        p = Path(raw).expanduser()
         if not p.is_file():
-            chunks.append(f"--- FILE NOT FOUND: {fp} ---")
-            continue
-        try:
-            text = p.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            chunks.append(f"--- UNREADABLE FILE {fp}: {exc} ---")
-            continue
-        lines = text.splitlines()
-        numbered = "\n".join(f"{i+1}: {ln}" for i, ln in enumerate(lines))
+            m = _re.match(r"^(.*):(\d+)-(\d+)$", raw)
+            if m and Path(m.group(1)).expanduser().is_file():
+                p, start_line = Path(m.group(1)).expanduser(), max(1, int(m.group(2)))
+                end_line = max(start_line, int(m.group(3)))
+        if not p.is_file():
+            chunks.append(f"--- FILE NOT FOUND: {fp} ---"); continue
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        if start_line is not None:
+            numbered = "\n".join(f"{start_line+i}: {l}" for i, l in enumerate(lines[start_line-1:end_line]))
+            hdr = f"=== FILE: {p} (lines {start_line}-{min(end_line, len(lines))} of {len(lines)}) ==="
+        else:
+            numbered = "\n".join(f"{i+1}: {l}" for i, l in enumerate(lines))
+            hdr = f"=== FILE: {p} ({len(lines)} lines) ==="
         rem = MAX_FILE_BYTES - used
-        if rem <= 200:
-            chunks.append(f"--- OMITTED (size cap reached): {p} ---")
-            break
-        if len(numbered) > rem:
-            numbered = numbered[:rem] + "\n... [truncated to fit red-team context budget]"
-        used += len(numbered)
-        chunks.append(f"=== FILE: {p} ({len(lines)} lines) ===\n{numbered}")
+        if rem <= 200: chunks.append(f"--- OMITTED: {p} ---"); break
+        if len(numbered) > rem: numbered = numbered[:rem] + "\n... [truncated; use path:start-end]"
+        used += len(numbered); chunks.append(f"{hdr}\n{numbered}")
     return "\n\n".join(chunks)
-
 
 def call_model(prov: str, model: str, pcfg: dict, user_msg: str, timeout: float, max_tokens: int) -> str:
     style = pcfg["style"]
