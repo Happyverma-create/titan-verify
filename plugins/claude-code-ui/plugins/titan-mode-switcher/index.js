@@ -1090,7 +1090,6 @@
   };
 // ORION_SHADOW_PERM_START
 {
-  const _origAutoClick = autoBtn.onclick;
   const _permDot = shadow.getElementById("permDot");
   const _permLabel = shadow.getElementById("permLabel");
   const _PERM_BRIDGE = "http://127.0.0.1:50888";
@@ -1098,21 +1097,46 @@
   const _PERM_MENU_ID = "orion-cc-perm-menu";
 
   const _PERM_MODES = [
-    { id: "default",           label: "Manual",             color: "#f59e0b", autoNative: false, desc: "Sandbox Off · Asks every time · Workspace only" },
-    { id: "acceptEdits",       label: "Accept edits",       color: "#3b82f6", autoNative: true,  desc: "Sandbox On · Runs in sandbox; asks outside · Workspace + temp" },
-    { id: "auto",              label: "Auto",               color: "#10b981", autoNative: true,  desc: "Sandbox On · Safe commands auto-run; risky ones ask · Workspace + temp" },
-    { id: "bypassPermissions", label: "Bypass permissions", color: "#ef4444", autoNative: true,  desc: "Sandbox Off · Runs everything, no prompting · Whole disk" },
+    {
+      id: "default",
+      label: "Manual",
+      color: "#f59e0b",
+      nativeTargets: [/^request\s+review\b/i],
+      desc: "Sandbox Off · Asks every time · Workspace only",
+    },
+    {
+      id: "acceptEdits",
+      label: "Accept edits",
+      color: "#3b82f6",
+      nativeTargets: [/^default\b/i, /^request\s+review\b/i],
+      desc: "Sandbox On · Runs in sandbox; asks outside · Workspace + temp",
+    },
+    {
+      id: "auto",
+      label: "Auto",
+      color: "#10b981",
+      nativeTargets: [/^auto(\s*\(preview\))?\b/i],
+      desc: "Sandbox On · Safe commands auto-run; risky ones ask · Workspace + temp",
+    },
+    {
+      id: "bypassPermissions",
+      label: "Bypass permissions",
+      color: "#ef4444",
+      nativeTargets: [/^turbo(\s+mode)?\b/i],
+      desc: "Sandbox Off · Runs everything, no prompting · Whole disk",
+    },
   ];
 
   const _PERM_ALIAS = {
-    default: "default", manual: "default", request_review: "default",
+    default: "default", manual: "default", request_review: "default", "request review": "default",
     acceptedits: "acceptEdits", accept_edits: "acceptEdits", balanced: "acceptEdits",
-    auto: "auto", autonomous: "auto",
-    bypasspermissions: "bypassPermissions", bypass_permissions: "bypassPermissions", turbo: "bypassPermissions",
+    auto: "auto", autonomous: "auto", "auto (preview)": "auto",
+    bypasspermissions: "bypassPermissions", bypass_permissions: "bypassPermissions", turbo: "bypassPermissions", "turbo mode": "bypassPermissions",
   };
 
   let _permCurrent = "acceptEdits";
   let _permOpen = false;
+  let _syncBusy = false;
 
   function _normPerm(v) {
     return _PERM_ALIAS[String(v || "acceptEdits").trim().toLowerCase()] || "acceptEdits";
@@ -1135,15 +1159,170 @@
     if (el) el.remove();
   }
 
-  function _syncAutoToggleState(_wantOn) { /* legacy autoBtn disabled: was toggling Antigravity Plan mode */ }
+  function _fireNativeClick(el) {
+    if (!el) return;
+    const opts = { bubbles: true, cancelable: true, composed: true, button: 0, view: window };
+    try { el.dispatchEvent(new PointerEvent("pointerdown", { ...opts, pointerType: "mouse", isPrimary: true })); } catch (_e) {}
+    try { el.dispatchEvent(new MouseEvent("mousedown", opts)); } catch (_e) {}
+    try { el.dispatchEvent(new PointerEvent("pointerup", { ...opts, pointerType: "mouse", isPrimary: true })); } catch (_e) {}
+    try { el.dispatchEvent(new MouseEvent("mouseup", opts)); } catch (_e) {}
+    try { el.click(); } catch (_e) {}
+  }
+
+  function _firstLine(el) {
+    const raw = (el && (el.innerText || el.textContent) || "").trim();
+    const lines = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    return lines[0] || "";
+  }
+
+  function _findNativePermissionTrigger() {
+    const EXCLUDE_RE = /\b(plan|planning|fast|effort|thinking|reasoning|hydrogen|fable|opus|sonnet|haiku|send|stop|attach|upload|image)\b/i;
+    const PRESET_RE = /^(request\s+review|default|auto(\s*\(preview\))?|turbo(\s+mode)?|from\s+settings)$/i;
+    const ARIA_PERM_RE = /(permission|execution|preset|sandbox|terminal\s+policy|approval)/i;
+
+    const candidates = Array.from(document.querySelectorAll('button, [role="button"], [role="combobox"]'));
+    let best = null;
+    let bestScore = -1;
+
+    for (const el of candidates) {
+      if (!el || !el.isConnected) continue;
+      if (el.closest("#" + _PERM_MENU_ID)) continue;
+      const root = el.getRootNode && el.getRootNode();
+      if (root && root === shadow) continue;
+
+      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+      const aria = ((el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "") + " " + (el.getAttribute("data-testid") || "")).trim();
+      if (EXCLUDE_RE.test(txt) || EXCLUDE_RE.test(aria)) continue;
+
+      const isPresetTxt = PRESET_RE.test(txt);
+      const isPermAria = ARIA_PERM_RE.test(aria);
+      if (!isPresetTxt && !isPermAria) continue;
+
+      let score = 0;
+      if (isPresetTxt) score += 12;
+      if (isPermAria) score += 10;
+      if (el.getAttribute("aria-haspopup")) score += 6;
+      if (el.hasAttribute("aria-expanded")) score += 5;
+
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        if (r.width <= 220 && r.height <= 48) score += 4;
+        if (r.top >= window.innerHeight * 0.45) score += 6;
+      }
+      // Boost triggers inside a composer/input container (even when hidden by Claude Code CSS)
+      let p = el.parentElement;
+      for (let d = 0; d < 6 && p; d++, p = p.parentElement) {
+        if (p.querySelector && p.querySelector('textarea, [contenteditable="true"]')) {
+          score += 8;
+          break;
+        }
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+    return best;
+  }
+
+  function _findNativePermissionItems() {
+    const sel = '[role="menuitem"], [role="menuitemradio"], [role="option"], [data-radix-collection-item], [role="menu"] button, [role="listbox"] button, [data-radix-popper-content-wrapper] button, [data-radix-popper-content-wrapper] [tabindex]';
+    const raw = Array.from(document.querySelectorAll(sel)).filter((el) => {
+      if (!el || !el.isConnected || el.closest("#" + _PERM_MENU_ID)) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    if (!raw.length) return [];
+
+    // Group items by their nearest popup/menu container and verify it is the real Permissions menu (NOT Plan/Fast)
+    const groups = new Map();
+    for (const el of raw) {
+      const box = el.closest('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [role="dialog"]') || el.parentElement;
+      if (!box) continue;
+      if (!groups.has(box)) groups.set(box, []);
+      groups.get(box).push(el);
+    }
+
+    for (const [, items] of groups.entries()) {
+      const joined = items.map((i) => _firstLine(i).toLowerCase()).join(" | ");
+      if (/\bplanning\b|\bfast\b/.test(joined) && !/\bturbo\b|\brequest\s+review\b/.test(joined)) {
+        continue;
+      }
+      let hits = 0;
+      if (/\brequest\s+review\b/.test(joined)) hits++;
+      if (/\bturbo\b/.test(joined)) hits++;
+      if (/\bauto\b/.test(joined)) hits++;
+      if (/\bdefault\b/.test(joined)) hits++;
+      if (hits >= 2) return items;
+    }
+    return [];
+  }
+
+  async function _applyNativeAntigravityPermission(modeId) {
+    if (_syncBusy) return false;
+    _syncBusy = true;
+    try {
+      const m = _getPermObj(modeId);
+      const trigger = _findNativePermissionTrigger();
+      if (!trigger) {
+        console.warn("[Orion] Native Antigravity permissions picker not found in DOM; updated GEMINI.md only.");
+        return false;
+      }
+
+      // Already set to the exact first-choice native preset? Skip opening menu
+      const curTxt = (trigger.textContent || "").replace(/\s+/g, " ").trim();
+      if (m.nativeTargets[0] && m.nativeTargets[0].test(curTxt)) {
+        return true;
+      }
+
+      _fireNativeClick(trigger);
+
+      let items = [];
+      for (let attempt = 0; attempt < 10; attempt++) {
+        await new Promise((r) => setTimeout(r, 45));
+        items = _findNativePermissionItems();
+        if (items.length) break;
+      }
+
+      if (!items.length) {
+        // Safety: close whatever popped up so we never leave a stray menu open
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        console.warn("[Orion] Opened native trigger but no Request Review / Auto / Turbo menu appeared; aborted safely.");
+        return false;
+      }
+
+      let chosen = null;
+      for (const rx of m.nativeTargets) {
+        chosen = items.find((el) => rx.test(_firstLine(el)));
+        if (chosen) break;
+      }
+
+      if (!chosen) {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        return false;
+      }
+
+      _fireNativeClick(chosen);
+      return true;
+    } catch (err) {
+      console.warn("[Orion] Native permission switch error:", err);
+      return false;
+    } finally {
+      _syncBusy = false;
+    }
+  }
 
   async function _selectPermMode(id) {
     const norm = _normPerm(id);
     _permCurrent = norm;
     _renderPermBtn();
     _closePermMenu();
-    _syncAutoToggleState(_getPermObj(norm).autoNative);
 
+    // 1. Switch Antigravity's real native composer permissions preset
+    await _applyNativeAntigravityPermission(norm);
+
+    // 2. Persist and sync GEMINI.md via titan_mode_bridge
     try {
       const r = await fetch(_PERM_BRIDGE + _PERM_ROUTE, {
         method: "POST",
@@ -1263,21 +1442,29 @@
     });
   }
 
+  // Hydrate from native picker if visible, otherwise from bridge state
   (async () => {
-    for (const ep of [_PERM_ROUTE, "/state"]) {
-      try {
-        const r = await fetch(_PERM_BRIDGE + ep);
-        if (!r.ok) continue;
-        const d = await r.json();
-        const m = d.exec_mode || d.execution_mode;
-        if (m) {
-          _permCurrent = _normPerm(m);
-          _renderPermBtn();
-          _syncAutoToggleState(_getPermObj(_permCurrent).autoNative);
-          break;
-        }
-      } catch (_e) {}
+    const nativeBtn = _findNativePermissionTrigger();
+    const nativeTxt = nativeBtn ? (nativeBtn.textContent || "").replace(/\s+/g, " ").trim().toLowerCase() : "";
+    if (nativeTxt === "turbo" || nativeTxt === "turbo mode") _permCurrent = "bypassPermissions";
+    else if (nativeTxt === "auto" || nativeTxt === "auto (preview)") _permCurrent = "auto";
+    else if (nativeTxt === "default") _permCurrent = "acceptEdits";
+    else if (nativeTxt === "request review") _permCurrent = "default";
+    else {
+      for (const ep of [_PERM_ROUTE, "/state"]) {
+        try {
+          const r = await fetch(_PERM_BRIDGE + ep);
+          if (!r.ok) continue;
+          const d = await r.json();
+          const m = d.exec_mode || d.execution_mode;
+          if (m) {
+            _permCurrent = _normPerm(m);
+            break;
+          }
+        } catch (_e) {}
+      }
     }
+    _renderPermBtn();
   })();
 
   _renderPermBtn();
