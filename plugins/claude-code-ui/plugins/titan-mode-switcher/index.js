@@ -903,10 +903,7 @@
       <button id="effortBtn" class="effort-btn" title="Change Hydrogen 4 reasoning effort">
         <span id="activeEffortLabel">High</span>
       </button>
-      <button id="autoBtn" class="auto-btn" title="Toggle Auto mode">
-        <span>Auto</span>
-        <span class="pill" id="autoPill"></span>
-      </button>
+      <button id="autoBtn" class="auto-btn" title="Permission mode"><span id="permDot" style="width:6px;height:6px;border-radius:50%;background:#3b82f6;display:inline-block;flex-shrink:0"></span><span id="permLabel">Accept edits</span><svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true" style="opacity:0.7;flex-shrink:0"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="pill" id="autoPill" style="display:none"></span></button>
     </div>
   `;
 
@@ -1091,6 +1088,208 @@
     openPopup = null;
     syncBridge();
   };
+// ORION_SHADOW_PERM_START
+{
+  const _origAutoClick = autoBtn.onclick;
+  const _permDot = shadow.getElementById("permDot");
+  const _permLabel = shadow.getElementById("permLabel");
+  const _PERM_BRIDGE = "http://127.0.0.1:50888";
+  const _PERM_ROUTE = "/execution-mode";
+  const _PERM_MENU_ID = "orion-cc-perm-menu";
+
+  const _PERM_MODES = [
+    { id: "default",           label: "Manual",             color: "#f59e0b", autoNative: false, desc: "Sandbox Off · Asks every time · Workspace only" },
+    { id: "acceptEdits",       label: "Accept edits",       color: "#3b82f6", autoNative: true,  desc: "Sandbox On · Runs in sandbox; asks outside · Workspace + temp" },
+    { id: "auto",              label: "Auto",               color: "#10b981", autoNative: true,  desc: "Sandbox On · Safe commands auto-run; risky ones ask · Workspace + temp" },
+    { id: "bypassPermissions", label: "Bypass permissions", color: "#ef4444", autoNative: true,  desc: "Sandbox Off · Runs everything, no prompting · Whole disk" },
+  ];
+
+  const _PERM_ALIAS = {
+    default: "default", manual: "default", request_review: "default",
+    acceptedits: "acceptEdits", accept_edits: "acceptEdits", balanced: "acceptEdits",
+    auto: "auto", autonomous: "auto",
+    bypasspermissions: "bypassPermissions", bypass_permissions: "bypassPermissions", turbo: "bypassPermissions",
+  };
+
+  let _permCurrent = "acceptEdits";
+  let _permOpen = false;
+
+  function _normPerm(v) {
+    return _PERM_ALIAS[String(v || "acceptEdits").trim().toLowerCase()] || "acceptEdits";
+  }
+
+  function _getPermObj(id) {
+    return _PERM_MODES.find((m) => m.id === id) || _PERM_MODES[1];
+  }
+
+  function _renderPermBtn() {
+    const m = _getPermObj(_permCurrent);
+    if (_permDot) _permDot.style.background = m.color;
+    if (_permLabel) _permLabel.textContent = m.label;
+    autoBtn.title = m.label + " (" + m.id + ") — " + m.desc;
+  }
+
+  function _closePermMenu() {
+    _permOpen = false;
+    const el = document.getElementById(_PERM_MENU_ID);
+    if (el) el.remove();
+  }
+
+  function _syncAutoToggleState(wantOn) {
+    try {
+      if (typeof autoEnabled !== "undefined" && Boolean(autoEnabled) !== Boolean(wantOn) && typeof _origAutoClick === "function") {
+        _origAutoClick({ stopPropagation() {}, preventDefault() {} });
+      }
+    } catch (_e) {}
+  }
+
+  async function _selectPermMode(id) {
+    const norm = _normPerm(id);
+    _permCurrent = norm;
+    _renderPermBtn();
+    _closePermMenu();
+    _syncAutoToggleState(_getPermObj(norm).autoNative);
+
+    try {
+      const r = await fetch(_PERM_BRIDGE + _PERM_ROUTE, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ exec_mode: norm, execution_mode: norm, mode: norm }),
+      });
+      if (r.ok) {
+        const d = await r.json().catch(() => ({}));
+        const ret = d.exec_mode || d.execution_mode;
+        if (ret) {
+          _permCurrent = _normPerm(ret);
+          _renderPermBtn();
+        }
+      }
+    } catch (_e) {}
+  }
+
+  function _openPermMenu() {
+    _closePermMenu();
+    _permOpen = true;
+    const rect = autoBtn.getBoundingClientRect();
+    const menu = document.createElement("div");
+    menu.id = _PERM_MENU_ID;
+    Object.assign(menu.style, {
+      position: "fixed",
+      zIndex: "999999",
+      width: "296px",
+      background: "#1c1c1e",
+      border: "1px solid rgba(255,255,255,0.12)",
+      borderRadius: "10px",
+      padding: "6px",
+      boxShadow: "0 12px 32px rgba(0,0,0,0.55)",
+      fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+      color: "#e4e4e7",
+    });
+
+    const hdr = document.createElement("div");
+    hdr.textContent = "PERMISSION MODE";
+    Object.assign(hdr.style, {
+      fontSize: "10px",
+      fontWeight: "600",
+      letterSpacing: "0.06em",
+      color: "#71717a",
+      padding: "4px 8px 6px",
+    });
+    menu.appendChild(hdr);
+
+    for (const m of _PERM_MODES) {
+      const active = m.id === _permCurrent;
+      const row = document.createElement("button");
+      row.type = "button";
+      Object.assign(row.style, {
+        width: "100%",
+        textAlign: "left",
+        background: active ? "rgba(255,255,255,0.08)" : "transparent",
+        border: "none",
+        borderRadius: "7px",
+        padding: "7px 8px",
+        cursor: "pointer",
+        display: "flex",
+        flexDirection: "column",
+        gap: "2px",
+        color: "#f4f4f5",
+      });
+      row.onmouseenter = () => { if (!active) row.style.background = "rgba(255,255,255,0.05)"; };
+      row.onmouseleave = () => { if (!active) row.style.background = "transparent"; };
+      row.onclick = (ev) => { ev.stopPropagation(); _selectPermMode(m.id); };
+
+      const top = document.createElement("div");
+      Object.assign(top.style, { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" });
+      top.innerHTML =
+        '<span style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600">' +
+          '<span style="width:7px;height:7px;border-radius:50%;background:' + m.color + ';display:inline-block"></span>' +
+          m.label +
+          '<span style="font-size:10.5px;font-weight:400;color:#71717a">' + m.id + '</span>' +
+        '</span>' +
+        (active ? '<span style="font-size:10px;color:#a1a1aa;font-weight:600">Active</span>' : '');
+
+      const sub = document.createElement("div");
+      sub.textContent = m.desc;
+      Object.assign(sub.style, { fontSize: "11px", color: "#a1a1aa", paddingLeft: "14px", lineHeight: "1.3" });
+
+      row.appendChild(top);
+      row.appendChild(sub);
+      menu.appendChild(row);
+    }
+
+    document.body.appendChild(menu);
+    const mw = menu.offsetWidth || 296;
+    const mh = menu.offsetHeight || 220;
+    const left = Math.max(8, Math.min(rect.right - mw, window.innerWidth - mw - 8));
+    const topPos = rect.top - mh - 6 > 8 ? rect.top - mh - 6 : Math.min(rect.bottom + 6, window.innerHeight - mh - 8);
+    menu.style.left = left + "px";
+    menu.style.top = topPos + "px";
+  }
+
+  autoBtn.onclick = (e) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    if (_permOpen) _closePermMenu();
+    else _openPermMenu();
+  };
+
+  if (!window.__orionShadowPermClickBound) {
+    window.__orionShadowPermClickBound = true;
+    document.addEventListener("click", (e) => {
+      const menu = document.getElementById(_PERM_MENU_ID);
+      if (!menu) return;
+      const path = (e.composedPath && e.composedPath()) || [];
+      if (path.some((n) => n && (n.id === _PERM_MENU_ID || n.id === "autoBtn"))) return;
+      menu.remove();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        const menu = document.getElementById(_PERM_MENU_ID);
+        if (menu) menu.remove();
+      }
+    });
+  }
+
+  (async () => {
+    for (const ep of [_PERM_ROUTE, "/state"]) {
+      try {
+        const r = await fetch(_PERM_BRIDGE + ep);
+        if (!r.ok) continue;
+        const d = await r.json();
+        const m = d.exec_mode || d.execution_mode;
+        if (m) {
+          _permCurrent = _normPerm(m);
+          _renderPermBtn();
+          _syncAutoToggleState(_getPermObj(_permCurrent).autoNative);
+          break;
+        }
+      } catch (_e) {}
+    }
+  })();
+
+  _renderPermBtn();
+}
+// ORION_SHADOW_PERM_END
+
 
   const onDocClick = (e) => {
     if (!host.contains(e.target) && openPopup !== null) {
@@ -1803,320 +2002,4 @@
 /* ORION_ULTRA_BANNER_END */
 
 /* ORION_EXEC_SWITCHER_START */
-// ORION_EXEC_MODE_START
-(function () {
-  const BRIDGE = "http://127.0.0.1:50888";
-  const ROUTE = "/execution-mode";
-  const ROOT_ID = "orion-exec-mode-switcher";
-  const MENU_ID = "orion-exec-mode-menu";
-  const CHEVRON_SVG = '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true" style="opacity:0.7;flex-shrink:0"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-
-  const MODES = [
-    { id: "default",           label: "Manual",             color: "#f59e0b", autoNative: false, desc: "Sandbox Off · Asks every time · Workspace only" },
-    { id: "acceptEdits",       label: "Accept edits",       color: "#3b82f6", autoNative: true,  desc: "Sandbox On · Runs in sandbox; asks outside · Workspace + temp" },
-    { id: "auto",              label: "Auto",               color: "#10b981", autoNative: true,  desc: "Sandbox On · Safe commands auto-run; risky ones ask · Workspace + temp" },
-    { id: "bypassPermissions", label: "Bypass permissions", color: "#ef4444", autoNative: true,  desc: "Sandbox Off · Runs everything, no prompting · Whole disk" },
-  ];
-
-  const ALIAS = {
-    default: "default", manual: "default", request_review: "default",
-    acceptedits: "acceptEdits", accept_edits: "acceptEdits", balanced: "acceptEdits",
-    auto: "auto", autonomous: "auto",
-    bypasspermissions: "bypassPermissions", bypass_permissions: "bypassPermissions", turbo: "bypassPermissions",
-  };
-
-  let current = "acceptEdits";
-  let menuOpen = false;
-  let mountTimer = null;
-
-  function normMode(v) {
-    return ALIAS[String(v || "acceptEdits").trim().toLowerCase()] || "acceptEdits";
-  }
-
-  function getModeObj(id) {
-    return MODES.find((m) => m.id === id) || MODES[1];
-  }
-
-  function findNativeAutoToggle() {
-    const tagged = document.querySelector('[data-orion-native-auto="1"]');
-    if (tagged && tagged.isConnected) return tagged;
-
-    const els = Array.from(document.querySelectorAll('button, label, [role="switch"], [role="button"], div, span'));
-    let best = null;
-    let bestScore = -1;
-
-    for (const el of els) {
-      if (!el || !el.isConnected) continue;
-      if (el.closest("#" + ROOT_ID) || el.closest("#" + MENU_ID)) continue;
-
-      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
-      const aria = (el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
-      const exactAuto = /^auto$/i.test(txt);
-      const autoAria = /^auto(\s|-)?(mode|approve|run|execute|toggle|accept)?$/i.test(aria);
-      if (!exactAuto && !autoAria) continue;
-
-      const r = el.getBoundingClientRect();
-      if (r.width === 0 || r.height === 0 || r.width > 165 || r.height > 56) continue;
-      if (r.top < window.innerHeight * 0.35) continue;
-
-      let score = 0;
-      const tag = el.tagName.toLowerCase();
-      if (el.getAttribute("role") === "switch") score += 10;
-      if (el.querySelector && el.querySelector('[role="switch"], input[type="checkbox"]')) score += 9;
-      if (tag === "button" || tag === "label") score += 6;
-      if (exactAuto) score += 5;
-      if (autoAria) score += 4;
-      if (r.top > window.innerHeight * 0.65) score += 4;
-      if (el.parentElement && /^auto$/i.test((el.parentElement.textContent || "").replace(/\s+/g, " ").trim())) score -= 3;
-
-      if (score > bestScore) {
-        bestScore = score;
-        best = el;
-      }
-    }
-
-    if (!best) return null;
-
-    let target = best;
-    for (let i = 0; i < 3 && target.parentElement; i++) {
-      const p = target.parentElement;
-      const pTxt = (p.textContent || "").replace(/\s+/g, " ").trim();
-      const pr = p.getBoundingClientRect();
-      if ((/^auto$/i.test(pTxt) || pTxt === "") && pr.width <= 175 && pr.height <= 52 && p.children.length <= 3) {
-        target = p;
-      } else {
-        break;
-      }
-    }
-
-    target.setAttribute("data-orion-native-auto", "1");
-    return target;
-  }
-
-  function syncNativeAuto(wantOn) {
-    const host = findNativeAutoToggle();
-    if (!host) return;
-    const ctrl = host.matches('button, input[type="checkbox"], [role="switch"]')
-      ? host
-      : host.querySelector('button, input[type="checkbox"], [role="switch"]');
-    if (!ctrl) return;
-
-    let isOn = null;
-    if (ctrl.tagName.toLowerCase() === "input" && ctrl.type === "checkbox") {
-      isOn = Boolean(ctrl.checked);
-    } else if (ctrl.hasAttribute("aria-checked")) {
-      isOn = ctrl.getAttribute("aria-checked") === "true";
-    } else if (ctrl.hasAttribute("data-state")) {
-      const ds = ctrl.getAttribute("data-state");
-      if (ds === "checked" || ds === "on") isOn = true;
-      else if (ds === "unchecked" || ds === "off") isOn = false;
-    } else if (ctrl.hasAttribute("aria-pressed")) {
-      isOn = ctrl.getAttribute("aria-pressed") === "true";
-    }
-
-    if (isOn !== null && isOn !== wantOn) {
-      try { ctrl.click(); } catch (_e) {}
-    }
-  }
-
-  function renderButton(btn) {
-    const m = getModeObj(current);
-    btn.title = m.label + " (" + m.id + ") — " + m.desc;
-    btn.innerHTML =
-      '<span style="width:6px;height:6px;border-radius:50%;background:' + m.color + ';flex-shrink:0;display:inline-block"></span>' +
-      '<span style="white-space:nowrap;line-height:1">' + m.label + '</span>' +
-      CHEVRON_SVG;
-  }
-
-  function closeMenu() {
-    menuOpen = false;
-    const m = document.getElementById(MENU_ID);
-    if (m) m.remove();
-  }
-
-  async function selectMode(id) {
-    const norm = normMode(id);
-    current = norm;
-    const btn = document.getElementById(ROOT_ID);
-    if (btn) renderButton(btn);
-    closeMenu();
-    syncNativeAuto(getModeObj(norm).autoNative);
-
-    try {
-      const res = await fetch(BRIDGE + ROUTE, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ exec_mode: norm, execution_mode: norm, mode: norm }),
-      });
-      if (res.ok) {
-        const d = await res.json().catch(() => ({}));
-        if (d.exec_mode || d.execution_mode) {
-          current = normMode(d.exec_mode || d.execution_mode);
-          if (btn) renderButton(btn);
-        }
-      }
-    } catch (_e) {}
-  }
-
-  function openMenu(btn) {
-    closeMenu();
-    menuOpen = true;
-    const rect = btn.getBoundingClientRect();
-    const menu = document.createElement("div");
-    menu.id = MENU_ID;
-    Object.assign(menu.style, {
-      position: "fixed",
-      zIndex: "999999",
-      width: "296px",
-      background: "#1c1c1e",
-      border: "1px solid rgba(255,255,255,0.12)",
-      borderRadius: "10px",
-      padding: "6px",
-      boxShadow: "0 12px 32px rgba(0,0,0,0.55)",
-      fontFamily: "inherit",
-      color: "#e4e4e7",
-    });
-
-    const hdr = document.createElement("div");
-    hdr.textContent = "PERMISSION MODE";
-    Object.assign(hdr.style, {
-      fontSize: "10px",
-      fontWeight: "600",
-      letterSpacing: "0.06em",
-      color: "#71717a",
-      padding: "4px 8px 6px",
-    });
-    menu.appendChild(hdr);
-
-    for (const m of MODES) {
-      const active = m.id === current;
-      const row = document.createElement("button");
-      row.type = "button";
-      Object.assign(row.style, {
-        width: "100%",
-        textAlign: "left",
-        background: active ? "rgba(255,255,255,0.08)" : "transparent",
-        border: "none",
-        borderRadius: "7px",
-        padding: "7px 8px",
-        cursor: "pointer",
-        display: "flex",
-        flexDirection: "column",
-        gap: "2px",
-        color: "#f4f4f5",
-      });
-      row.onmouseenter = () => { if (!active) row.style.background = "rgba(255,255,255,0.05)"; };
-      row.onmouseleave = () => { if (!active) row.style.background = "transparent"; };
-      row.onclick = (e) => { e.stopPropagation(); selectMode(m.id); };
-
-      const top = document.createElement("div");
-      Object.assign(top.style, { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" });
-      top.innerHTML =
-        '<span style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600">' +
-          '<span style="width:7px;height:7px;border-radius:50%;background:' + m.color + ';display:inline-block"></span>' +
-          m.label +
-          '<span style="font-size:10.5px;font-weight:400;color:#71717a">' + m.id + '</span>' +
-        '</span>' +
-        (active ? '<span style="font-size:10px;color:#a1a1aa;font-weight:600">Active</span>' : '');
-
-      const sub = document.createElement("div");
-      sub.textContent = m.desc;
-      Object.assign(sub.style, { fontSize: "11px", color: "#a1a1aa", paddingLeft: "14px", lineHeight: "1.3" });
-
-      row.appendChild(top);
-      row.appendChild(sub);
-      menu.appendChild(row);
-    }
-
-    document.body.appendChild(menu);
-    const mw = menu.offsetWidth || 296;
-    const mh = menu.offsetHeight || 220;
-    const left = Math.max(8, Math.min(rect.right - mw, window.innerWidth - mw - 8));
-    const topPos = rect.top - mh - 6 > 8 ? rect.top - mh - 6 : Math.min(rect.bottom + 6, window.innerHeight - mh - 8);
-    menu.style.left = left + "px";
-    menu.style.top = topPos + "px";
-  }
-
-  function ensureMounted() {
-    const nativeAuto = findNativeAutoToggle();
-    if (!nativeAuto || !nativeAuto.parentElement) return;
-
-    nativeAuto.style.setProperty("display", "none", "important");
-
-    let btn = document.getElementById(ROOT_ID);
-    if (!btn) {
-      btn = document.createElement("button");
-      btn.id = ROOT_ID;
-      btn.type = "button";
-      Object.assign(btn.style, {
-        display: "inline-flex",
-        alignItems: "center",
-        gap: "6px",
-        height: "26px",
-        padding: "0 9px",
-        borderRadius: "6px",
-        border: "1px solid rgba(255,255,255,0.12)",
-        background: "rgba(255,255,255,0.04)",
-        color: "#e4e4e7",
-        fontSize: "12px",
-        fontWeight: "500",
-        cursor: "pointer",
-        fontFamily: "inherit",
-        flexShrink: "0",
-        transition: "background 0.12s ease, border-color 0.12s ease",
-      });
-      btn.onmouseenter = () => { btn.style.background = "rgba(255,255,255,0.09)"; btn.style.borderColor = "rgba(255,255,255,0.2)"; };
-      btn.onmouseleave = () => { btn.style.background = "rgba(255,255,255,0.04)"; btn.style.borderColor = "rgba(255,255,255,0.12)"; };
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        if (menuOpen) closeMenu();
-        else openMenu(btn);
-      };
-    }
-
-    renderButton(btn);
-    if (btn.parentElement !== nativeAuto.parentElement || btn.nextSibling !== nativeAuto) {
-      nativeAuto.parentElement.insertBefore(btn, nativeAuto);
-    }
-  }
-
-  function scheduleMount() {
-    if (mountTimer) return;
-    mountTimer = setTimeout(() => {
-      mountTimer = null;
-      ensureMounted();
-    }, 120);
-  }
-
-  async function hydrate() {
-    for (const ep of [ROUTE, "/state"]) {
-      try {
-        const r = await fetch(BRIDGE + ep);
-        if (!r.ok) continue;
-        const d = await r.json();
-        const m = d.exec_mode || d.execution_mode;
-        if (m) {
-          current = normMode(m);
-          const btn = document.getElementById(ROOT_ID);
-          if (btn) renderButton(btn);
-          break;
-        }
-      } catch (_e) {}
-    }
-  }
-
-  document.addEventListener("click", (e) => {
-    if (!menuOpen) return;
-    const t = e.target;
-    if (t && (t.closest("#" + ROOT_ID) || t.closest("#" + MENU_ID))) return;
-    closeMenu();
-  });
-
-  const obs = new MutationObserver(scheduleMount);
-  obs.observe(document.documentElement || document.body, { childList: true, subtree: true });
-  setInterval(ensureMounted, 1500);
-  hydrate();
-  ensureMounted();
-})();
-// ORION_EXEC_MODE_END
 /* ORION_EXEC_SWITCHER_END */
