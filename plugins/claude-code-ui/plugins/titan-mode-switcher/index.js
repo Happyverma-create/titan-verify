@@ -1135,13 +1135,7 @@
     if (el) el.remove();
   }
 
-  function _syncAutoToggleState(wantOn) {
-    try {
-      if (typeof autoEnabled !== "undefined" && Boolean(autoEnabled) !== Boolean(wantOn) && typeof _origAutoClick === "function") {
-        _origAutoClick({ stopPropagation() {}, preventDefault() {} });
-      }
-    } catch (_e) {}
-  }
+  function _syncAutoToggleState(_wantOn) { /* legacy autoBtn disabled: was toggling Antigravity Plan mode */ }
 
   async function _selectPermMode(id) {
     const norm = _normPerm(id);
