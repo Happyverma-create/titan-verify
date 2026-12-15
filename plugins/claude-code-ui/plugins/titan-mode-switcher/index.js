@@ -1803,210 +1803,320 @@
 /* ORION_ULTRA_BANNER_END */
 
 /* ORION_EXEC_SWITCHER_START */
+// ORION_EXEC_MODE_START
 (function () {
+  const BRIDGE = "http://127.0.0.1:50888";
+  const ROUTE = "/execution-mode";
   const ROOT_ID = "orion-exec-mode-switcher";
   const MENU_ID = "orion-exec-mode-menu";
-  const URL = "http://127.0.0.1:50888/execution-mode";
-  const MODES = [
-    { id: "default",           label: "Manual",             icon: "🛡️", color: "#f59e0b", desc: "default · Sandbox Off · Asks every time · Workspace only" },
-    { id: "acceptEdits",       label: "Accept edits",       icon: "✏️", color: "#3b82f6", desc: "acceptEdits · Sandbox On · Runs in sandbox; asks outside · Workspace + temp" },
-    { id: "auto",              label: "Auto",               icon: "⚡", color: "#10b981", desc: "auto · Sandbox On · Safe commands auto-run; risky ones ask · Workspace + temp" },
-    { id: "bypassPermissions", label: "Bypass permissions", icon: "🚀", color: "#ef4444", desc: "bypassPermissions · Sandbox Off · Runs everything, no prompting · Whole disk" },
-  ];
-  let current = "acceptEdits";
+  const CHEVRON_SVG = '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true" style="opacity:0.7;flex-shrink:0"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
-  function injectStyle() {
-    if (document.getElementById(ROOT_ID + "-style")) return;
-    const st = document.createElement("style");
-    st.id = ROOT_ID + "-style";
-    st.textContent = `
-      #${ROOT_ID} {
-        position: relative; display: inline-flex; align-items: center;
-        margin-right: 6px; font-family: Inter, system-ui, -apple-system, sans-serif;
-        user-select: none; z-index: 9998;
-      }
-      #${ROOT_ID} .oe-btn {
-        display: inline-flex; align-items: center; gap: 5px;
-        padding: 3px 9px; border-radius: 7px; font-size: 12px; font-weight: 600;
-        background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1);
-        color: #d4d4d8; cursor: pointer; line-height: 1.4;
-        transition: background .15s, border-color .15s;
-      }
-      #${ROOT_ID} .oe-btn:hover { background: rgba(255,255,255,0.09); border-color: rgba(217,119,87,0.55); }
-      #${ROOT_ID} .oe-caret { opacity: 0.6; font-size: 10px; margin-left: 1px; }
-      #${MENU_ID} {
-        position: fixed; z-index: 99999; min-width: 245px; padding: 6px;
-        border-radius: 11px; background: #18181b; border: 1px solid #2e2f36;
-        box-shadow: 0 12px 32px rgba(0,0,0,0.55); display: none;
-        font-family: Inter, system-ui, -apple-system, sans-serif;
-      }
-      #${MENU_ID}.open { display: block; }
-      #${MENU_ID} .oe-hdr {
-        font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px;
-        color: #71717a; padding: 4px 8px 6px;
-      }
-      #${MENU_ID} .oe-item {
-        width: 100%; text-align: left; background: transparent; border: 0; border-radius: 8px;
-        padding: 7px 9px; cursor: pointer; display: flex; align-items: flex-start; gap: 8px;
-        color: #e4e4e7; transition: background .12s;
-      }
-      #${MENU_ID} .oe-item:hover { background: rgba(255,255,255,0.07); }
-      #${MENU_ID} .oe-item.active { background: rgba(217,119,87,0.16); }
-      #${MENU_ID} .oe-ic { font-size: 13px; line-height: 1.2; width: 16px; text-align: center; flex-shrink: 0; }
-      #${MENU_ID} .oe-lbl { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
-      #${MENU_ID} .oe-desc { font-size: 11px; color: #9ca3af; margin-top: 1px; }
-      #${MENU_ID} .oe-chk { margin-left: auto; color: #d97757; font-size: 12px; font-weight: 700; }
-    `;
-    document.head.appendChild(st);
+  const MODES = [
+    { id: "default",           label: "Manual",             color: "#f59e0b", autoNative: false, desc: "Sandbox Off · Asks every time · Workspace only" },
+    { id: "acceptEdits",       label: "Accept edits",       color: "#3b82f6", autoNative: true,  desc: "Sandbox On · Runs in sandbox; asks outside · Workspace + temp" },
+    { id: "auto",              label: "Auto",               color: "#10b981", autoNative: true,  desc: "Sandbox On · Safe commands auto-run; risky ones ask · Workspace + temp" },
+    { id: "bypassPermissions", label: "Bypass permissions", color: "#ef4444", autoNative: true,  desc: "Sandbox Off · Runs everything, no prompting · Whole disk" },
+  ];
+
+  const ALIAS = {
+    default: "default", manual: "default", request_review: "default",
+    acceptedits: "acceptEdits", accept_edits: "acceptEdits", balanced: "acceptEdits",
+    auto: "auto", autonomous: "auto",
+    bypasspermissions: "bypassPermissions", bypass_permissions: "bypassPermissions", turbo: "bypassPermissions",
+  };
+
+  let current = "acceptEdits";
+  let menuOpen = false;
+  let mountTimer = null;
+
+  function normMode(v) {
+    return ALIAS[String(v || "acceptEdits").trim().toLowerCase()] || "acceptEdits";
   }
 
-  function getMeta(id) {
-    return MODES.find(m => m.id === id) || MODES[2];
+  function getModeObj(id) {
+    return MODES.find((m) => m.id === id) || MODES[1];
+  }
+
+  function findNativeAutoToggle() {
+    const tagged = document.querySelector('[data-orion-native-auto="1"]');
+    if (tagged && tagged.isConnected) return tagged;
+
+    const els = Array.from(document.querySelectorAll('button, label, [role="switch"], [role="button"], div, span'));
+    let best = null;
+    let bestScore = -1;
+
+    for (const el of els) {
+      if (!el || !el.isConnected) continue;
+      if (el.closest("#" + ROOT_ID) || el.closest("#" + MENU_ID)) continue;
+
+      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+      const aria = (el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
+      const exactAuto = /^auto$/i.test(txt);
+      const autoAria = /^auto(\s|-)?(mode|approve|run|execute|toggle|accept)?$/i.test(aria);
+      if (!exactAuto && !autoAria) continue;
+
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0 || r.width > 165 || r.height > 56) continue;
+      if (r.top < window.innerHeight * 0.35) continue;
+
+      let score = 0;
+      const tag = el.tagName.toLowerCase();
+      if (el.getAttribute("role") === "switch") score += 10;
+      if (el.querySelector && el.querySelector('[role="switch"], input[type="checkbox"]')) score += 9;
+      if (tag === "button" || tag === "label") score += 6;
+      if (exactAuto) score += 5;
+      if (autoAria) score += 4;
+      if (r.top > window.innerHeight * 0.65) score += 4;
+      if (el.parentElement && /^auto$/i.test((el.parentElement.textContent || "").replace(/\s+/g, " ").trim())) score -= 3;
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+
+    if (!best) return null;
+
+    let target = best;
+    for (let i = 0; i < 3 && target.parentElement; i++) {
+      const p = target.parentElement;
+      const pTxt = (p.textContent || "").replace(/\s+/g, " ").trim();
+      const pr = p.getBoundingClientRect();
+      if ((/^auto$/i.test(pTxt) || pTxt === "") && pr.width <= 175 && pr.height <= 52 && p.children.length <= 3) {
+        target = p;
+      } else {
+        break;
+      }
+    }
+
+    target.setAttribute("data-orion-native-auto", "1");
+    return target;
+  }
+
+  function syncNativeAuto(wantOn) {
+    const host = findNativeAutoToggle();
+    if (!host) return;
+    const ctrl = host.matches('button, input[type="checkbox"], [role="switch"]')
+      ? host
+      : host.querySelector('button, input[type="checkbox"], [role="switch"]');
+    if (!ctrl) return;
+
+    let isOn = null;
+    if (ctrl.tagName.toLowerCase() === "input" && ctrl.type === "checkbox") {
+      isOn = Boolean(ctrl.checked);
+    } else if (ctrl.hasAttribute("aria-checked")) {
+      isOn = ctrl.getAttribute("aria-checked") === "true";
+    } else if (ctrl.hasAttribute("data-state")) {
+      const ds = ctrl.getAttribute("data-state");
+      if (ds === "checked" || ds === "on") isOn = true;
+      else if (ds === "unchecked" || ds === "off") isOn = false;
+    } else if (ctrl.hasAttribute("aria-pressed")) {
+      isOn = ctrl.getAttribute("aria-pressed") === "true";
+    }
+
+    if (isOn !== null && isOn !== wantOn) {
+      try { ctrl.click(); } catch (_e) {}
+    }
+  }
+
+  function renderButton(btn) {
+    const m = getModeObj(current);
+    btn.title = m.label + " (" + m.id + ") — " + m.desc;
+    btn.innerHTML =
+      '<span style="width:6px;height:6px;border-radius:50%;background:' + m.color + ';flex-shrink:0;display:inline-block"></span>' +
+      '<span style="white-space:nowrap;line-height:1">' + m.label + '</span>' +
+      CHEVRON_SVG;
   }
 
   function closeMenu() {
+    menuOpen = false;
     const m = document.getElementById(MENU_ID);
-    if (m) m.classList.remove("open");
+    if (m) m.remove();
   }
 
   async function selectMode(id) {
-    current = id;
-    updateButton();
+    const norm = normMode(id);
+    current = norm;
+    const btn = document.getElementById(ROOT_ID);
+    if (btn) renderButton(btn);
     closeMenu();
+    syncNativeAuto(getModeObj(norm).autoNative);
+
     try {
-      const r = await fetch(URL, {
+      const res = await fetch(BRIDGE + ROUTE, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ exec_mode: id }),
+        body: JSON.stringify({ exec_mode: norm, execution_mode: norm, mode: norm }),
       });
-      if (r.ok) {
-        const d = await r.json();
-        if (d.exec_mode) current = d.exec_mode;
+      if (res.ok) {
+        const d = await res.json().catch(() => ({}));
+        if (d.exec_mode || d.execution_mode) {
+          current = normMode(d.exec_mode || d.execution_mode);
+          if (btn) renderButton(btn);
+        }
       }
-    } catch (_) {}
-    updateButton();
+    } catch (_e) {}
   }
 
-  function ensureMenu() {
-    let menu = document.getElementById(MENU_ID);
-    if (!menu) {
-      menu = document.createElement("div");
-      menu.id = MENU_ID;
-      document.body.appendChild(menu);
-      document.addEventListener("click", (e) => {
-        if (!e.target.closest("#" + ROOT_ID) && !e.target.closest("#" + MENU_ID)) closeMenu();
-      });
-      document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
-    }
-    menu.innerHTML = `<div class="oe-hdr">Execution Mode</div>` + MODES.map(m => `
-      <button class="oe-item ${m.id === current ? "active" : ""}" data-id="${m.id}" type="button">
-        <span class="oe-ic" style="color:${m.color}">${m.icon}</span>
-        <span style="flex:1">
-          <div class="oe-lbl">${m.label}</div>
-          <div class="oe-desc">${m.desc}</div>
-        </span>
-        ${m.id === current ? '<span class="oe-chk">✓</span>' : ""}
-      </button>`).join("");
-    menu.querySelectorAll(".oe-item").forEach(btn => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        selectMode(btn.dataset.id);
-      });
+  function openMenu(btn) {
+    closeMenu();
+    menuOpen = true;
+    const rect = btn.getBoundingClientRect();
+    const menu = document.createElement("div");
+    menu.id = MENU_ID;
+    Object.assign(menu.style, {
+      position: "fixed",
+      zIndex: "999999",
+      width: "296px",
+      background: "#1c1c1e",
+      border: "1px solid rgba(255,255,255,0.12)",
+      borderRadius: "10px",
+      padding: "6px",
+      boxShadow: "0 12px 32px rgba(0,0,0,0.55)",
+      fontFamily: "inherit",
+      color: "#e4e4e7",
     });
-    return menu;
-  }
 
-  function toggleMenu(btn) {
-    const menu = ensureMenu();
-    if (menu.classList.contains("open")) {
-      menu.classList.remove("open");
-      return;
+    const hdr = document.createElement("div");
+    hdr.textContent = "PERMISSION MODE";
+    Object.assign(hdr.style, {
+      fontSize: "10px",
+      fontWeight: "600",
+      letterSpacing: "0.06em",
+      color: "#71717a",
+      padding: "4px 8px 6px",
+    });
+    menu.appendChild(hdr);
+
+    for (const m of MODES) {
+      const active = m.id === current;
+      const row = document.createElement("button");
+      row.type = "button";
+      Object.assign(row.style, {
+        width: "100%",
+        textAlign: "left",
+        background: active ? "rgba(255,255,255,0.08)" : "transparent",
+        border: "none",
+        borderRadius: "7px",
+        padding: "7px 8px",
+        cursor: "pointer",
+        display: "flex",
+        flexDirection: "column",
+        gap: "2px",
+        color: "#f4f4f5",
+      });
+      row.onmouseenter = () => { if (!active) row.style.background = "rgba(255,255,255,0.05)"; };
+      row.onmouseleave = () => { if (!active) row.style.background = "transparent"; };
+      row.onclick = (e) => { e.stopPropagation(); selectMode(m.id); };
+
+      const top = document.createElement("div");
+      Object.assign(top.style, { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" });
+      top.innerHTML =
+        '<span style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600">' +
+          '<span style="width:7px;height:7px;border-radius:50%;background:' + m.color + ';display:inline-block"></span>' +
+          m.label +
+          '<span style="font-size:10.5px;font-weight:400;color:#71717a">' + m.id + '</span>' +
+        '</span>' +
+        (active ? '<span style="font-size:10px;color:#a1a1aa;font-weight:600">Active</span>' : '');
+
+      const sub = document.createElement("div");
+      sub.textContent = m.desc;
+      Object.assign(sub.style, { fontSize: "11px", color: "#a1a1aa", paddingLeft: "14px", lineHeight: "1.3" });
+
+      row.appendChild(top);
+      row.appendChild(sub);
+      menu.appendChild(row);
     }
-    const r = btn.getBoundingClientRect();
-    menu.style.visibility = "hidden";
-    menu.classList.add("open");
-    const mh = menu.offsetHeight || 190;
-    const mw = menu.offsetWidth || 245;
-    const top = Math.max(12, r.top - mh - 8);
-    const left = Math.max(12, Math.min(window.innerWidth - mw - 12, r.right - mw));
-    menu.style.top = top + "px";
+
+    document.body.appendChild(menu);
+    const mw = menu.offsetWidth || 296;
+    const mh = menu.offsetHeight || 220;
+    const left = Math.max(8, Math.min(rect.right - mw, window.innerWidth - mw - 8));
+    const topPos = rect.top - mh - 6 > 8 ? rect.top - mh - 6 : Math.min(rect.bottom + 6, window.innerHeight - mh - 8);
     menu.style.left = left + "px";
-    menu.style.visibility = "visible";
+    menu.style.top = topPos + "px";
   }
 
-  function updateButton() {
-    const root = document.getElementById(ROOT_ID);
-    if (!root) return;
-    const meta = getMeta(current);
-    const btn = root.querySelector(".oe-btn");
-    if (btn) {
-      btn.innerHTML = `<span style="color:${meta.color}">${meta.icon}</span><span>${meta.label}</span><span class="oe-caret">▾</span>`;
-      btn.title = `Execution Mode: ${meta.label} — ${meta.desc}`;
-    }
-  }
+  function ensureMounted() {
+    const nativeAuto = findNativeAutoToggle();
+    if (!nativeAuto || !nativeAuto.parentElement) return;
 
-  function findBottomBarAnchor() {
-    const labels = new Set(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5", "Hydrogen 4", "Auto"]);
-    const nodes = Array.from(document.querySelectorAll("button, span, div"));
-    const hit = nodes.find(el => {
-      const t = (el.textContent || "").trim();
-      if (!labels.has(t) || el.children.length > 2) return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 16 && r.height > 10 && r.bottom > window.innerHeight - 130 && r.left > 180;
-    });
-    if (!hit) return null;
-    let cur = hit.parentElement;
-    for (let i = 0; i < 5 && cur; i++) {
-      const cs = getComputedStyle(cur);
-      const r = cur.getBoundingClientRect();
-      if ((cs.display === "flex" || cs.display === "inline-flex") && r.height <= 64 && r.width >= 100) {
-        return cur;
-      }
-      cur = cur.parentElement;
-    }
-    return hit.parentElement;
-  }
+    nativeAuto.style.setProperty("display", "none", "important");
 
-  function mount() {
-    injectStyle();
-    let root = document.getElementById(ROOT_ID);
-    if (!root) {
-      root = document.createElement("div");
-      root.id = ROOT_ID;
-      const btn = document.createElement("button");
-      btn.className = "oe-btn";
+    let btn = document.getElementById(ROOT_ID);
+    if (!btn) {
+      btn = document.createElement("button");
+      btn.id = ROOT_ID;
       btn.type = "button";
-      btn.addEventListener("click", (e) => { e.stopPropagation(); toggleMenu(btn); });
-      root.appendChild(btn);
-      updateButton();
+      Object.assign(btn.style, {
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "6px",
+        height: "26px",
+        padding: "0 9px",
+        borderRadius: "6px",
+        border: "1px solid rgba(255,255,255,0.12)",
+        background: "rgba(255,255,255,0.04)",
+        color: "#e4e4e7",
+        fontSize: "12px",
+        fontWeight: "500",
+        cursor: "pointer",
+        fontFamily: "inherit",
+        flexShrink: "0",
+        transition: "background 0.12s ease, border-color 0.12s ease",
+      });
+      btn.onmouseenter = () => { btn.style.background = "rgba(255,255,255,0.09)"; btn.style.borderColor = "rgba(255,255,255,0.2)"; };
+      btn.onmouseleave = () => { btn.style.background = "rgba(255,255,255,0.04)"; btn.style.borderColor = "rgba(255,255,255,0.12)"; };
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        if (menuOpen) closeMenu();
+        else openMenu(btn);
+      };
     }
-    const bar = findBottomBarAnchor();
-    if (bar && root.parentElement !== bar) {
-      root.style.position = "relative";
-      root.style.right = "";
-      root.style.bottom = "";
-      bar.insertBefore(root, bar.firstChild);
-    } else if (!root.parentElement) {
-      root.style.position = "fixed";
-      root.style.right = "24px";
-      root.style.bottom = "14px";
-      document.body.appendChild(root);
+
+    renderButton(btn);
+    if (btn.parentElement !== nativeAuto.parentElement || btn.nextSibling !== nativeAuto) {
+      nativeAuto.parentElement.insertBefore(btn, nativeAuto);
     }
   }
 
-  async function poll() {
-    try {
-      const r = await fetch(URL, { cache: "no-store" });
-      if (r.ok) {
+  function scheduleMount() {
+    if (mountTimer) return;
+    mountTimer = setTimeout(() => {
+      mountTimer = null;
+      ensureMounted();
+    }, 120);
+  }
+
+  async function hydrate() {
+    for (const ep of [ROUTE, "/state"]) {
+      try {
+        const r = await fetch(BRIDGE + ep);
+        if (!r.ok) continue;
         const d = await r.json();
-        if (d.exec_mode) current = d.exec_mode;
-      }
-    } catch (_) {}
-    mount();
-    updateButton();
+        const m = d.exec_mode || d.execution_mode;
+        if (m) {
+          current = normMode(m);
+          const btn = document.getElementById(ROOT_ID);
+          if (btn) renderButton(btn);
+          break;
+        }
+      } catch (_e) {}
+    }
   }
 
-  setTimeout(poll, 800);
-  setInterval(poll, 3500);
+  document.addEventListener("click", (e) => {
+    if (!menuOpen) return;
+    const t = e.target;
+    if (t && (t.closest("#" + ROOT_ID) || t.closest("#" + MENU_ID))) return;
+    closeMenu();
+  });
+
+  const obs = new MutationObserver(scheduleMount);
+  obs.observe(document.documentElement || document.body, { childList: true, subtree: true });
+  setInterval(ensureMounted, 1500);
+  hydrate();
+  ensureMounted();
 })();
+// ORION_EXEC_MODE_END
 /* ORION_EXEC_SWITCHER_END */
