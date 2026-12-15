@@ -370,6 +370,41 @@ if "sync_gemini_rules" in globals():
         return res
 # ORION_EXEC_WRAP_END
 
+
+# ORION_RT_RULE_START
+def inject_redteam_rule_into_gemini():
+    gp = Path.home() / ".gemini" / "GEMINI.md"
+    if not gp.is_file():
+        return
+    mode = "intelligence"
+    try:
+        mode = read_state().get("mode", "intelligence")
+    except Exception:
+        pass
+    line = (
+        f"- **Red-Team Grounding:** In `@intelligence`/`@titan-max`, invoke `run_redteam` with "
+        f"`mode=\"{mode}\"`, `max_models=10`, and `file_paths=[...]` containing the real source files "
+        f"(never send an architecture summary alone).\n"
+    )
+    txt = gp.read_text(encoding="utf-8")
+    txt = re.sub(r"^- \*\*Red-Team Grounding:\*\*.*\n?", "", txt, flags=re.MULTILINE)
+    if "<!-- TITAN_UI_MODE_END -->" in txt:
+        txt = txt.replace("<!-- TITAN_UI_MODE_END -->", line + "<!-- TITAN_UI_MODE_END -->", 1)
+    else:
+        txt = txt.rstrip() + "\n" + line
+    gp.write_text(txt, encoding="utf-8")
+
+if "sync_gemini_rules" in globals():
+    _orion_prev_sync_rt = sync_gemini_rules
+    def sync_gemini_rules(*args, **kwargs):
+        res = _orion_prev_sync_rt(*args, **kwargs)
+        try:
+            inject_redteam_rule_into_gemini()
+        except Exception:
+            pass
+        return res
+# ORION_RT_RULE_END
+
 if __name__ == "__main__":
     print(f"[bridge] Listening on http://{HOST}:{PORT}", flush=True)
     ReusableServer((HOST, PORT), ModeHandler).serve_forever()
