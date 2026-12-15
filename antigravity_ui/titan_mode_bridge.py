@@ -157,32 +157,44 @@ def write_state(mode, effort, auto_mode):
 import re as _orion_re
 
 EXEC_MODES = {
-    "turbo": {
-        "label": "Turbo",
-        "desc": "Fast autonomous execution with minimal pauses.",
-        "rule": "Execute commands and edits swiftly with minimal confirmation prompts; batch independent steps when safe.",
-    },
-    "manual": {
+    "default": {
         "label": "Manual",
-        "desc": "Ask before running commands or editing files.",
-        "rule": "Pause and ask for confirmation before running shell commands, destructive actions, or multi-file edits.",
+        "desc": "default · Sandbox Off · Asks every time · Workspace only",
+        "rule": "Permission Mode: Manual (`default`) | Sandbox: Off | Prompting: Asks every time | Scope: Workspace only. Ask for explicit user review before every file edit, shell command, or write operation, and stay strictly inside the current workspace directory.",
+        "sandbox": "Off",
+        "prompting": "Asks every time",
+        "scope": "Workspace only"
     },
-    "balanced": {
-        "label": "Balanced",
-        "desc": "Auto routine edits/tests; confirm risky actions.",
-        "rule": "Run routine reads, edits, and tests autonomously; confirm before destructive or external/system changes.",
+    "acceptEdits": {
+        "label": "Accept edits",
+        "desc": "acceptEdits · Sandbox On · Runs in sandbox; asks outside · Workspace + temp",
+        "rule": "Permission Mode: Accept edits (`acceptEdits`) | Sandbox: On | Prompting: Runs in sandbox; asks outside | Scope: Workspace + temp. Run routine edits and commands automatically inside the sandbox (workspace and temp directories); always ask before acting outside the sandbox.",
+        "sandbox": "On",
+        "prompting": "Runs in sandbox; asks outside",
+        "scope": "Workspace + temp"
     },
-    "autonomous": {
-        "label": "Autonomous",
-        "desc": "End-to-end execution, verification, and self-recovery.",
-        "rule": "Drive tasks through implementation, testing, and error recovery autonomously until verified.",
+    "auto": {
+        "label": "Auto",
+        "desc": "auto · Sandbox On · Safe commands auto-run; risky ones ask · Workspace + temp",
+        "rule": "Permission Mode: Auto (`auto`) | Sandbox: On | Prompting: Safe commands auto-run; risky ones ask | Scope: Workspace + temp. Auto-run safe, reversible commands and workspace/temp edits; pause and ask confirmation before risky, destructive, or out-of-sandbox operations.",
+        "sandbox": "On",
+        "prompting": "Safe commands auto-run; risky ones ask",
+        "scope": "Workspace + temp"
     },
+    "bypassPermissions": {
+        "label": "Bypass permissions",
+        "desc": "bypassPermissions · Sandbox Off · Runs everything, no prompting · Whole disk",
+        "rule": "Permission Mode: Bypass permissions (`bypassPermissions`) | Sandbox: Off | Prompting: Runs everything, no prompting | Scope: Whole disk. Run all commands and file operations across the disk without pausing for permission prompts.",
+        "sandbox": "Off",
+        "prompting": "Runs everything, no prompting",
+        "scope": "Whole disk"
+    }
 }
 EXEC_MODE_FILE = Path.home() / ".titan-verify" / "execution_mode.json"
 
 
 def read_exec_mode() -> dict:
-    cur = "balanced"
+    cur = "acceptEdits"
     if EXEC_MODE_FILE.is_file():
         try:
             d = json.loads(EXEC_MODE_FILE.read_text(encoding="utf-8"))
@@ -210,7 +222,7 @@ def inject_exec_mode_into_gemini():
 
 
 def write_exec_mode(exec_mode: str) -> dict:
-    em = exec_mode if exec_mode in EXEC_MODES else "balanced"
+    em = exec_mode if exec_mode in EXEC_MODES else "acceptEdits"
     EXEC_MODE_FILE.parent.mkdir(parents=True, exist_ok=True)
     EXEC_MODE_FILE.write_text(json.dumps({"exec_mode": em}, indent=2) + "\n", encoding="utf-8")
     try:
@@ -297,7 +309,7 @@ class ModeHandler(BaseHTTPRequestHandler):
             try:
                 ln = min(int(self.headers.get("Content-Length", "0")), 2048)
                 p = json.loads(self.rfile.read(ln).decode("utf-8"))
-                return self._send_json(200, write_exec_mode(str(p.get("exec_mode", "balanced"))))
+                return self._send_json(200, write_exec_mode(str(p.get("exec_mode", "acceptEdits"))))
             except Exception as exc:
                 return self._send_json(400, {"ok": False, "error": str(exc)})
         if self.path == "/failover":
@@ -404,6 +416,23 @@ if "sync_gemini_rules" in globals():
             pass
         return res
 # ORION_RT_RULE_END
+
+
+
+
+
+
+# ORION_CC_EXEC_NORM_START
+_CC_EXEC_ALIAS = {
+    'default': 'default', 'manual': 'default', 'request_review': 'default', 'request review': 'default',
+    'acceptedits': 'acceptEdits', 'accept_edits': 'acceptEdits', 'accept edits': 'acceptEdits', 'balanced': 'acceptEdits',
+    'auto': 'auto', 'autonomous': 'auto',
+    'bypasspermissions': 'bypassPermissions', 'bypass_permissions': 'bypassPermissions', 'bypass permissions': 'bypassPermissions', 'turbo': 'bypassPermissions',
+}
+def _norm_cc_exec_mode(val):
+    k = str(val or 'acceptEdits').strip()
+    return _CC_EXEC_ALIAS.get(k.lower(), 'acceptEdits')
+# ORION_CC_EXEC_NORM_END
 
 if __name__ == "__main__":
     print(f"[bridge] Listening on http://{HOST}:{PORT}", flush=True)

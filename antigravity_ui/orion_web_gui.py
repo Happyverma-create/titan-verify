@@ -597,15 +597,39 @@ def remove_ultra_banner_plugin() -> dict:
 # ORION_EXEC_PANEL_START
 EXEC_MODE_FILE = TITAN_DIR / "execution_mode.json"
 EXEC_MODES_META = {
-    "turbo": {"label": "Turbo", "desc": "Fast autonomous execution with minimal pauses."},
-    "manual": {"label": "Manual", "desc": "Confirm before running commands or editing files."},
-    "balanced": {"label": "Balanced", "desc": "Autonomous routine edits/tests; confirm risky actions."},
-    "autonomous": {"label": "Autonomous", "desc": "Full end-to-end execution and error recovery."},
+    "default": {
+        "label": "Manual",
+        "desc": "default · Sandbox Off · Asks every time · Workspace only",
+        "sandbox": "Off",
+        "prompting": "Asks every time",
+        "scope": "Workspace only"
+    },
+    "acceptEdits": {
+        "label": "Accept edits",
+        "desc": "acceptEdits · Sandbox On · Runs in sandbox; asks outside · Workspace + temp",
+        "sandbox": "On",
+        "prompting": "Runs in sandbox; asks outside",
+        "scope": "Workspace + temp"
+    },
+    "auto": {
+        "label": "Auto",
+        "desc": "auto · Sandbox On · Safe commands auto-run; risky ones ask · Workspace + temp",
+        "sandbox": "On",
+        "prompting": "Safe commands auto-run; risky ones ask",
+        "scope": "Workspace + temp"
+    },
+    "bypassPermissions": {
+        "label": "Bypass permissions",
+        "desc": "bypassPermissions · Sandbox Off · Runs everything, no prompting · Whole disk",
+        "sandbox": "Off",
+        "prompting": "Runs everything, no prompting",
+        "scope": "Whole disk"
+    }
 }
 
 
 def read_exec_mode_state() -> dict:
-    cur = "balanced"
+    cur = "acceptEdits"
     if EXEC_MODE_FILE.is_file():
         try:
             d = json.loads(EXEC_MODE_FILE.read_text(encoding="utf-8"))
@@ -617,7 +641,7 @@ def read_exec_mode_state() -> dict:
 
 
 def set_exec_mode_state(mode_key: str) -> dict:
-    mk = mode_key if mode_key in EXEC_MODES_META else "balanced"
+    mk = mode_key if mode_key in EXEC_MODES_META else "acceptEdits"
     ensure_dirs()
     EXEC_MODE_FILE.write_text(json.dumps({"exec_mode": mk}, indent=2) + "\n", encoding="utf-8")
     try:
@@ -1901,7 +1925,7 @@ function renderInstaller() {
   if (document.getElementById("ubTheme") && ub.theme) document.getElementById("ubTheme").value = ub.theme;
   if (!UB_PFP_DATA && ub.pfp_url) { UB_PFP_URL = ub.pfp_url; if (document.getElementById("ubPfpName")) document.getElementById("ubPfpName").textContent = "Custom PFP active"; }
   renderUltraPreview();
-  const em = STATE.exec_mode || {label: "Balanced", exec_mode: "balanced", desc: ""};
+  const em = STATE.exec_mode || {label: "Balanced", exec_mode: "acceptEdits", desc: ""};
   if (document.getElementById("stExecMode")) document.getElementById("stExecMode").innerHTML = `<span class="badge ok">Active: ${em.label} (${em.exec_mode})</span><div style="font-size:12px;color:var(--muted);margin-top:4px">${em.desc || ""}</div>`;
   document.getElementById("stMcp").innerHTML =
     'MCP Servers: ' + ((s.mcp_servers && s.mcp_servers.length) ? s.mcp_servers.map(x => `<code>${x}</code>`).join(" ") : 'none');
@@ -2195,7 +2219,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             return self._json(200, remove_ultra_banner_plugin())
 
         if path == "/api/exec-mode":
-            return self._json(200, set_exec_mode_state(str(body.get("exec_mode", "balanced"))))
+            return self._json(200, set_exec_mode_state(str(body.get("exec_mode", "acceptEdits"))))
 
         if path == "/api/action":
             act = str(body.get("action", ""))
@@ -2218,6 +2242,23 @@ class StudioHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         return
 
+
+
+
+
+
+
+# ORION_CC_EXEC_NORM_START
+_CC_EXEC_ALIAS = {
+    'default': 'default', 'manual': 'default', 'request_review': 'default', 'request review': 'default',
+    'acceptedits': 'acceptEdits', 'accept_edits': 'acceptEdits', 'accept edits': 'acceptEdits', 'balanced': 'acceptEdits',
+    'auto': 'auto', 'autonomous': 'auto',
+    'bypasspermissions': 'bypassPermissions', 'bypass_permissions': 'bypassPermissions', 'bypass permissions': 'bypassPermissions', 'turbo': 'bypassPermissions',
+}
+def _norm_cc_exec_mode(val):
+    k = str(val or 'acceptEdits').strip()
+    return _CC_EXEC_ALIAS.get(k.lower(), 'acceptEdits')
+# ORION_CC_EXEC_NORM_END
 
 if __name__ == "__main__":
     print(f"[orion-gui] Listening on http://{HOST}:{PORT}", flush=True)

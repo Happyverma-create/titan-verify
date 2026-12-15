@@ -1808,12 +1808,12 @@
   const MENU_ID = "orion-exec-mode-menu";
   const URL = "http://127.0.0.1:50888/execution-mode";
   const MODES = [
-    { id: "turbo",      label: "Turbo",      icon: "⚡", color: "#f59e0b", desc: "Fast autonomous run, minimal pauses" },
-    { id: "manual",     label: "Manual",     icon: "✋", color: "#93c5fd", desc: "Ask before commands or file edits" },
-    { id: "balanced",   label: "Balanced",   icon: "⚖",  color: "#d4d4d8", desc: "Auto routine steps, confirm risky actions" },
-    { id: "autonomous", label: "Autonomous", icon: "◈",  color: "#d97757", desc: "End-to-end execution & self-recovery" },
+    { id: "default",           label: "Manual",             icon: "🛡️", color: "#f59e0b", desc: "default · Sandbox Off · Asks every time · Workspace only" },
+    { id: "acceptEdits",       label: "Accept edits",       icon: "✏️", color: "#3b82f6", desc: "acceptEdits · Sandbox On · Runs in sandbox; asks outside · Workspace + temp" },
+    { id: "auto",              label: "Auto",               icon: "⚡", color: "#10b981", desc: "auto · Sandbox On · Safe commands auto-run; risky ones ask · Workspace + temp" },
+    { id: "bypassPermissions", label: "Bypass permissions", icon: "🚀", color: "#ef4444", desc: "bypassPermissions · Sandbox Off · Runs everything, no prompting · Whole disk" },
   ];
-  let current = "balanced";
+  let current = "acceptEdits";
 
   function injectStyle() {
     if (document.getElementById(ROOT_ID + "-style")) return;
