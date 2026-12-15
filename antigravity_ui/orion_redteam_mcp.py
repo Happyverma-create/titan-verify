@@ -37,6 +37,69 @@ MODE_MODELS_FILE = TITAN_DIR / "mode_models.json"
 DISCOVERED_FILE = TITAN_DIR / "discovered_models.json"
 CUSTOM_PROV_FILE = TITAN_DIR / "custom_providers.json"
 PROVIDERS_FILE = TITAN_DIR / "providers.json"
+HEALTH_FILE = TITAN_DIR / "redteam_health.json"
+_HEALTH_LOCK = threading.Lock()
+_HEALTH = {"blocked_providers": {}, "blocked_models": {}, "cooldown_models": {}}
+
+
+def _load_health() -> dict:
+    now = time.time()
+    d = _rjson(HEALTH_FILE, {})
+    if not isinstance(d, dict):
+        d = {}
+    cleaned = {
+        "blocked_providers": {k: v for k, v in (d.get("blocked_providers") or {}).items() if float(v) > now},
+        "blocked_models": {k: v for k, v in (d.get("blocked_models") or {}).items() if float(v) > now},
+        "cooldown_models": {k: v for k, v in (d.get("cooldown_models") or {}).items() if float(v) > now},
+    }
+    with _HEALTH_LOCK:
+        _HEALTH.clear()
+        _HEALTH.update(cleaned)
+    return cleaned
+
+
+def _flush_health():
+    with _HEALTH_LOCK:
+        snap = {k: dict(v) for k, v in _HEALTH.items()}
+    try:
+        TITAN_DIR.mkdir(parents=True, exist_ok=True)
+        HEALTH_FILE.write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _mark_health(prov: str, model: str, ok: bool, err: str = ""):
+    now = time.time()
+    key = f"{prov}/{model}"
+    low = (err or "").lower()
+    with _HEALTH_LOCK:
+        if ok:
+            _HEALTH["cooldown_models"].pop(key, None)
+            _HEALTH["blocked_models"].pop(key, None)
+            return
+        if "http 402" in low or "billing_no_api_budget" in low or "need a subscription" in low:
+            _HEALTH["blocked_providers"][prov] = now + 86400
+        elif "http 404" in low or "no longer available" in low or "page not found" in low:
+            _HEALTH["blocked_models"][key] = now + 604800
+        elif any(x in low for x in ("http 429", "http 503", "timed out", "timeout", "truncated", "empty_")):
+            _HEALTH["cooldown_models"][key] = now + 900
+
+
+def _apply_health_order(ordered: list) -> list:
+    h = _load_health()
+    bp, bm, cm = h["blocked_providers"], h["blocked_models"], h["cooldown_models"]
+    fresh, cooled = [], []
+    for pair in ordered:
+        p_id, m_id = pair
+        k = f"{p_id}/{m_id}"
+        if p_id in bp or k in bm:
+            continue
+        if k in cm:
+            cooled.append(pair)
+        else:
+            fresh.append(pair)
+    combined = fresh + cooled
+    return combined if combined else ordered
 
 MAX_HOPS_PER_SLOT = 6
 PER_ATTEMPT_TIMEOUT = 24.0
@@ -263,6 +326,7 @@ def get_mode_pools(mode: str, max_models: int = 10) -> tuple:
             seen.add(pair)
             ordered.append(pair)
 
+    ordered = _apply_health_order(ordered)
     limit = max(1, min(int(max_models or 10), 10))
     return provs, ordered[:limit], ordered[limit:]
 
@@ -379,6 +443,7 @@ def run_redteam_panel(prompt: str, mode: str = "intelligence", max_models: int =
 
     standby_q = deque(standby_list)
     q_lock = threading.Lock()
+    run_blocked_provs = set()
     mtok = max(512, min(int(max_tokens or DEFAULT_MAX_TOKENS), 8192))
 
     def run_slot(slot_idx: int, initial_pair: tuple):
@@ -392,13 +457,24 @@ def run_redteam_panel(prompt: str, mode: str = "intelligence", max_models: int =
             p, m = cur
             try:
                 txt = call_model(p, m, provs[p], user_msg, timeout=min(PER_ATTEMPT_TIMEOUT, rem), max_tokens=mtok)
+                _mark_health(p, m, ok=True)
                 return {"slot": slot_idx, "ok": True, "provider": p, "model": m, "text": txt, "hops": trail}
             except Exception as exc:
-                trail.append(f"{p}/{m} ({exc})")
+                err_s = str(exc)
+                _mark_health(p, m, ok=False, err=err_s)
+                trail.append(f"{p}/{m} ({err_s})")
                 with q_lock:
-                    if not standby_q:
+                    if "http 402" in err_s.lower() or "billing_no_api_budget" in err_s.lower():
+                        run_blocked_provs.add(p)
+                    nxt = None
+                    while standby_q:
+                        cand = standby_q.popleft()
+                        if cand[0] not in run_blocked_provs:
+                            nxt = cand
+                            break
+                    if not nxt:
                         break
-                    cur = standby_q.popleft()
+                    cur = nxt
         return {"slot": slot_idx, "ok": False, "hops": trail}
 
     results = []
@@ -407,6 +483,7 @@ def run_redteam_panel(prompt: str, mode: str = "intelligence", max_models: int =
         for f in as_completed(futs):
             results.append(f.result())
 
+    _flush_health()
     results.sort(key=lambda r: r["slot"])
     elapsed = time.monotonic() - t0
     ok_res = [r for r in results if r["ok"]]
@@ -432,6 +509,8 @@ def redteam_status_text() -> str:
     provs = load_providers()
     lines = [f"Orion Red-Team v2 — {len(provs)} accessible providers: {', '.join(sorted(provs.keys())) or 'none'}"]
     lines.append(f"Config: max_hops={MAX_HOPS_PER_SLOT}, per_attempt_timeout={int(PER_ATTEMPT_TIMEOUT)}s, deadline={int(OVERALL_DEADLINE)}s, max_tokens={DEFAULT_MAX_TOKENS}")
+    h = _load_health()
+    lines.append(f"Health cache: {len(h['blocked_providers'])} 402-blocked providers, {len(h['blocked_models'])} 404-skipped models, {len(h['cooldown_models'])} cooled-down models")
     for m in ("intelligence", "titan-max", "titan-gpu", "titan"):
         _, act, stb = get_mode_pools(m, max_models=10)
         act_str = ", ".join(f"{p}/{mid}" for p, mid in act) or "none"
