@@ -1,24 +1,32 @@
 #!/usr/bin/env python3
-'''Orion Intelligence 2.0 (V10) — Multi-Stage Reasoning, Debate & Falsification MCP Server.
+'''Orion Intelligence 3.0 (V11) — Fable 5.2 x Astra 6.3 Hyper-Reasoning MCP Server.
 
-Delegates model transport to the existing verified orion_redteam_mcp.py engine so it
-inherits all configured API keys, 10-slot parallelism, 6-hop failover, health cache,
-and path:start-end line slicing without duplicating provider adapters.
+Architecture:
+- Tiered Model Router (Scout pool for wide parallel recon/candidates vs Commander pool for synthesis/judging)
+- Parallel ThreadPool fan-out over the untouched orion_redteam_mcp.py transport engine
+- Persistent Mission Spine (~/.titan-verify/missions/) with assumption-challenging & anti-loop memory
+- Machine-Checkable DAG Decomposition (Fable 5.2 pattern)
+- Execution-Guided Best-of-N Candidate Tournament (Astra 6.3 + inference-time compute pattern)
+- Live Local Verification Receipts (verify_sandbox_gate) + Epistemic Honesty Gate (epistemic_audit)
+- 2-Round Signal-First Adversarial Debate Audit + Anti-Tunnel-Vision Root-Cause Council + Bug Ledger
 '''
+import concurrent.futures
 import datetime
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 HOME = Path.home()
-REPO = HOME / "titan-verify"
 REDTEAM_MCP = Path(__file__).resolve().parent / "orion_redteam_mcp.py"
 TITAN_DIR = HOME / ".titan-verify"
 LEDGER_PATH = TITAN_DIR / "bug_ledger.json"
+MISSIONS_DIR = TITAN_DIR / "missions"
+MODE_MODELS_PATH = TITAN_DIR / "mode_models.json"
 MAX_CHUNK_BYTES = 38000
 
 DEFAULT_LESSONS = [
@@ -27,8 +35,8 @@ DEFAULT_LESSONS = [
         "timestamp": "2026-01-01T00:00:00Z",
         "domain": "stateful",
         "bug_class": "Nested transaction rollback leak",
-        "root_cause": "Derived indexes or reverse-dependency sets cleared or mutated inside nested transactions without full snapshot/undo restoration.",
-        "prevention": "Test nested BEGIN/DELETE/ROLLBACK sequences against a brute-force reference oracle and verify auxiliary indexes match primary state.",
+        "root_cause": "Derived indexes or reverse-dependency sets cleared/mutated inside nested transactions without full snapshot or undo restoration.",
+        "prevention": "Test nested BEGIN/DELETE/ROLLBACK sequences against a reference oracle and assert auxiliary indexes equal primary state.",
         "tags": ["transaction", "rollback", "index", "cache", "database", "spreadsheet"],
     },
     {
@@ -36,8 +44,8 @@ DEFAULT_LESSONS = [
         "timestamp": "2026-01-01T00:00:00Z",
         "domain": "compiler",
         "bug_class": "ABI stack alignment & register clobbering",
-        "root_cause": "Missing 16-byte stack alignment prior to CALL instructions or clobbering callee-saved registers across nested expression evaluation.",
-        "prevention": "Verify stack pointer modulo 16 before every call site and test deep nested calls with mixed integer/pointer/variadic arguments against gcc.",
+        "root_cause": "Missing 16-byte stack alignment prior to CALL instructions or clobbering callee-saved registers across nested expressions.",
+        "prevention": "Verify stack pointer modulo 16 before every call site and test deep nested calls with mixed args against gcc.",
         "tags": ["compiler", "codegen", "abi", "x86", "stack", "c", "assembly"],
     },
     {
@@ -63,26 +71,94 @@ DEFAULT_LESSONS = [
         "timestamp": "2026-01-01T00:00:00Z",
         "domain": "persistence",
         "bug_class": "Non-atomic multi-step commit",
-        "root_cause": "Updating two files or tables sequentially without a transaction or atomic rename leaves corrupted half-state on crash.",
-        "prevention": "Wrap multi-table updates in a single transaction or write temp file + fsync + atomic rename.",
+        "root_cause": "Updating multiple files or tables sequentially without a transaction or atomic rename leaves half-written state on crash.",
+        "prevention": "Wrap multi-table updates in a single transaction or write temp file + fsync + os.replace.",
         "tags": ["atomic", "crash", "sqlite", "queue", "wal", "persistence"],
     },
+    {
+        "id": "seed-06",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "domain": "verification",
+        "bug_class": "Plausible-checkpoint premature stop",
+        "root_cause": "Stopping after happy-path smoke tests pass while ignoring edge cases, concurrency, error paths, or unmeasured performance claims.",
+        "prevention": "Run verify_sandbox_gate on full edge/stress suites and run epistemic_audit before declaring completion.",
+        "tags": ["testing", "verification", "epistemic", "benchmark", "completeness"],
+    },
+    {
+        "id": "seed-07",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "domain": "sql",
+        "bug_class": "Join fan-out double-counting in aggregations",
+        "root_cause": "Joining one-to-many tables before SUM/COUNT multiplies parent summary rows by child cardinality.",
+        "prevention": "Pre-aggregate child tables in CTEs/subqueries before joining and cross-check totals against unjoined source sums.",
+        "tags": ["sql", "join", "aggregation", "sum", "analytics", "database"],
+    },
+    {
+        "id": "seed-08",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "domain": "agents",
+        "bug_class": "Silent fallback masking real failures",
+        "root_cause": "Broad try/except blocks swallow exceptions and return default/empty values so bugs look like valid output.",
+        "prevention": "Surface explicit error states, assert postconditions, and verify failure paths explicitly in tests.",
+        "tags": ["exception", "fallback", "error", "silent", "reliability"],
+    },
 ]
+
+
+def _utc_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def _detect_router_tiers() -> dict:
+    pools = {}
+    if MODE_MODELS_PATH.is_file():
+        try:
+            raw = json.loads(MODE_MODELS_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if isinstance(v, list) and v:
+                        pools[k] = len(v)
+                    elif isinstance(v, dict):
+                        cnt = len(v.get("models") or v.get("pool") or [])
+                        if cnt:
+                            pools[k] = cnt
+        except Exception:
+            pass
+    scout = next((m for m in ("titan", "titan-gpu", "intelligence", "titan-max") if pools.get(m, 0) > 0), "intelligence")
+    commander = next((m for m in ("intelligence", "titan-max", "titan-gpu", "titan") if pools.get(m, 0) > 0), "intelligence")
+    return {"scout_mode": scout, "commander_mode": commander, "pools": pools}
+
+
+def _resolve_tier_mode(requested: str, tier: str) -> str:
+    req = str(requested or "auto").strip()
+    if req and req.lower() != "auto":
+        return req
+    tiers = _detect_router_tiers()
+    return tiers["scout_mode"] if tier == "scout" else tiers["commander_mode"]
 
 
 def _ensure_ledger() -> dict:
     TITAN_DIR.mkdir(parents=True, exist_ok=True)
     if not LEDGER_PATH.is_file():
-        data = {"version": 2, "lessons": list(DEFAULT_LESSONS)}
+        data = {"version": 3, "lessons": list(DEFAULT_LESSONS)}
         LEDGER_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return data
     try:
         data = json.loads(LEDGER_PATH.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or not isinstance(data.get("lessons"), list):
-            raise ValueError("malformed ledger")
+            raise ValueError("malformed")
+        existing_ids = {str(x.get("id", "")) for x in data["lessons"]}
+        added = False
+        for seed in DEFAULT_LESSONS:
+            if seed["id"] not in existing_ids:
+                data["lessons"].append(seed)
+                added = True
+        if added:
+            data["version"] = 3
+            LEDGER_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return data
     except Exception:
-        data = {"version": 2, "lessons": list(DEFAULT_LESSONS)}
+        data = {"version": 3, "lessons": list(DEFAULT_LESSONS)}
         LEDGER_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return data
 
@@ -106,19 +182,17 @@ def _query_ledger(query: str = "", domain: str = "", limit: int = 6) -> list:
         if score > 0:
             scored.append((score, item))
     scored.sort(key=lambda x: x[0], reverse=True)
-    return [x[1] for x in scored[:limit]] if scored else lessons[:min(3, limit)]
+    return [x[1] for x in scored[:limit]] if scored else lessons[:min(4, limit)]
 
 
 def _format_ledger_context(lessons: list) -> str:
     if not lessons:
         return "None recorded."
-    out = []
-    for it in lessons:
-        out.append(
-            f"- [{it.get('domain', 'general')}] {it.get('bug_class', '')}: "
-            f"{it.get('root_cause', '')} -> Prevent: {it.get('prevention', '')}"
-        )
-    return "\n".join(out)
+    return "\n".join(
+        f"- [{it.get('domain', 'general')}] {it.get('bug_class', '')}: "
+        f"{it.get('root_cause', '')} -> Prevent: {it.get('prevention', '')}"
+        for it in lessons
+    )
 
 
 def _log_lesson(domain: str, bug_class: str, root_cause: str, prevention: str, tags=None) -> dict:
@@ -129,12 +203,12 @@ def _log_lesson(domain: str, bug_class: str, root_cause: str, prevention: str, t
         if (str(existing.get("domain", "")).lower(), str(existing.get("bug_class", "")).lower()) == norm_key:
             existing["root_cause"] = root_cause.strip()
             existing["prevention"] = prevention.strip()
-            existing["timestamp"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            existing["timestamp"] = _utc_now()
             LEDGER_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
             return existing
     entry = {
         "id": f"bug-{len(lessons) + 1:03d}",
-        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "timestamp": _utc_now(),
         "domain": (domain or "general").strip().lower(),
         "bug_class": bug_class.strip(),
         "root_cause": root_cause.strip(),
@@ -146,14 +220,61 @@ def _log_lesson(domain: str, bug_class: str, root_cause: str, prevention: str, t
     return entry
 
 
-def _call_redteam(prompt: str, mode: str = "intelligence", max_models: int = 5, file_paths=None, timeout: int = 160) -> str:
+def _safe_id(name: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(name or "").strip()).strip("-.")
+    return cleaned[:64] or f"mission-{int(time.time())}"
+
+
+def _mission_path(mission_id: str) -> Path:
+    MISSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    return MISSIONS_DIR / f"{_safe_id(mission_id)}.json"
+
+
+def _load_mission(mission_id: str):
+    if not mission_id:
+        return None
+    p = _mission_path(mission_id)
+    if not p.is_file():
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _save_mission(mission: dict) -> Path:
+    p = _mission_path(mission["mission_id"])
+    mission["updated_at"] = _utc_now()
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(mission, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+    return p
+
+
+def _format_mission_brief(mission: dict) -> str:
+    if not mission:
+        return ""
+    lines = [
+        f"Mission ID: {mission.get('mission_id')} (status={mission.get('status')}, iter={mission.get('iteration', 0)})",
+        f"Goal: {mission.get('goal')}",
+        f"Outcome Predicate: {mission.get('outcome_predicate')}",
+    ]
+    failed = mission.get("failed_attempts") or []
+    if failed:
+        lines.append("Previously Failed Approaches (DO NOT REPEAT): " + " | ".join(str(x) for x in failed[-5:]))
+    receipts = mission.get("verification_receipts") or []
+    if receipts:
+        last = receipts[-3:]
+        lines.append("Recent Measured Verification Receipts:")
+        for r in last:
+            lines.append(f"  - [{r.get('status')}] `{r.get('command')}` (exit={r.get('returncode')}, {r.get('duration_sec')}s)")
+    return "\n".join(lines)
+
+
+def _call_redteam(prompt: str, mode: str = "intelligence", max_models: int = 5, file_paths=None, timeout: int = 165) -> str:
     if not REDTEAM_MCP.is_file():
         return f"[ERROR] Backend {REDTEAM_MCP} not found."
-    args = {
-        "mode": mode,
-        "max_models": max(1, min(int(max_models), 10)),
-        "prompt": prompt,
-    }
+    args = {"mode": mode, "max_models": max(1, min(int(max_models), 10)), "prompt": prompt}
     if file_paths:
         args["file_paths"] = list(file_paths)
     payload = json.dumps({
@@ -163,18 +284,11 @@ def _call_redteam(prompt: str, mode: str = "intelligence", max_models: int = 5, 
         "params": {"name": "run_redteam", "arguments": args},
     }) + "\n"
     try:
-        proc = subprocess.run(
-            [sys.executable, str(REDTEAM_MCP)],
-            input=payload,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        proc = subprocess.run([sys.executable, str(REDTEAM_MCP)], input=payload, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return f"[ERROR] Red-Team backend timed out after {timeout}s."
     except Exception as exc:
         return f"[ERROR] Failed invoking Red-Team backend: {exc}"
-
     for line in reversed(proc.stdout.splitlines()):
         s = line.strip()
         if not s.startswith("{"):
@@ -192,6 +306,19 @@ def _call_redteam(prompt: str, mode: str = "intelligence", max_models: int = 5, 
     return f"[ERROR] Empty/unparseable backend response. stderr={proc.stderr.strip()[:400]}"
 
 
+def _call_redteam_parallel(jobs: list, max_workers: int = 4) -> list:
+    results = [None] * len(jobs)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, max(1, len(jobs)))) as ex:
+        fut_map = {ex.submit(_call_redteam, **job): idx for idx, job in enumerate(jobs)}
+        for fut in concurrent.futures.as_completed(fut_map):
+            idx = fut_map[fut]
+            try:
+                results[idx] = fut.result()
+            except Exception as exc:
+                results[idx] = f"[ERROR] Parallel job {idx} failed: {exc}"
+    return results
+
+
 def _call_redteam_status() -> str:
     if not REDTEAM_MCP.is_file():
         return "missing"
@@ -205,8 +332,7 @@ def _call_redteam_status() -> str:
         proc = subprocess.run([sys.executable, str(REDTEAM_MCP)], input=payload, capture_output=True, text=True, timeout=20)
         for line in reversed(proc.stdout.splitlines()):
             if line.strip().startswith("{"):
-                obj = json.loads(line)
-                return obj["result"]["content"][0]["text"]
+                return json.loads(line)["result"]["content"][0]["text"]
     except Exception as exc:
         return f"error: {exc}"
     return "unavailable"
@@ -228,8 +354,7 @@ def _smart_slice_files(file_paths, focus_keywords=None, chunk_lines: int = 850, 
         if not p.is_file():
             slices.append(s)
             continue
-        size = p.stat().st_size
-        if size <= MAX_CHUNK_BYTES:
+        if p.stat().st_size <= MAX_CHUNK_BYTES:
             slices.append(str(p))
             continue
         lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -262,9 +387,242 @@ def _smart_slice_files(file_paths, focus_keywords=None, chunk_lines: int = 850, 
 
 
 def _trim(text: str, limit: int = 16000) -> str:
-    if len(text) <= limit:
-        return text
-    return text[:limit] + "\n... [condensed for synthesis budget]"
+    text = str(text or "")
+    return text if len(text) <= limit else text[:limit] + "\n... [condensed for synthesis budget]"
+
+
+def _extract_python_block(text: str) -> str:
+    blocks = re.findall(r"```(?:python|py)\s*\n([\s\S]*?)```", str(text or ""))
+    if not blocks:
+        blocks = re.findall(r"```\s*\n([\s\S]*?)```", str(text or ""))
+    if not blocks:
+        return ""
+    blocks.sort(key=len, reverse=True)
+    return blocks[0].strip()
+
+
+# ---------------- TOOL IMPLEMENTATIONS ----------------
+
+def tool_intelligence_status(_args: dict) -> str:
+    data = _ensure_ledger()
+    tiers = _detect_router_tiers()
+    rt_stat = _call_redteam_status()
+    rt_head = " | ".join(rt_stat.splitlines()[:3]) if rt_stat else "unavailable"
+    missions = sorted(MISSIONS_DIR.glob("*.json")) if MISSIONS_DIR.is_dir() else []
+    active_m = []
+    for mp in missions[-5:]:
+        try:
+            md = json.loads(mp.read_text(encoding="utf-8"))
+            active_m.append(f"{md.get('mission_id')}({md.get('status')}, iter={md.get('iteration', 0)})")
+        except Exception:
+            pass
+    return (
+        "Orion Intelligence 3.0 (V11 — Fable 5.2 x Astra 6.3 Hyper-Orchestrator) — READY\n"
+        f"- Backend: {REDTEAM_MCP} ({'present' if REDTEAM_MCP.is_file() else 'MISSING'})\n"
+        f"- Red-Team transport: {rt_head}\n"
+        f"- Tiered Router: scout_mode={tiers['scout_mode']} | commander_mode={tiers['commander_mode']} | pools={tiers['pools']}\n"
+        f"- Persistent Missions ({len(missions)}): {', '.join(active_m) if active_m else 'none'}\n"
+        f"- Bug Ledger: {LEDGER_PATH} ({len(data.get('lessons', []))} lessons)\n"
+        f"- Tools ({len(TOOLS)}): {', '.join(t['name'] for t in TOOLS)}"
+    )
+
+
+def tool_persistent_mission(args: dict) -> str:
+    action = str(args.get("action", "status")).strip().lower()
+    mid = _safe_id(args.get("mission_id") or "")
+    if action == "list":
+        MISSIONS_DIR.mkdir(parents=True, exist_ok=True)
+        files = sorted(MISSIONS_DIR.glob("*.json"))
+        if not files:
+            return "No persistent missions recorded."
+        rows = []
+        for f in files:
+            try:
+                m = json.loads(f.read_text(encoding="utf-8"))
+                rows.append(
+                    f"- {m.get('mission_id')} [{m.get('status')}] iter={m.get('iteration', 0)} "
+                    f"receipts={len(m.get('verification_receipts') or [])} | {str(m.get('goal', ''))[:90]}"
+                )
+            except Exception:
+                pass
+        return f"Persistent Missions ({len(rows)} in {MISSIONS_DIR}):\n" + "\n".join(rows)
+
+    if action == "start":
+        goal = str(args.get("goal", "")).strip()
+        predicate = str(args.get("outcome_predicate", "")).strip()
+        if not goal or not predicate:
+            return "[ERROR] action='start' requires 'goal' and an executable 'outcome_predicate'."
+        mission = {
+            "mission_id": mid,
+            "status": "active",
+            "created_at": _utc_now(),
+            "updated_at": _utc_now(),
+            "iteration": 0,
+            "goal": goal,
+            "outcome_predicate": predicate,
+            "domain": str(args.get("domain", "general")).strip(),
+            "assumptions": list(args.get("assumptions") or []),
+            "dag_nodes": list(args.get("dag_nodes") or []),
+            "checkpoints": [],
+            "failed_attempts": [],
+            "verification_receipts": [],
+        }
+        p = _save_mission(mission)
+        return f"[OK] Started Persistent Mission '{mid}' -> {p}\n" + _format_mission_brief(mission)
+
+    mission = _load_mission(mid)
+    if not mission:
+        return f"[ERROR] Mission '{mid}' not found in {MISSIONS_DIR}. Use action='list' or action='start'."
+
+    if action == "status":
+        return json.dumps(mission, indent=2)
+
+    if action == "checkpoint":
+        mission["iteration"] = int(mission.get("iteration", 0)) + 1
+        note = str(args.get("note", "")).strip()
+        failed = str(args.get("failed_attempt", "")).strip()
+        if failed:
+            mission.setdefault("failed_attempts", []).append(f"iter {mission['iteration']}: {failed}")
+        if args.get("assumptions"):
+            mission["assumptions"] = list(args["assumptions"])
+        mission.setdefault("checkpoints", []).append({
+            "iteration": mission["iteration"],
+            "timestamp": _utc_now(),
+            "note": note,
+            "metrics": args.get("metrics") or {},
+        })
+        _save_mission(mission)
+        return f"[OK] Checkpoint saved for '{mid}' (iteration {mission['iteration']}).\n" + _format_mission_brief(mission)
+
+    if action == "challenge_assumptions":
+        cmd_mode = _resolve_tier_mode(args.get("mode", "auto"), "commander")
+        file_paths = _smart_slice_files(args.get("file_paths") or [], max_slices=2)
+        prompt = (
+            "ROLE: GPT-6.3 Astra Persistent-Mode Assumption Challenger (Independent Judgment).\n"
+            f"{_format_mission_brief(mission)}\n"
+            f"CURRENT ASSUMPTIONS:\n{json.dumps(mission.get('assumptions') or [], indent=2)}\n"
+            f"RECENT CHECKPOINTS:\n{json.dumps((mission.get('checkpoints') or [])[-4:], indent=2)}\n\n"
+            "YOUR TASK:\n"
+            "1. Identify which hidden assumptions or sunk-cost choices are likely causing stalls or weak results.\n"
+            "2. Propose **2 fundamentally different strategic pivots** within scope (do NOT repeat previously failed attempts).\n"
+            "3. Specify the exact next measurable experiment to validate the best pivot."
+        )
+        out = _call_redteam(prompt, mode=cmd_mode, max_models=4, file_paths=file_paths)
+        mission.setdefault("checkpoints", []).append({
+            "iteration": mission.get("iteration", 0),
+            "timestamp": _utc_now(),
+            "note": "Ran assumption-challenge council",
+            "metrics": {"type": "challenge_assumptions"},
+        })
+        _save_mission(mission)
+        return f"=== PERSISTENT MISSION ASSUMPTION CHALLENGE ({mid}) ===\n{out}"
+
+    if action == "complete":
+        receipts = mission.get("verification_receipts") or []
+        passing = [r for r in receipts if r.get("returncode") == 0]
+        force = bool(args.get("force", False))
+        if not passing and not force:
+            return (
+                f"[BLOCKED] Mission '{mid}' has 0 passing verify_sandbox_gate receipts. "
+                "Fable 5.2 / Astra 6.3 policy blocks completing on unverified claims. "
+                "Run verify_sandbox_gate first (or pass force=true if externally verified)."
+            )
+        mission["status"] = "completed"
+        mission["completion_summary"] = str(args.get("note", "")).strip()
+        _save_mission(mission)
+        return f"[OK] Mission '{mid}' marked COMPLETED with {len(passing)} passing verification receipt(s)."
+
+    return f"[ERROR] Unknown persistent_mission action: {action}"
+
+
+def tool_scout_swarm_recon(args: dict) -> str:
+    file_paths = args.get("file_paths") or []
+    if not file_paths:
+        return "[ERROR] 'file_paths' is required for scout_swarm_recon."
+    question = str(args.get("question", "Map architecture, critical invariants, hidden coupling, and high-risk bug surfaces.")).strip()
+    scout_mode = _resolve_tier_mode(args.get("scout_mode", "auto"), "scout")
+    cmd_mode = _resolve_tier_mode(args.get("commander_mode", "auto"), "commander")
+    slices = _smart_slice_files(file_paths, focus_keywords=args.get("focus_keywords"), max_slices=int(args.get("max_slices", 4)))
+    t0 = time.time()
+
+    lenses = [
+        ("Scout-1: Control & Data Flow", "Trace entrypoints, data transformations, module boundaries, and call graphs. Cite exact file:line."),
+        ("Scout-2: State, Memory & Concurrency", "Find mutable shared state, caches, locks, rollback paths, resource leaks, and complexity hotspots. Cite exact file:line."),
+        ("Scout-3: Boundaries, Contracts & Traps", "Locate implicit assumptions, unchecked inputs, ABI/type boundaries, silent fallbacks, and untested error branches. Cite exact file:line."),
+    ]
+    jobs = []
+    for lens_name, lens_inst in lenses:
+        prompt = (
+            f"ROLE: Fable-5.2 Fast Recon Scout ({lens_name}).\n"
+            f"MISSION QUESTION: {question}\n"
+            f"FOCUS: {lens_inst}\n"
+            "Output dense, high-signal bullet points with exact `file:line` references only. No filler."
+        )
+        jobs.append({"prompt": prompt, "mode": scout_mode, "max_models": 3, "file_paths": slices[:2]})
+
+    scout_outs = _call_redteam_parallel(jobs, max_workers=3)
+
+    merge_prompt = (
+        "ROLE: Incident Commander (Fable 5.2 Synthesis).\n"
+        f"MISSION QUESTION: {question}\n"
+        f"SLICES INSPECTED: {', '.join(slices)}\n\n"
+        "Synthesize the 3 parallel Scout reports into ONE crisp engineering intelligence map:\n"
+        "1. **System Map & Critical Paths** (with exact `file:line`)\n"
+        "2. **Hidden Invariants & Fragile Coupling**\n"
+        "3. **Top Risk Surfaces Ranked by Blast Radius**\n"
+        "4. **Unknowns / Files Still Requiring Inspection** (be strictly honest about what was NOT seen)\n\n"
+        + "\n\n".join(f"=== {lenses[i][0]} ===\n{_trim(scout_outs[i], 6500)}" for i in range(len(lenses)))
+    )
+    commander_out = _call_redteam(merge_prompt, mode=cmd_mode, max_models=3, file_paths=slices[:1])
+    dt = time.time() - t0
+    return (
+        f"=== ORION INTELLIGENCE 3.0: SCOUT SWARM RECON ({dt:.1f}s) ===\n"
+        f"Tiered routing: 3 parallel Scouts ({scout_mode}) -> Commander ({cmd_mode}) | Slices: {', '.join(slices)}\n\n"
+        f"{commander_out}"
+    )
+
+
+def tool_decompose_verifiable_graph(args: dict) -> str:
+    task = str(args.get("task", "")).strip()
+    if not task:
+        return "[ERROR] 'task' is required."
+    domain = str(args.get("domain", "general")).strip()
+    constraints = str(args.get("constraints", "")).strip()
+    cmd_mode = _resolve_tier_mode(args.get("mode", "auto"), "commander")
+    file_paths = _smart_slice_files(args.get("file_paths") or [], max_slices=2)
+    lessons = _query_ledger(task, domain, limit=5)
+    t0 = time.time()
+
+    prompt = (
+        "ROLE: Principal Formal-Verification & Systems Architect (Fable 5.2 Verifiable Decomposition).\n"
+        f"TASK:\n{task}\n"
+        + (f"CONSTRAINTS:\n{constraints}\n" if constraints else "")
+        + f"\nKNOWN BUG TRAPS TO GUARD AGAINST:\n{_format_ledger_context(lessons)}\n\n"
+        "Break this system into a **Verifiable Dependency Graph (DAG)** of 4 to 8 small, independently machine-checkable modules/milestones.\n"
+        "For EACH node in topological build order, specify:\n"
+        "- **Node ID & Dependencies** (`depends_on`)\n"
+        "- **Strict Interface Contract** (exact inputs, outputs, error modes)\n"
+        "- **Formal Invariants** (what must ALWAYS hold before/after execution)\n"
+        "- **Executable Machine-Check Predicate** (the exact unit test, property test, differential oracle check, or command that proves this node works BEFORE moving to the next node)\n"
+        "Also output a compact JSON array inside a ```json block listing `{id, depends_on, contract, verify_cmd}`."
+    )
+    out = _call_redteam(prompt, mode=cmd_mode, max_models=4, file_paths=file_paths)
+
+    mid = str(args.get("mission_id", "")).strip()
+    if mid:
+        mission = _load_mission(mid)
+        if mission:
+            jmatch = re.findall(r"```json\s*\n([\s\S]*?)```", out)
+            if jmatch:
+                try:
+                    parsed = json.loads(jmatch[-1])
+                    if isinstance(parsed, list):
+                        mission["dag_nodes"] = parsed
+                        _save_mission(mission)
+                except Exception:
+                    pass
+    dt = time.time() - t0
+    return f"=== ORION INTELLIGENCE 3.0: VERIFIABLE DAG DECOMPOSITION ({dt:.1f}s, mode={cmd_mode}) ===\n{out}"
 
 
 def tool_deep_architect(args: dict) -> str:
@@ -273,59 +631,196 @@ def tool_deep_architect(args: dict) -> str:
         return "[ERROR] 'task' is required."
     domain = str(args.get("domain", "")).strip()
     constraints = str(args.get("constraints", "")).strip()
-    mode = str(args.get("mode", "intelligence")).strip() or "intelligence"
-    judge_mode = str(args.get("judge_mode", mode)).strip() or mode
+    scout_mode = _resolve_tier_mode(args.get("mode", "auto"), "scout")
+    cmd_mode = _resolve_tier_mode(args.get("judge_mode", "auto"), "commander")
     file_paths = _smart_slice_files(args.get("file_paths") or [], max_slices=2)
+    mission = _load_mission(args.get("mission_id", ""))
+    mission_ctx = _format_mission_brief(mission)
 
-    lessons = _query_ledger(task, domain, limit=5)
+    lessons = _query_ledger(task, domain, limit=6)
     ledger_txt = _format_ledger_context(lessons)
     t0 = time.time()
 
-    p_arch = (
-        "ROLE: Principal Systems & Algorithms Architect.\n"
+    common = (
         f"TASK:\n{task}\n"
         + (f"CONSTRAINTS:\n{constraints}\n" if constraints else "")
+        + (f"\nACTIVE MISSION:\n{mission_ctx}\n" if mission_ctx else "")
         + f"\nHISTORICAL BUG TRAPS TO AVOID:\n{ledger_txt}\n\n"
-        "DELIVERABLE (concise, concrete, no fluff):\n"
-        "1. Propose 2-3 genuinely distinct candidate architectures (data structures, state transitions, exact Big-O time & memory bounds).\n"
-        "2. Compare trade-offs rigorously and identify which candidate scales best under adversarial workloads.\n"
-        "3. Specify module boundaries and exact invariants required."
     )
-    p_break = (
+    p_arch = common + (
+        "ROLE: Principal Systems & Algorithms Architect.\n"
+        "1. Propose 2-3 genuinely distinct candidate architectures with exact Big-O time/memory bounds and state transitions.\n"
+        "2. Compare trade-offs rigorously under adversarial scale.\n"
+        "3. Define module boundaries and clean invariants."
+    )
+    p_break = common + (
         "ROLE: Formal Invariant Theorist & Adversarial Breaker.\n"
-        f"TASK:\n{task}\n"
-        + (f"CONSTRAINTS:\n{constraints}\n" if constraints else "")
-        + f"\nHISTORICAL BUG TRAPS TO AVOID:\n{ledger_txt}\n\n"
-        "DELIVERABLE (concise, brutal, specific):\n"
-        "1. List 6-10 formal invariants (preconditions, postconditions, atomicity, conservation laws, ABI/boundary rules) that ANY correct solution must satisfy.\n"
-        "2. List the top 8 ways an AI-generated implementation usually fails on this problem (silent corruption, edge cases, complexity blowups, rollback leaks).\n"
-        "3. Name the best reference oracle (existing tool like gcc/sqlite3/stdlib or minimal brute-force spec) to falsify the implementation."
+        "1. List 6-10 formal invariants (preconditions, postconditions, atomicity, ABI/boundary laws).\n"
+        "2. List the top 8 ways AI-built implementations silently fail on this problem.\n"
+        "3. Identify the strongest executable reference oracle (e.g., gcc, sqlite3, stdlib, or minimal brute-force model)."
     )
 
-    arch_out = _call_redteam(p_arch, mode=mode, max_models=4, file_paths=file_paths)
-    break_out = _call_redteam(p_break, mode=mode, max_models=4, file_paths=file_paths)
+    arch_out, break_out = _call_redteam_parallel(
+        [
+            {"prompt": p_arch, "mode": scout_mode, "max_models": 4, "file_paths": file_paths},
+            {"prompt": p_break, "mode": scout_mode, "max_models": 4, "file_paths": file_paths},
+        ],
+        max_workers=2,
+    )
 
     p_judge = (
-        "ROLE: Chief Architecture Judge (Stage 2 Synthesis).\n"
+        "ROLE: Chief Architecture Commander (Stage 2 Synthesis — Fable 5.2 x Astra 6.3).\n"
         f"TASK:\n{task}\n\n"
-        "You have independent analyses from Systems Architects and Adversarial Breakers below.\n"
-        "Reconcile disagreements, discard vague/weak ideas, and output a LOCKED ARCHITECTURE & INVARIANT CONTRACT with:\n"
-        "1. **Chosen Architecture** (and concrete reasons why alternatives were rejected).\n"
-        "2. **Mandatory Invariants & Runtime Assertions** (numbered checklist to encode directly as asserts/tests).\n"
-        "3. **Top Failure Modes & Exact Defenses**.\n"
-        "4. **Falsification & Verification Plan** (reference oracle + randomized fuzz invariants + stress scale).\n\n"
+        "Reconcile the parallel Architect and Invariant-Breaker analyses into a LOCKED ARCHITECTURE & INVARIANT CONTRACT:\n"
+        "1. **Chosen Architecture** (and explicit reasons why competing designs were rejected)\n"
+        "2. **Mandatory Invariants & Runtime Assertions** (numbered checklist to encode directly in code)\n"
+        "3. **Top Failure Modes & Exact Structural Defenses**\n"
+        "4. **Outcome Verification Contract** (executable oracle + fuzz properties + stress benchmarks)\n\n"
         f"=== STAGE 1A: ARCHITECTS ===\n{_trim(arch_out, 11000)}\n\n"
         f"=== STAGE 1B: INVARIANT BREAKERS ===\n{_trim(break_out, 11000)}"
     )
-    judge_out = _call_redteam(p_judge, mode=judge_mode, max_models=3, file_paths=file_paths)
+    judge_out = _call_redteam(p_judge, mode=cmd_mode, max_models=3, file_paths=file_paths)
     dt = time.time() - t0
     return (
-        f"=== ORION INTELLIGENCE 2.0: DEEP ARCHITECT CONTRACT ({dt:.1f}s) ===\n"
-        f"Ledger traps injected: {len(lessons)} | Slices attached: {len(file_paths)}\n\n"
-        f"## STAGE 2: LOCKED JUDGE SYNTHESIS\n{judge_out}\n\n"
-        f"---\n## STAGE 1 EXCERPTS (REFERENCE)\n"
-        f"### Architects (condensed)\n{_trim(arch_out, 3000)}\n\n"
-        f"### Invariant Breakers (condensed)\n{_trim(break_out, 3000)}"
+        f"=== ORION INTELLIGENCE 3.0: DEEP ARCHITECT CONTRACT ({dt:.1f}s) ===\n"
+        f"Parallel Stage-1 ({scout_mode}) -> Commander Judge ({cmd_mode}) | Ledger traps: {len(lessons)}\n\n"
+        f"## STAGE 2: LOCKED COMMANDER CONTRACT\n{judge_out}\n\n"
+        f"---\n## STAGE 1 EXCERPTS\n### Architects\n{_trim(arch_out, 2500)}\n\n### Breakers\n{_trim(break_out, 2500)}"
+    )
+
+
+def tool_best_of_n_tournament(args: dict) -> str:
+    task = str(args.get("task", "")).strip()
+    if not task:
+        return "[ERROR] 'task' is required for best_of_n_tournament."
+    n_cand = max(2, min(int(args.get("num_candidates", 3)), 4))
+    language = str(args.get("language", "python")).strip().lower()
+    test_code = str(args.get("test_code", "")).strip()
+    scout_mode = _resolve_tier_mode(args.get("scout_mode", "auto"), "scout")
+    cmd_mode = _resolve_tier_mode(args.get("commander_mode", "auto"), "commander")
+    file_paths = _smart_slice_files(args.get("file_paths") or [], max_slices=2)
+    t0 = time.time()
+
+    strategies = [
+        ("Candidate A — Minimal & Clean", "Optimize for radical simplicity, zero hidden state, and crystal-clear invariants."),
+        ("Candidate B — Algorithmic & High-Performance", "Optimize for optimal Big-O complexity, minimal allocations, and scale under 100k+ operations."),
+        ("Candidate C — Defensive & Invariant-Hardened", "Optimize for airtight edge-case handling, explicit assertions, rollback safety, and zero undefined behavior."),
+        ("Candidate D — Alternative Paradigm", "Use a genuinely different data structure or control-flow paradigm than the obvious textbook approach."),
+    ][:n_cand]
+
+    jobs = []
+    for label, strat in strategies:
+        prompt = (
+            f"ROLE: Elite Engineer ({label}).\n"
+            f"TASK:\n{task}\n"
+            f"MANDATORY STRATEGY: {strat}\n"
+            f"TARGET LANGUAGE: {language}\n"
+            "Output: (1) Brief 4-line design rationale + complexity, then (2) ONE complete, self-contained runnable code block in ```"
+            + language + " ... ```."
+        )
+        jobs.append({"prompt": prompt, "mode": scout_mode, "max_models": 2, "file_paths": file_paths})
+
+    cand_outs = _call_redteam_parallel(jobs, max_workers=n_cand)
+
+    # Execution-guided verification if Python test_code harness is provided
+    exec_scores = []
+    if test_code and language in ("python", "py"):
+        for idx, raw_out in enumerate(cand_outs):
+            code = _extract_python_block(raw_out)
+            if not code:
+                exec_scores.append(f"{strategies[idx][0]}: NO_CODE_BLOCK_EXTRACTED")
+                continue
+            with tempfile.TemporaryDirectory(prefix="orion_bon_") as td:
+                tdp = Path(td)
+                (tdp / "candidate.py").write_text(code + "\n", encoding="utf-8")
+                (tdp / "run_test.py").write_text(test_code + "\n", encoding="utf-8")
+                t_run = time.time()
+                try:
+                    p = subprocess.run([sys.executable, str(tdp / "run_test.py")], cwd=td, capture_output=True, text=True, timeout=15)
+                    dur = time.time() - t_run
+                    status = "PASS" if p.returncode == 0 else f"FAIL(exit={p.returncode})"
+                    detail = (p.stdout + "\n" + p.stderr).strip()[-500:]
+                    exec_scores.append(f"{strategies[idx][0]}: {status} in {dur:.3f}s | {detail}")
+                except subprocess.TimeoutExpired:
+                    exec_scores.append(f"{strategies[idx][0]}: TIMEOUT(>15s)")
+                except Exception as exc:
+                    exec_scores.append(f"{strategies[idx][0]}: ERROR({exc})")
+
+    score_blob = "\n".join(exec_scores) if exec_scores else "No executable test_code harness supplied; judge strictly on correctness, invariants, and complexity."
+    judge_prompt = (
+        "ROLE: Best-of-N Tournament Commander Judge.\n"
+        f"TASK:\n{task}\n\n"
+        f"LIVE EXECUTION SCOREBOARD:\n{score_blob}\n\n"
+        "Compare all candidates below:\n"
+        "1. Eliminate any candidate that failed live tests or contains logic/edge-case flaws.\n"
+        "2. Declare the **PROVEN WINNER** (or fuse the strongest verified ideas into a final gold implementation).\n"
+        "3. Provide the final winning code block plus any subtle edge cases still requiring tests.\n\n"
+        + "\n\n".join(f"=== {strategies[i][0]} ===\n{_trim(cand_outs[i], 5500)}" for i in range(len(strategies)))
+    )
+    verdict = _call_redteam(judge_prompt, mode=cmd_mode, max_models=3, file_paths=file_paths)
+    dt = time.time() - t0
+    return (
+        f"=== ORION INTELLIGENCE 3.0: BEST-OF-{n_cand} TOURNAMENT ({dt:.1f}s) ===\n"
+        f"Parallel Candidates ({scout_mode}) -> Commander Judge ({cmd_mode})\n"
+        + (f"\n## LIVE EXECUTION SCOREBOARD\n{score_blob}\n" if exec_scores else "")
+        + f"\n## COMMANDER TOURNAMENT VERDICT\n{verdict}"
+    )
+
+
+def tool_verify_sandbox_gate(args: dict) -> str:
+    cmd = str(args.get("command", "")).strip()
+    if not cmd:
+        return "[ERROR] 'command' is required for verify_sandbox_gate."
+    cwd = str(args.get("cwd") or os.getcwd()).strip()
+    timeout = max(5, min(int(args.get("timeout", 120)), 300))
+    label = str(args.get("label", "verification")).strip()
+    t0 = time.time()
+    try:
+        proc = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        dur = round(time.time() - t0, 3)
+        rc = proc.returncode
+        out_tail = proc.stdout[-6000:]
+        err_tail = proc.stderr[-4000:]
+        status = "PASS" if rc == 0 else "FAIL"
+    except subprocess.TimeoutExpired as exc:
+        dur = round(time.time() - t0, 3)
+        rc = 124
+        out_tail = (exc.stdout or "")[-3000:] if isinstance(exc.stdout, str) else ""
+        err_tail = f"Timed out after {timeout}s"
+        status = "TIMEOUT"
+    except Exception as exc:
+        dur = round(time.time() - t0, 3)
+        rc = 1
+        out_tail = ""
+        err_tail = str(exc)
+        status = "ERROR"
+
+    receipt = {
+        "timestamp": _utc_now(),
+        "label": label,
+        "command": cmd,
+        "cwd": cwd,
+        "status": status,
+        "returncode": rc,
+        "duration_sec": dur,
+        "stdout_tail": out_tail[-1200:],
+        "stderr_tail": err_tail[-1200:],
+    }
+    mid = str(args.get("mission_id", "")).strip()
+    saved_note = ""
+    if mid:
+        mission = _load_mission(mid)
+        if mission:
+            mission.setdefault("verification_receipts", []).append(receipt)
+            _save_mission(mission)
+            saved_note = f" (logged to mission '{mid}')"
+
+    return (
+        f"=== VERIFY SANDBOX GATE: {status}{saved_note} ===\n"
+        f"Label: {label} | Exit: {rc} | Duration: {dur}s | CWD: {cwd}\n"
+        f"Command: {cmd}\n\n"
+        f"--- STDOUT (tail) ---\n{out_tail or '(empty)'}\n\n"
+        f"--- STDERR (tail) ---\n{err_tail or '(empty)'}"
     )
 
 
@@ -333,71 +828,90 @@ def tool_deep_debate_audit(args: dict) -> str:
     file_paths = args.get("file_paths") or []
     if not file_paths:
         return "[ERROR] 'file_paths' is required for deep_debate_audit."
-    goal = str(args.get("goal", "Find real bugs, subtle logic flaws, ABI/memory/state corruption, and complexity leaks.")).strip()
+    goal = str(args.get("goal", "Find merge-blocking bugs, logic flaws, ABI/memory/state corruption, and complexity leaks.")).strip()
     domain = str(args.get("domain", "")).strip()
     focus_keywords = args.get("focus_keywords") or []
-    mode = str(args.get("mode", "intelligence")).strip() or "intelligence"
-    judge_mode = str(args.get("judge_mode", mode)).strip() or mode
+    scout_mode = _resolve_tier_mode(args.get("mode", "auto"), "scout")
+    cmd_mode = _resolve_tier_mode(args.get("judge_mode", "auto"), "commander")
     models_per_wave = int(args.get("models_per_wave", 5))
     max_slices = int(args.get("max_slices", 3))
 
     slices = _smart_slice_files(file_paths, focus_keywords=focus_keywords, max_slices=max_slices)
-    lessons = _query_ledger(f"{goal} {' '.join(map(str, file_paths))}", domain, limit=5)
+    lessons = _query_ledger(f"{goal} {' '.join(map(str, file_paths))}", domain, limit=6)
     ledger_txt = _format_ledger_context(lessons)
     t0 = time.time()
 
-    wave_reports = []
+    jobs, meta = [], []
     for idx, slc in enumerate(slices, 1):
         p_logic = (
-            f"ROLE: Specialist Bug Hunter — Wave A (Correctness, Invariants, Edge Cases). Slice {idx}/{len(slices)}: {slc}\n"
-            f"AUDIT GOAL: {goal}\n"
-            f"KNOWN HISTORICAL TRAPS:\n{ledger_txt}\n\n"
-            "STRICT RULES:\n"
-            "- Cite exact `file:line` numbers from the attached source ONLY.\n"
-            "- Do NOT give style nitpicks or speculative guesses.\n"
-            "- For every bug found, state: (1) Severity, (2) Exact line(s), (3) Concrete trigger input/sequence, (4) Exact incorrect behavior vs expected behavior.\n"
-            "- If no real bug exists in this slice, output `NO_CRITICAL_BUGS`."
+            f"ROLE: Astra-Style Bug Hunter — Wave A (Correctness, Invariants, Edge Cases). Slice {idx}/{len(slices)}: {slc}\n"
+            f"AUDIT GOAL: {goal}\nKNOWN TRAPS:\n{ledger_txt}\n\n"
+            "STRICT PRECISION RULES:\n"
+            "- Open immediately with what could break. ZERO style nitpicks or duplicate comments.\n"
+            "- Cite exact `file:line` from attached source ONLY.\n"
+            "- Every finding MUST include: Severity, Line(s), Concrete trigger input, Wrong vs Expected behavior.\n"
+            "- If clean, output `NO_CRITICAL_BUGS`."
         )
         p_state = (
-            f"ROLE: Specialist Bug Hunter — Wave B (State, Rollback, Memory, ABI, Concurrency, Complexity). Slice {idx}/{len(slices)}: {slc}\n"
-            f"AUDIT GOAL: {goal}\n"
-            f"KNOWN HISTORICAL TRAPS:\n{ledger_txt}\n\n"
-            "STRICT RULES:\n"
-            "- Focus strictly on hidden state corruption, resource/watcher leaks, O(N^2) blowups, partial-failure/rollback bugs, stack/ABI/alignment errors, and security flaws.\n"
-            "- Cite exact `file:line` numbers from the attached source ONLY.\n"
-            "- Provide a concrete breaking scenario for every finding, or output `NO_CRITICAL_BUGS`."
+            f"ROLE: Astra-Style Bug Hunter — Wave B (State, Rollback, Memory, ABI, Concurrency, Complexity). Slice {idx}/{len(slices)}: {slc}\n"
+            f"AUDIT GOAL: {goal}\nKNOWN TRAPS:\n{ledger_txt}\n\n"
+            "STRICT PRECISION RULES:\n"
+            "- Focus strictly on hidden state corruption, silent fallbacks, leaks, O(N^2) blowups, rollback bugs, stack/ABI errors, and security flaws.\n"
+            "- Cite exact `file:line` ONLY with a concrete breaking scenario, or output `NO_CRITICAL_BUGS`."
         )
-        r_a = _call_redteam(p_logic, mode=mode, max_models=models_per_wave, file_paths=[slc])
-        r_b = _call_redteam(p_state, mode=mode, max_models=models_per_wave, file_paths=[slc])
-        wave_reports.append((slc, r_a, r_b))
+        jobs.append({"prompt": p_logic, "mode": scout_mode, "max_models": models_per_wave, "file_paths": [slc]})
+        meta.append((slc, "Wave A (Logic/Edge)"))
+        jobs.append({"prompt": p_state, "mode": scout_mode, "max_models": models_per_wave, "file_paths": [slc]})
+        meta.append((slc, "Wave B (State/ABI/Perf)"))
 
-    combined_r1 = []
-    for slc, r_a, r_b in wave_reports:
-        combined_r1.append(f"### SLICE {slc}\n-- Wave A (Logic/Edge Cases) --\n{_trim(r_a, 6500)}\n-- Wave B (State/Perf/ABI) --\n{_trim(r_b, 6500)}")
-    r1_blob = "\n\n".join(combined_r1)
+    raw_outs = _call_redteam_parallel(jobs, max_workers=min(4, len(jobs)))
+    r1_parts = [f"### {meta[i][0]} — {meta[i][1]}\n{_trim(raw_outs[i], 5500)}" for i in range(len(jobs))]
 
     p_judge = (
-        "ROLE: Ruthless Adversarial Judge (Round 2 Cross-Examination & Hallucination Filter).\n"
+        "ROLE: Ruthless Adversarial Commander Judge (Round 2 Cross-Examination & Hallucination Filter).\n"
         f"AUDIT GOAL: {goal}\n"
-        "You are given Round 1 bug reports from two specialist model waves AND the actual line-numbered source code.\n"
-        "YOUR JOB:\n"
-        "1. Verify every claimed bug against the actual attached source lines.\n"
-        "2. REJECT any finding that misreads the code, ignores an upstream guard, or is a trivial style nitpick.\n"
-        "3. DEDUPLICATE overlapping findings and rank real bugs by severity.\n"
-        "4. OUTPUT SECTIONS:\n"
-        "   - **CONFIRMED BUGS (Ranked)** — each with `file:line`, consensus strength, root cause, exact minimal reproducer input/test, and surgical fix.\n"
-        "   - **REJECTED FALSE POSITIVES** — 1 line each explaining why it was discarded.\n"
-        "   - **NEW BUG-LEDGER CANDIDATES** — any non-obvious structural bug class worth saving permanently.\n\n"
-        f"=== ROUND 1 RAW FINDINGS ===\n{_trim(r1_blob, 18000)}"
+        "Verify every Round-1 claim directly against the attached source lines.\n"
+        "REJECT any hallucination, misread guard, or style nitpick. DEDUPLICATE overlaps.\n"
+        "OUTPUT:\n"
+        "1. **CONFIRMED MERGE-BLOCKING BUGS (Ranked)** — `file:line`, root cause, minimal reproducer, surgical fix.\n"
+        "2. **REJECTED FALSE POSITIVES** — 1-line reason each.\n"
+        "3. **NEW BUG-LEDGER CANDIDATES** — non-obvious bug classes worth remembering permanently.\n\n"
+        f"=== ROUND 1 PARALLEL FINDINGS ===\n{_trim(chr(10).join(r1_parts), 18500)}"
     )
-    judge_out = _call_redteam(p_judge, mode=judge_mode, max_models=3, file_paths=slices[:2])
+    judge_out = _call_redteam(p_judge, mode=cmd_mode, max_models=3, file_paths=slices[:2])
     dt = time.time() - t0
     return (
-        f"=== ORION INTELLIGENCE 2.0: 2-ROUND DEBATE AUDIT ({dt:.1f}s) ===\n"
-        f"Audited slices ({len(slices)}): {', '.join(slices)}\n"
-        f"Models per specialist wave: {models_per_wave} x 2 waves + 3 Judge arbiters\n\n"
-        f"## ROUND 2: VERIFIED JUDGE VERDICT\n{judge_out}"
+        f"=== ORION INTELLIGENCE 3.0: PARALLEL 2-ROUND DEBATE AUDIT ({dt:.1f}s) ===\n"
+        f"Slices ({len(slices)}): {', '.join(slices)} | Waves ({scout_mode}) -> Commander Judge ({cmd_mode})\n\n"
+        f"## ROUND 2: VERIFIED COMMANDER VERDICT\n{judge_out}"
     )
+
+
+def tool_epistemic_audit(args: dict) -> str:
+    claims = str(args.get("claims", "")).strip()
+    if not claims:
+        return "[ERROR] 'claims' (draft final answer / engineering summary) is required."
+    file_paths = _smart_slice_files(args.get("file_paths") or [], max_slices=2)
+    mission = _load_mission(args.get("mission_id", ""))
+    receipts = (mission.get("verification_receipts") or []) if mission else []
+    cmd_mode = _resolve_tier_mode(args.get("mode", "auto"), "commander")
+    t0 = time.time()
+
+    prompt = (
+        "ROLE: Fable-5.2 Epistemic Honesty & Completion Auditor.\n"
+        "Your job is to catch premature 'plausible checkpoint' stops, unmeasured claims, and unverified assumptions BEFORE the final response is delivered.\n\n"
+        f"DRAFT CLAIMS / COMPLETION REPORT:\n{claims}\n\n"
+        + (f"MISSION CONTRACT:\n{_format_mission_brief(mission)}\n\n" if mission else "")
+        + f"HARD VERIFICATION RECEIPTS ON DISK ({len(receipts)}):\n{json.dumps(receipts[-5:], indent=2)}\n\n"
+        "AUDIT STRICTLY AND OUTPUT:\n"
+        "1. **VERIFIED CLAIMS** (backed directly by attached code or passing receipts).\n"
+        "2. **UNMEASURED OR UNVERIFIED CLAIMS** (numbers, complexity, 'fixed', or edge-case guarantees lacking direct proof).\n"
+        "3. **REMAINING GAPS / PREMATURE CHECKPOINT RISKS** (what still must be tested before truly done).\n"
+        "4. **GATE VERDICT:** `APPROVE` or `REVISE_AND_MEASURE`."
+    )
+    out = _call_redteam(prompt, mode=cmd_mode, max_models=3, file_paths=file_paths)
+    dt = time.time() - t0
+    return f"=== ORION INTELLIGENCE 3.0: EPISTEMIC HONESTY AUDIT ({dt:.1f}s, mode={cmd_mode}) ===\n{out}"
 
 
 def tool_generate_falsifiers(args: dict) -> str:
@@ -405,43 +919,48 @@ def tool_generate_falsifiers(args: dict) -> str:
     file_paths = _smart_slice_files(args.get("file_paths") or [], focus_keywords=args.get("focus_keywords"), max_slices=2)
     if not spec and not file_paths:
         return "[ERROR] Provide 'spec' and/or 'file_paths'."
-    mode = str(args.get("mode", "intelligence")).strip() or "intelligence"
+    cmd_mode = _resolve_tier_mode(args.get("mode", "auto"), "commander")
     t0 = time.time()
     prompt = (
-        "ROLE: Principal Fuzzing & Formal Verification Engineer.\n"
+        "ROLE: Principal Fuzzing & Formal Falsification Engineer.\n"
         + (f"SPEC / SYSTEM:\n{spec}\n\n" if spec else "")
-        + "Design a hostile falsification harness engineered to BREAK this implementation:\n"
-        "1. **Reference Oracle Strategy**: Reuse an existing ground-truth oracle (e.g., gcc, sqlite3, Python stdlib) if applicable, OR specify the smallest possible brute-force reference model.\n"
-        "2. **Metamorphic & Algebraic Properties**: 5-8 invariants that must hold across random transformations (round-trips, commutativity, rollback identity, idempotency, monotonicity).\n"
-        "3. **Adversarial Corner-Case Vectors**: 12+ concrete nasty test inputs targeting parser edge cases, empty/null/max boundaries, deep nesting, re-entrancy, and error recovery.\n"
-        "4. **Randomized Stateful Fuzz Grammar + Delta-Debugger**: Exact command alphabet, weighted generator distribution, and a shrinking loop to minimize any failing trace to <= 8 steps.\n"
-        "5. **Ready-to-run Python test/fuzzer skeleton** using stdlib/pytest (no heavy dependencies)."
+        + "Design a hostile falsification suite engineered to BREAK this implementation:\n"
+        "1. **Reference Oracle Strategy** (reuse gcc/sqlite3/stdlib if available, or minimal brute-force oracle).\n"
+        "2. **Metamorphic & Algebraic Invariants** (5-8 properties across random transformations).\n"
+        "3. **Adversarial Corner-Case Vectors** (12+ concrete nasty boundary/state/error inputs).\n"
+        "4. **Randomized Stateful Fuzz Grammar + Delta-Debugger** (shrinks failing traces to <= 8 steps).\n"
+        "5. **Ready-to-run Python test/fuzzer harness** (stdlib/pytest)."
     )
-    out = _call_redteam(prompt, mode=mode, max_models=4, file_paths=file_paths)
+    out = _call_redteam(prompt, mode=cmd_mode, max_models=4, file_paths=file_paths)
     dt = time.time() - t0
-    return f"=== ORION INTELLIGENCE 2.0: ADVERSARIAL FALSIFICATION BLUEPRINT ({dt:.1f}s) ===\n{out}"
+    return f"=== ORION INTELLIGENCE 3.0: ADVERSARIAL FALSIFICATION BLUEPRINT ({dt:.1f}s) ===\n{out}"
 
 
 def tool_root_cause_council(args: dict) -> str:
     symptom = str(args.get("symptom", "")).strip()
     if not symptom:
-        return "[ERROR] 'symptom' (error trace / failing reproducer) is required."
+        return "[ERROR] 'symptom' is required."
     failed_attempts = str(args.get("failed_attempts", "")).strip()
     file_paths = _smart_slice_files(args.get("file_paths") or [], focus_keywords=args.get("focus_keywords"), max_slices=2)
-    mode = str(args.get("mode", "intelligence")).strip() or "intelligence"
+    cmd_mode = _resolve_tier_mode(args.get("mode", "auto"), "commander")
+    mission = _load_mission(args.get("mission_id", ""))
+    if mission and failed_attempts:
+        mission.setdefault("failed_attempts", []).append(failed_attempts[:300])
+        _save_mission(mission)
     t0 = time.time()
     prompt = (
         "ROLE: Staff Debugging Council (Anti-Tunnel-Vision Escalation).\n"
         f"FAILING SYMPTOM / TRACE / REPRODUCER:\n{symptom}\n\n"
-        + (f"PRIOR FAILED FIX ATTEMPTS (DO NOT REPEAT THESE):\n{failed_attempts}\n\n" if failed_attempts else "")
-        + "The primary agent is stuck. Break its tunnel vision:\n"
-        "1. List **3 to 5 mutually exclusive structural root-cause hypotheses** (at least one must challenge an assumption the previous attempts took for granted).\n"
-        "2. For each hypothesis, cite the exact suspect mechanism/lines and give a **single 1-line diagnostic assertion or print/test experiment** whose outcome decisively proves or eliminates that hypothesis.\n"
-        "3. Rank hypotheses by probability and specify the cleanest structural fix (no band-aids)."
+        + (f"PRIOR FAILED ATTEMPTS (DO NOT REPEAT):\n{failed_attempts}\n\n" if failed_attempts else "")
+        + (f"MISSION HISTORY:\n{_format_mission_brief(mission)}\n\n" if mission else "")
+        + "Break debugging tunnel vision:\n"
+        "1. List **3 to 5 mutually exclusive structural root-cause hypotheses** (at least one must challenge an assumption prior patches took for granted).\n"
+        "2. For each hypothesis, cite suspect lines/mechanisms and give a **single 1-line discriminating diagnostic experiment**.\n"
+        "3. Rank by probability and specify the cleanest structural fix (zero band-aids)."
     )
-    out = _call_redteam(prompt, mode=mode, max_models=5, file_paths=file_paths)
+    out = _call_redteam(prompt, mode=cmd_mode, max_models=5, file_paths=file_paths)
     dt = time.time() - t0
-    return f"=== ORION INTELLIGENCE 2.0: ROOT-CAUSE COUNCIL ({dt:.1f}s) ===\n{out}"
+    return f"=== ORION INTELLIGENCE 3.0: ROOT-CAUSE COUNCIL ({dt:.1f}s) ===\n{out}"
 
 
 def tool_bug_ledger(args: dict) -> str:
@@ -452,13 +971,7 @@ def tool_bug_ledger(args: dict) -> str:
         prevention = str(args.get("prevention", "")).strip()
         if not (bug_class and root_cause and prevention):
             return "[ERROR] action='log' requires bug_class, root_cause, and prevention."
-        entry = _log_lesson(
-            domain=str(args.get("domain", "general")),
-            bug_class=bug_class,
-            root_cause=root_cause,
-            prevention=prevention,
-            tags=args.get("tags") or [],
-        )
+        entry = _log_lesson(str(args.get("domain", "general")), bug_class, root_cause, prevention, args.get("tags") or [])
         return f"[OK] Saved lesson {entry['id']} to {LEDGER_PATH}:\n" + json.dumps(entry, indent=2)
     if action == "list":
         data = _ensure_ledger()
@@ -467,90 +980,178 @@ def tool_bug_ledger(args: dict) -> str:
     return f"Matched {len(lessons)} bug-ledger lessons:\n" + _format_ledger_context(lessons)
 
 
-def tool_intelligence_status(_args: dict) -> str:
-    data = _ensure_ledger()
-    rt_stat = _call_redteam_status()
-    rt_head = " | ".join(rt_stat.splitlines()[:3]) if rt_stat else "unavailable"
-    return (
-        "Orion Intelligence 2.0 (V10) — READY\n"
-        f"- Backend: {REDTEAM_MCP} ({'present' if REDTEAM_MCP.is_file() else 'MISSING'})\n"
-        f"- Red-Team transport: {rt_head}\n"
-        f"- Bug Ledger: {LEDGER_PATH} ({len(data.get('lessons', []))} lessons)\n"
-        "- Tools: intelligence_status, deep_architect, deep_debate_audit, generate_falsifiers, root_cause_council, bug_ledger"
-    )
-
-
 TOOLS = [
     {
         "name": "intelligence_status",
-        "description": "Check Orion Intelligence 2.0 status, Red-Team backend connectivity, and bug-ledger lesson count.",
+        "description": "Inspect Orion Intelligence 3.0 status, Scout/Commander tiered model routing, active Persistent Missions, Red-Team backend health, and Bug Ledger count.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
-        "name": "deep_architect",
-        "description": "Stage-1 (3-lens architectural + formal invariant + adversarial breaker) + Stage-2 Judge synthesis to lock an Architecture & Invariant Contract before coding.",
+        "name": "persistent_mission",
+        "description": "GPT-6.3 Astra Persistent Mode tracker: manage long-horizon missions with immutable outcome predicates, failed-attempt memory, verification receipts, and assumption-challenging pivots.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task": {"type": "string", "description": "Problem specification or system to architect."},
-                "domain": {"type": "string", "description": "Optional domain tag (e.g. compiler, database, distributed, parser, web)."},
-                "constraints": {"type": "string", "description": "Performance, language, memory, or compatibility constraints."},
-                "file_paths": {"type": "array", "items": {"type": "string"}, "description": "Optional existing files or path:start-end slices."},
-                "mode": {"type": "string", "default": "intelligence"},
-                "judge_mode": {"type": "string", "default": "intelligence"},
+                "action": {"type": "string", "enum": ["start", "checkpoint", "challenge_assumptions", "status", "list", "complete"]},
+                "mission_id": {"type": "string"},
+                "goal": {"type": "string"},
+                "outcome_predicate": {"type": "string", "description": "Executable condition that defines true completion."},
+                "domain": {"type": "string"},
+                "assumptions": {"type": "array", "items": {"type": "string"}},
+                "note": {"type": "string"},
+                "failed_attempt": {"type": "string"},
+                "metrics": {"type": "object"},
+                "file_paths": {"type": "array", "items": {"type": "string"}},
+                "force": {"type": "boolean", "default": False},
             },
-            "required": ["task"],
+            "required": ["action"],
         },
     },
     {
-        "name": "deep_debate_audit",
-        "description": "2-Round role-specialized adversarial code audit with auto-slicing for large files (>38KB) and Round-2 Judge cross-examination that eliminates false positives and generates concrete reproducers.",
+        "name": "scout_swarm_recon",
+        "description": "Fable 5.2 Commander-and-Scout parallel codebase recon: fans out 3 fast Scout lenses concurrently and synthesizes one high-signal map with exact file:line references.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "file_paths": {"type": "array", "items": {"type": "string"}, "description": "File paths or path:start-end ranges to audit."},
-                "goal": {"type": "string", "description": "Specific audit focus or invariants to verify."},
-                "domain": {"type": "string", "description": "Domain tag for bug-ledger checklist injection."},
-                "focus_keywords": {"type": "array", "items": {"type": "string"}, "description": "Optional function/symbol keywords to auto-slice large files around target logic."},
-                "models_per_wave": {"type": "integer", "default": 5},
-                "max_slices": {"type": "integer", "default": 3},
-                "mode": {"type": "string", "default": "intelligence"},
-                "judge_mode": {"type": "string", "default": "intelligence"},
+                "file_paths": {"type": "array", "items": {"type": "string"}},
+                "question": {"type": "string"},
+                "focus_keywords": {"type": "array", "items": {"type": "string"}},
+                "max_slices": {"type": "integer", "default": 4},
+                "scout_mode": {"type": "string", "default": "auto"},
+                "commander_mode": {"type": "string", "default": "auto"},
             },
             "required": ["file_paths"],
         },
     },
     {
-        "name": "generate_falsifiers",
-        "description": "Generate hostile test suites: reference oracle strategy, metamorphic properties, boundary chaos vectors, and randomized fuzzing + delta-debug harnesses.",
+        "name": "decompose_verifiable_graph",
+        "description": "Fable 5.2 verifiable DAG decomposition: splits a complex task into small, independently machine-checkable modules with contracts, formal invariants, and per-node verification commands.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "spec": {"type": "string", "description": "System specification or behavior contract."},
-                "file_paths": {"type": "array", "items": {"type": "string"}, "description": "Optional source files or path:start-end slices."},
+                "task": {"type": "string"},
+                "domain": {"type": "string"},
+                "constraints": {"type": "string"},
+                "file_paths": {"type": "array", "items": {"type": "string"}},
+                "mission_id": {"type": "string"},
+                "mode": {"type": "string", "default": "auto"},
+            },
+            "required": ["task"],
+        },
+    },
+    {
+        "name": "deep_architect",
+        "description": "Parallel Stage-1 (Systems Architect + Formal Invariant Breaker) + Stage-2 Commander Judge synthesis locking an Architecture & Invariant Contract.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string"},
+                "domain": {"type": "string"},
+                "constraints": {"type": "string"},
+                "file_paths": {"type": "array", "items": {"type": "string"}},
+                "mission_id": {"type": "string"},
+                "mode": {"type": "string", "default": "auto"},
+                "judge_mode": {"type": "string", "default": "auto"},
+            },
+            "required": ["task"],
+        },
+    },
+    {
+        "name": "best_of_n_tournament",
+        "description": "Execution-guided Best-of-N search: generates 2-4 structurally distinct candidate solutions in parallel, optionally executes Python candidates against a live test_code harness, and uses a Commander Judge to pick/fuse the proven winner.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string"},
+                "num_candidates": {"type": "integer", "default": 3},
+                "language": {"type": "string", "default": "python"},
+                "test_code": {"type": "string", "description": "Optional Python test script importing `candidate` to execute live against every candidate."},
+                "file_paths": {"type": "array", "items": {"type": "string"}},
+                "scout_mode": {"type": "string", "default": "auto"},
+                "commander_mode": {"type": "string", "default": "auto"},
+            },
+            "required": ["task"],
+        },
+    },
+    {
+        "name": "verify_sandbox_gate",
+        "description": "Execute real verification commands (pytest, gcc, fuzzers, benchmarks) locally, capture exit code/timing/output, and log proof receipts to a persistent mission.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string"},
+                "cwd": {"type": "string"},
+                "label": {"type": "string", "default": "verification"},
+                "timeout": {"type": "integer", "default": 120},
+                "mission_id": {"type": "string"},
+            },
+            "required": ["command"],
+        },
+    },
+    {
+        "name": "deep_debate_audit",
+        "description": "Parallel 2-Round Astra/Fable bug audit with auto-slicing for large files (>38KB) and Round-2 Commander Judge cross-examination that discards false positives.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "file_paths": {"type": "array", "items": {"type": "string"}},
+                "goal": {"type": "string"},
+                "domain": {"type": "string"},
                 "focus_keywords": {"type": "array", "items": {"type": "string"}},
-                "mode": {"type": "string", "default": "intelligence"},
+                "models_per_wave": {"type": "integer", "default": 5},
+                "max_slices": {"type": "integer", "default": 3},
+                "mode": {"type": "string", "default": "auto"},
+                "judge_mode": {"type": "string", "default": "auto"},
+            },
+            "required": ["file_paths"],
+        },
+    },
+    {
+        "name": "epistemic_audit",
+        "description": "Fable 5.2 epistemic honesty gate: audits draft answers/claims against real code and verify_sandbox_gate receipts to flag unmeasured numbers and premature checkpoints.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "claims": {"type": "string"},
+                "file_paths": {"type": "array", "items": {"type": "string"}},
+                "mission_id": {"type": "string"},
+                "mode": {"type": "string", "default": "auto"},
+            },
+            "required": ["claims"],
+        },
+    },
+    {
+        "name": "generate_falsifiers",
+        "description": "Generate hostile test harnesses: reference oracle strategy, metamorphic invariants, adversarial corner vectors, and randomized fuzzing + delta-debug shrinkers.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "spec": {"type": "string"},
+                "file_paths": {"type": "array", "items": {"type": "string"}},
+                "focus_keywords": {"type": "array", "items": {"type": "string"}},
+                "mode": {"type": "string", "default": "auto"},
             },
         },
     },
     {
         "name": "root_cause_council",
-        "description": "Anti-tunnel-vision debugging council invoked after 2+ failed fix attempts. Produces mutually exclusive hypotheses and 1-step falsifiable diagnostic experiments.",
+        "description": "Anti-tunnel-vision debugging council invoked after 2+ failed fix attempts. Outputs mutually exclusive hypotheses and 1-line discriminating experiments.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "symptom": {"type": "string", "description": "Exact failing trace, wrong output, or minimized reproducer."},
-                "failed_attempts": {"type": "string", "description": "Summary of hypotheses/patches already tried that failed."},
-                "file_paths": {"type": "array", "items": {"type": "string"}, "description": "Relevant source files or path:start-end slices."},
+                "symptom": {"type": "string"},
+                "failed_attempts": {"type": "string"},
+                "file_paths": {"type": "array", "items": {"type": "string"}},
                 "focus_keywords": {"type": "array", "items": {"type": "string"}},
-                "mode": {"type": "string", "default": "intelligence"},
+                "mission_id": {"type": "string"},
+                "mode": {"type": "string", "default": "auto"},
             },
             "required": ["symptom"],
         },
     },
     {
         "name": "bug_ledger",
-        "description": "Query, list, or log permanent cross-session bug lessons in ~/.titan-verify/bug_ledger.json.",
+        "description": "Query, list, or permanently log cross-session failure classes in ~/.titan-verify/bug_ledger.json.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -569,8 +1170,14 @@ TOOLS = [
 
 DISPATCH = {
     "intelligence_status": tool_intelligence_status,
+    "persistent_mission": tool_persistent_mission,
+    "scout_swarm_recon": tool_scout_swarm_recon,
+    "decompose_verifiable_graph": tool_decompose_verifiable_graph,
     "deep_architect": tool_deep_architect,
+    "best_of_n_tournament": tool_best_of_n_tournament,
+    "verify_sandbox_gate": tool_verify_sandbox_gate,
     "deep_debate_audit": tool_deep_debate_audit,
+    "epistemic_audit": tool_epistemic_audit,
     "generate_falsifiers": tool_generate_falsifiers,
     "root_cause_council": tool_root_cause_council,
     "bug_ledger": tool_bug_ledger,
@@ -594,20 +1201,16 @@ def main():
         req_id = req.get("id")
         method = req.get("method", "")
         params = req.get("params") or {}
-
-        # Notifications have no id -> do not reply
         if req_id is None:
             continue
-
         if method == "initialize":
-            pv = params.get("protocolVersion") or "2024-11-05"
             _send({
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "protocolVersion": pv,
+                    "protocolVersion": params.get("protocolVersion") or "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "orion-intelligence", "version": "2.0.0"},
+                    "serverInfo": {"name": "orion-intelligence", "version": "3.0.0"},
                 },
             })
         elif method == "ping":
@@ -619,31 +1222,15 @@ def main():
             args = params.get("arguments") or {}
             fn = DISPATCH.get(name)
             if not fn:
-                _send({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "error": {"code": -32601, "message": f"Unknown tool: {name}"},
-                })
+                _send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown tool: {name}"}})
                 continue
             try:
                 text = fn(args)
-                _send({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {"content": [{"type": "text", "text": str(text)}]},
-                })
+                _send({"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": str(text)}]}})
             except Exception as exc:
-                _send({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {"content": [{"type": "text", "text": f"[ERROR] {name} crashed: {exc}"}], "isError": True},
-                })
+                _send({"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": f"[ERROR] {name} crashed: {exc}"}], "isError": True}})
         else:
-            _send({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": {"code": -32601, "message": f"Unsupported method: {method}"},
-            })
+            _send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unsupported method: {method}"}})
 
 
 if __name__ == "__main__":
