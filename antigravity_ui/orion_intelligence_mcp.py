@@ -271,7 +271,7 @@ def _format_mission_brief(mission: dict) -> str:
     return "\n".join(lines)
 
 
-def _call_redteam(prompt: str, mode: str = "intelligence", max_models: int = 5, file_paths=None, timeout: int = 165) -> str:
+def _call_redteam(prompt: str, mode: str = "intelligence", max_models: int = 5, file_paths=None, timeout: int = 210) -> str:
     if not REDTEAM_MCP.is_file():
         return f"[ERROR] Backend {REDTEAM_MCP} not found."
     args = {"mode": mode, "max_models": max(1, min(int(max_models), 10)), "prompt": prompt}
@@ -715,20 +715,24 @@ def tool_best_of_n_tournament(args: dict) -> str:
             f"TASK:\n{task}\n"
             f"MANDATORY STRATEGY: {strat}\n"
             f"TARGET LANGUAGE: {language}\n"
-            "Output: (1) Brief 4-line design rationale + complexity, then (2) ONE complete, self-contained runnable code block in ```"
+            "Output: (1) 3-line design rationale + Big-O complexity, then (2) ONE complete, self-contained runnable code block in ```"
             + language + " ... ```."
         )
-        jobs.append({"prompt": prompt, "mode": scout_mode, "max_models": 2, "file_paths": file_paths})
+        # 1 model per candidate slot keeps concurrent burst low (3-4 calls total instead of 6-8)
+        jobs.append({"prompt": prompt, "mode": scout_mode, "max_models": 1, "file_paths": file_paths})
 
     cand_outs = _call_redteam_parallel(jobs, max_workers=n_cand)
 
-    # Execution-guided verification if Python test_code harness is provided
+    # Extract clean code blocks and execute live if Python test_code is provided
+    extracted_codes = [_extract_python_block(o) if language in ("python", "py") else "" for o in cand_outs]
     exec_scores = []
+    passed_candidates = []
+
     if test_code and language in ("python", "py"):
-        for idx, raw_out in enumerate(cand_outs):
-            code = _extract_python_block(raw_out)
+        for idx, code in enumerate(extracted_codes):
+            label = strategies[idx][0]
             if not code:
-                exec_scores.append(f"{strategies[idx][0]}: NO_CODE_BLOCK_EXTRACTED")
+                exec_scores.append(f"{label}: NO_CODE_BLOCK_EXTRACTED")
                 continue
             with tempfile.TemporaryDirectory(prefix="orion_bon_") as td:
                 tdp = Path(td)
@@ -739,33 +743,59 @@ def tool_best_of_n_tournament(args: dict) -> str:
                     p = subprocess.run([sys.executable, str(tdp / "run_test.py")], cwd=td, capture_output=True, text=True, timeout=15)
                     dur = time.time() - t_run
                     status = "PASS" if p.returncode == 0 else f"FAIL(exit={p.returncode})"
-                    detail = (p.stdout + "\n" + p.stderr).strip()[-500:]
-                    exec_scores.append(f"{strategies[idx][0]}: {status} in {dur:.3f}s | {detail}")
+                    detail = (p.stdout + "\n" + p.stderr).strip()[-350:]
+                    exec_scores.append(f"{label}: {status} in {dur:.3f}s | {detail}")
+                    if p.returncode == 0:
+                        passed_candidates.append((dur, idx, label, code))
                 except subprocess.TimeoutExpired:
-                    exec_scores.append(f"{strategies[idx][0]}: TIMEOUT(>15s)")
+                    exec_scores.append(f"{label}: TIMEOUT(>15s)")
                 except Exception as exc:
-                    exec_scores.append(f"{strategies[idx][0]}: ERROR({exc})")
+                    exec_scores.append(f"{label}: ERROR({exc})")
+
+    # Build compact Judge payload: only clean extracted code for passing/viable candidates
+    judge_entries = []
+    passed_idxs = {idx for _, idx, _, _ in passed_candidates}
+    for idx, (label, _) in enumerate(strategies):
+        if exec_scores and idx not in passed_idxs and passed_candidates:
+            judge_entries.append(f"=== {label} (ELIMINATED BY LIVE TEST) ===\n{exec_scores[idx]}")
+        elif extracted_codes[idx]:
+            judge_entries.append(f"=== {label} ===\n```{language}\n{_trim(extracted_codes[idx], 3200)}\n```")
+        else:
+            judge_entries.append(f"=== {label} ===\n{_trim(cand_outs[idx], 2600)}")
 
     score_blob = "\n".join(exec_scores) if exec_scores else "No executable test_code harness supplied; judge strictly on correctness, invariants, and complexity."
     judge_prompt = (
         "ROLE: Best-of-N Tournament Commander Judge.\n"
         f"TASK:\n{task}\n\n"
         f"LIVE EXECUTION SCOREBOARD:\n{score_blob}\n\n"
-        "Compare all candidates below:\n"
-        "1. Eliminate any candidate that failed live tests or contains logic/edge-case flaws.\n"
-        "2. Declare the **PROVEN WINNER** (or fuse the strongest verified ideas into a final gold implementation).\n"
-        "3. Provide the final winning code block plus any subtle edge cases still requiring tests.\n\n"
-        + "\n\n".join(f"=== {strategies[i][0]} ===\n{_trim(cand_outs[i], 5500)}" for i in range(len(strategies)))
+        "Compare the surviving candidates below:\n"
+        "1. Pick the PROVEN WINNER (or fuse the strongest verified parts into one clean final implementation).\n"
+        "2. State briefly why it beats the runner-up (Big-O, edge cases, clarity).\n"
+        "3. Output ONE clean final ```" + language + " code block.\n\n"
+        + "\n\n".join(judge_entries)
     )
-    verdict = _call_redteam(judge_prompt, mode=cmd_mode, max_models=3, file_paths=file_paths)
+
+    # Brief pause to let free-tier rate-limit buckets recover before Commander Judge fires
+    time.sleep(1.5)
+    verdict = _call_redteam(judge_prompt, mode=cmd_mode, max_models=2, file_paths=file_paths, timeout=210)
+
+    # Graceful fallback: never discard live-verified passing code if the Judge times out
+    if verdict.startswith("[ERROR]") and passed_candidates:
+        passed_candidates.sort(key=lambda x: x[0])
+        best_dur, _, best_label, best_code = passed_candidates[0]
+        verdict = (
+            f"[FALLBACK — Judge unavailable: {verdict}]\n"
+            f"Auto-selected fastest live-verified PASS candidate: **{best_label}** ({best_dur:.3f}s)\n\n"
+            f"```{language}\n{best_code}\n```"
+        )
+
     dt = time.time() - t0
     return (
         f"=== ORION INTELLIGENCE 3.0: BEST-OF-{n_cand} TOURNAMENT ({dt:.1f}s) ===\n"
-        f"Parallel Candidates ({scout_mode}) -> Commander Judge ({cmd_mode})\n"
+        f"Parallel Candidates ({scout_mode}, 1 model/slot) -> Commander Judge ({cmd_mode}, 2 models)\n"
         + (f"\n## LIVE EXECUTION SCOREBOARD\n{score_blob}\n" if exec_scores else "")
         + f"\n## COMMANDER TOURNAMENT VERDICT\n{verdict}"
     )
-
 
 def tool_verify_sandbox_gate(args: dict) -> str:
     cmd = str(args.get("command", "")).strip()
