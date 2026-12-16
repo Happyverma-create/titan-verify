@@ -1,0 +1,10 @@
+AtCoder Heuristic Contest 039 (Purse Seine Fishing) — TARGET: BEAT 589,508 (Astra Max) across 150 cases!
+Constraints: C++23 (GCC 15.2.0), TL=2.0s, ML=1024 MiB, N=5000 mackerels (+1) and N=5000 sardines (-1) in [0,100000]^2.
+Simple axis-aligned orthogonal polygon, 4<=m<=1000 distinct vertices, perimeter<=400000, points on edges count as inside.
+Score = max(0, mackerels_inside - sardines_inside + 1). Any illegal output or TLE = 0 total.
+
+HIGHEST-LEVERAGE BREAKTHROUGH IDEAS TO PUSH PAST 589,508:
+1. Non-uniform adaptive quantile/density grid lines in Phase 1 & Phase 2 instead of uniform grid spacing.
+2. Multi-cell moves in LUT SA (2x1, 1x2, 2x2 block flips + corridor-bridging moves that connect high-value positive islands across negative gaps).
+3. Phase 3 upgrades: (a) Notch-collapsing (-2 vertices) to free vertex/perimeter budget for higher-yield notches elsewhere, (b) 1-pixel-wide slit carving into dense interior sardine clusters, (c) multi-edge corner pushing and exact 2-edge coordinated shifts, (d) simulated annealing (accepting slight negative steps) in Phase 3 instead of pure greedy hill-climbing!
+4. Keep max runtime strictly <= 1.88s so zero cases ever TLE on AtCoder's judge.

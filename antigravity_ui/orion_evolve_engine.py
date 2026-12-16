@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-'''Orion APEX-EVOLVE Engine (V12 / Intelligence 4.0)
+'''Orion V7.0 (SHINKA-APEX) — Frontier Evolutionary Algorithm-Engineering Engine.
 
-Unifies frontier algorithm-engineering methods:
-- AlphaEvolve / OpenEvolve: Multi-island archive, LLM ensemble, 2-stage evaluation cascade, crossover
-- Sakana AI ALE-Agent: Compiled C++23/Rust/Python local benchmark harness + telemetry-guided optimization
-- LoongFlow (PES): Plan -> Execute -> Abductive Reflection memory + Boltzmann selection
-- AgenticEvolve & EvoTreeNAD: Concurrent islands, elite migration, top-percentile family-value routing
-- GPT-6.2/6.3 Astra & Fable 5.2: Plateau detection -> forced paradigm pivots + strict validity gating
+Unifies:
+- ShinkaEvolve: Surgical SEARCH/REPLACE diff mutations + full rewrites + novelty rejection + online meta-scratchpad
+- TTT-Discover: PUCT parent selection with Q_max (peak outlier child reward) + rank prior P(s) + lineage blocking
+- Sakana AI Self-Refine: Automatic targeted compile/constraint error repair before discarding near-miss mutants
+- AlphaEvolve / AgenticEvolve: Heterogeneous multi-island search (ORION_SLOT_OFFSET) + 2-stage cascade + crossover
 '''
 import concurrent.futures
 import datetime
@@ -29,41 +28,52 @@ MODE_MODELS_PATH = TITAN_DIR / "mode_models.json"
 
 DEFAULT_ISLANDS = [
     {
-        "name": "Grid-SA-Contour",
+        "name": "MultiScale-LUT-SA",
         "strategy": (
-            "Discretize the space on adaptive multi-scale grids, select a connected high-value region via "
-            "fast Simulated Annealing with incremental O(1) delta evaluation (using xorshift PRNG and the full time budget), "
-            "and trace its exact non-self-intersecting orthogonal outer boundary."
+            "Optimize multi-resolution grid initialization (including adaptive non-uniform quantile grids and shifted origins), "
+            "fast O(1) simple-point topology LUT Simulated Annealing, block/strip moves, and temperature schedules to maximize global cluster capture."
         ),
     },
     {
-        "name": "Cluster-Steiner-Beam",
+        "name": "Exact-Coord-Refinement",
         "strategy": (
-            "Identify high-net-gain positive clusters or sub-regions, connect top regions via narrow minimum-loss "
-            "Steiner/MST corridors respecting total perimeter/vertex budgets, and use beam or multi-start greedy search "
-            "to trade off corridor cost vs cluster capture."
+            "Push Phase-3 exact integer-coordinate polygon optimization: optimal 1-pixel edge sliding, targeted edge-splitting/notch-carving "
+            "around dense boundary clusters, collinear/low-yield notch collapsing, and 1-pixel slit-carving of interior negative pockets."
         ),
     },
     {
-        "name": "Coordinate-Refinement-Hybrid",
+        "name": "Steiner-Corridor-Packing",
         "strategy": (
-            "Combine fast multi-start initialization with direct boundary-edge shifting, corner pushing, notch insertion/removal, "
-            "vertex compression, and hole-bridging under Simulated Annealing to squeeze maximum score out of every vertex and perimeter unit."
+            "Discover high-density positive clusters first (e.g., KDE/connected positive peaks) and link top disjoint clusters via "
+            "minimum-loss narrow corridors or MST/Steiner bridges respecting perimeter and vertex budgets before fine refinement."
+        ),
+    },
+    {
+        "name": "Speed-Budget-Hybrid",
+        "strategy": (
+            "Maximize iterations-per-second via cache-friendly flat arrays, spatial buckets/prefix tables, faster conflict detection, "
+            "and multi-start restarts so the solver exploits ~90% of the time limit with higher search throughput."
         ),
     },
 ]
 
 ENGINEER_SYS_PROMPT = (
-    "You are a World-Champion Competitive Algorithm Engineer (AtCoder Heuristic / ICPC / AlphaEvolve class). "
-    "Your ONLY objective is maximizing the verified benchmark score with 100% constraint validity and high execution speed. "
-    "Write complete, self-contained, zero-placeholder, production-grade code that fully compiles and exploits the available time budget. "
-    "Never output bug-review commentary or NO_CRITICAL_BUGS; output a concise 4-line plan followed by ONE complete runnable code block."
+    "You are a Grandmaster Competitive Algorithm Engineer targeting #1 on AtCoder Heuristic Contests / ALE-Bench. "
+    "Maximize the verified benchmark score with strict constraint validity and zero TLE. "
+    "Prefer surgical SEARCH/REPLACE diffs when improving a strong parent solver so no working optimization is lost; "
+    "use a full compilable code block only when doing a structural paradigm rewrite or when no parent exists. "
+    "Never output bug-review chatter or NO_CRITICAL_BUGS."
+)
+
+REPAIR_SYS_PROMPT = (
+    "You are a C++23/Python/Rust Debugging Specialist running Sakana-style Self-Refine repair. "
+    "Fix the exact compile error, runtime crash, TLE, or geometric/constraint violation cleanly without stripping away the algorithmic upgrade. "
+    "Output either surgical SEARCH/REPLACE blocks or ONE complete compilable code block."
 )
 
 REFLECTOR_SYS_PROMPT = (
-    "You are a Principal Algorithm Scientist running LoongFlow Abductive Reflection. "
-    "Compare parent vs child benchmark scores, validity errors, and resource telemetry to extract crisp, causal engineering insights "
-    "(WHAT_WORKED, WHAT_FAILED, NEXT_HIGH_LEVERAGE_IDEA). Be concrete and quantitative; zero fluff."
+    "You are a Principal Algorithm Scientist maintaining an online ShinkaEvolve Meta-Scratchpad. "
+    "Synthesize concrete, quantitative causal findings (WHAT_GAINED_SCORE, WHAT_FAILED, REMAINING_HEADROOM, NEXT_BREAKTHROUGH). Zero filler."
 )
 
 
@@ -111,11 +121,13 @@ def _archive_path(run_id: str) -> Path:
     return _run_dir(run_id) / "archive.json"
 
 
+def _scratchpad_path(run_id: str) -> Path:
+    return _run_dir(run_id) / "meta_scratchpad.md"
+
+
 def load_archive(run_id: str):
     p = _archive_path(run_id)
-    if not p.is_file():
-        return None
-    return json.loads(p.read_text(encoding="utf-8"))
+    return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
 
 
 def save_archive(arc: dict) -> Path:
@@ -149,6 +161,60 @@ def _extract_code_block(text: str, lang: str) -> str:
     return blocks[0].strip()
 
 
+def apply_search_replace_diffs(parent_code: str, llm_output: str) -> tuple:
+    '''Apply ShinkaEvolve/AlphaEvolve SEARCH/REPLACE blocks cleanly. Returns (new_code, num_applied).'''
+    if not parent_code or "<<<<<<< SEARCH" not in str(llm_output or ""):
+        return "", 0
+    blocks = re.findall(
+        r"<<<<<<< SEARCH\s*\n([\s\S]*?)\n=======\s*\n([\s\S]*?)\n>>>>>>> REPLACE",
+        str(llm_output),
+    )
+    if not blocks:
+        return "", 0
+    cur = parent_code
+    applied = 0
+    for search_txt, replace_txt in blocks:
+        if search_txt in cur:
+            cur = cur.replace(search_txt, replace_txt, 1)
+            applied += 1
+        else:
+            # Whitespace-trimmed line-block fallback
+            s_lines = [ln.rstrip() for ln in search_txt.splitlines()]
+            c_lines = cur.splitlines()
+            c_trim = [ln.rstrip() for ln in c_lines]
+            n = len(s_lines)
+            for idx in range(len(c_trim) - n + 1):
+                if c_trim[idx : idx + n] == s_lines:
+                    cur = "\n".join(c_lines[:idx] + replace_txt.splitlines() + c_lines[idx + n :])
+                    applied += 1
+                    break
+    return (cur, applied) if applied > 0 else ("", 0)
+
+
+def _code_shingles(code: str, k: int = 5) -> set:
+    toks = re.findall(r"[A-Za-z_]\w*|\d+|==|!=|<=|>=|&&|\|\||[+\-*/%<>={}\[\]();]", str(code or ""))
+    if len(toks) < k:
+        return set(toks)
+    return {" ".join(toks[i : i + k]) for i in range(0, len(toks) - k + 1, 2)}
+
+
+def max_archive_similarity(code: str, arc: dict) -> float:
+    sh = _code_shingles(code)
+    if not sh:
+        return 0.0
+    best_sim = 0.0
+    for n in (arc.get("nodes") or [])[-16:]:
+        sp = n.get("src_path")
+        if sp and Path(sp).is_file():
+            osh = _code_shingles(Path(sp).read_text(encoding="utf-8", errors="replace"))
+            if osh:
+                inter = len(sh & osh)
+                union = len(sh | osh)
+                if union:
+                    best_sim = max(best_sim, inter / union)
+    return round(best_sim, 4)
+
+
 def _call_llm(prompt: str, mode: str, max_models: int = 1, system_prompt: str = ENGINEER_SYS_PROMPT, timeout: int = 210, slot_offset: int = 0) -> str:
     if not REDTEAM_MCP.is_file():
         return f"[ERROR] Backend {REDTEAM_MCP} not found."
@@ -156,10 +222,7 @@ def _call_llm(prompt: str, mode: str, max_models: int = 1, system_prompt: str = 
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": {
-            "name": "run_redteam",
-            "arguments": {"mode": mode, "max_models": max(1, min(int(max_models), 10)), "prompt": prompt},
-        },
+        "params": {"name": "run_redteam", "arguments": {"mode": mode, "max_models": max(1, min(int(max_models), 10)), "prompt": prompt}},
     }) + "\n"
     env = dict(os.environ)
     env["ORION_SYSTEM_PROMPT"] = system_prompt
@@ -205,11 +268,7 @@ def _parse_eval_output(stdout: str, stderr: str, rc: int) -> dict:
     m = re.search(r"(?:SCORE|score)\s*[:=]\s*([-+]?\d+(?:\.\d+)?)", stdout)
     if m and rc == 0:
         return {"score": float(m.group(1)), "valid": True, "diagnostics": stdout[-500:]}
-    return {
-        "score": 0.0,
-        "valid": False,
-        "diagnostics": f"exit={rc} stdout={stdout[-300:]} stderr={stderr[-300:]}",
-    }
+    return {"score": 0.0, "valid": False, "diagnostics": f"exit={rc} stdout={stdout[-300:]} stderr={stderr[-300:]}"}
 
 
 def compile_and_evaluate(code: str, language: str, eval_cmd: str, fast_eval_cmd: str, workdir: str, run_dir: Path, cand_id: str, timeout: int = 180) -> dict:
@@ -218,14 +277,13 @@ def compile_and_evaluate(code: str, language: str, eval_cmd: str, fast_eval_cmd:
     src_path.write_text(code + "\n", encoding="utf-8")
     bin_path = src_path
 
-    # 1. Compile step for C++ / Rust / Python syntax check
     lang = str(language or "cpp").strip().lower()
     if lang in ("cpp", "c++", "cxx", "cc", "cpp23"):
         bin_path = run_dir / "candidates" / f"{cand_id}.bin"
         gpp = shutil.which("g++") or shutil.which("clang++")
         if not gpp:
             return {"score": 0.0, "valid": False, "src_path": str(src_path), "diagnostics": "No g++/clang++ compiler found"}
-        comp = subprocess.run([gpp, "-O3", "-std=gnu++23", "-pipe", str(src_path), "-o", str(bin_path)], capture_output=True, text=True, timeout=45)
+        comp = subprocess.run([gpp, "-O3", "-march=native", "-std=gnu++23", "-pipe", str(src_path), "-o", str(bin_path)], capture_output=True, text=True, timeout=45)
         if comp.returncode != 0 and ("unrecognized command-line option" in comp.stderr or "gnu++23" in comp.stderr):
             comp = subprocess.run([gpp, "-O3", "-std=gnu++20", "-pipe", str(src_path), "-o", str(bin_path)], capture_output=True, text=True, timeout=45)
         if comp.returncode != 0:
@@ -254,7 +312,6 @@ def compile_and_evaluate(code: str, language: str, eval_cmd: str, fast_eval_cmd:
         except Exception as exc:
             return {"score": 0.0, "valid": False, "diagnostics": f"EVAL_ERROR: {exc}", "eval_wall_sec": round(time.time() - t0, 2)}
 
-    # 2. Stage-1 Fast Cascade Screen
     if fast_eval_cmd:
         fast = _run_eval(fast_eval_cmd, min(timeout, 60))
         if not fast.get("valid"):
@@ -262,62 +319,52 @@ def compile_and_evaluate(code: str, language: str, eval_cmd: str, fast_eval_cmd:
             fast["stage"] = "fast_rejected"
             return fast
 
-    # 3. Stage-2 Full Benchmark Evaluation
     full = _run_eval(eval_cmd, timeout)
     full["src_path"] = str(src_path)
     full["stage"] = "full"
     return full
 
 
-def _compute_family_values(nodes: list, island_idx: int, top_pct: float = 0.35) -> dict:
-    '''EvoTreeNAD top-percentile family value over descendant subtrees.'''
-    isl_nodes = [n for n in nodes if n.get("island") == island_idx and n.get("valid")]
-    if not isl_nodes:
-        return {}
-    children = {n["id"]: [] for n in isl_nodes}
-    by_id = {n["id"]: n for n in isl_nodes}
-    for n in isl_nodes:
-        pid = n.get("parent_id")
-        if pid in children:
-            children[pid].append(n["id"])
+def select_puct_parent(arc: dict, island_idx: int, blocked_ids=None, c_puct: float = 0.85):
+    '''TTT-Discover PUCT parent selection: Q_max (peak child reward) + linear rank prior P(s).'''
+    blocked = set(blocked_ids or [])
+    nodes = [n for n in (arc.get("nodes") or []) if n.get("valid") and n["id"] not in blocked]
+    isl_nodes = [n for n in nodes if n.get("island") == island_idx]
+    pool = isl_nodes if isl_nodes else nodes
+    if not pool:
+        return None
+    pool.sort(key=lambda x: float(x.get("score", 0.0)), reverse=True)
+    m = len(pool)
+    scores = [float(n.get("score", 0.0)) for n in pool]
+    delta_r = max(1.0, max(scores) - min(scores))
+    total_exp = sum(int(n.get("puct_visits", 0)) for n in pool)
 
-    memo = {}
-    def descendants(nid):
-        if nid in memo:
-            return memo[nid]
-        vals = [float(by_id[nid].get("score", 0.0))]
-        for ch in children.get(nid, []):
-            vals.extend(descendants(ch))
-        memo[nid] = vals
-        return vals
-
-    fval = {}
-    for nid in by_id:
-        vals = sorted(descendants(nid), reverse=True)
-        k = max(1, int(math.ceil(len(vals) * top_pct)))
-        fval[nid] = sum(vals[:k]) / k
-    return fval
+    best_node, best_val = pool[0], -1e18
+    for rank, n in enumerate(pool):
+        q_max = float(n.get("q_max", n.get("score", 0.0)))
+        prior = (2.0 * (m - rank)) / (m * (m + 1.0))
+        vis = int(n.get("puct_visits", 0))
+        puct = q_max + c_puct * delta_r * prior * (math.sqrt(1.0 + total_exp) / (1.0 + vis))
+        if puct > best_val:
+            best_val = puct
+            best_node = n
+    return best_node
 
 
-def _select_parent(arc: dict, island_idx: int):
-    '''Boltzmann sampling over EvoTreeNAD family values (LoongFlow + EvoTreeNAD).'''
-    nodes = arc.get("nodes") or []
-    fvals = _compute_family_values(nodes, island_idx)
-    if not fvals:
-        valid_any = [n for n in nodes if n.get("valid")]
-        return max(valid_any, key=lambda x: float(x.get("score", 0.0))) if valid_any else None
-    ids = list(fvals.keys())
-    vals = [fvals[i] for i in ids]
-    vmin, vmax = min(vals), max(vals)
-    span = max(1e-9, vmax - vmin)
-    temp = 0.28
-    weights = [math.exp(((v - vmax) / span) / temp) for v in vals]
-    chosen_id = random.choices(ids, weights=weights, k=1)[0]
-    return next(n for n in nodes if n["id"] == chosen_id)
+def _backprop_puct(arc: dict, parent_id: str, child_score: float, valid: bool):
+    if not parent_id:
+        return
+    by_id = {n["id"]: n for n in (arc.get("nodes") or [])}
+    cur = by_id.get(parent_id)
+    while cur is not None:
+        cur["puct_visits"] = int(cur.get("puct_visits", 0)) + 1
+        if valid:
+            cur["q_max"] = max(float(cur.get("q_max", cur.get("score", 0.0))), float(child_score))
+        pid = cur.get("parent_id")
+        cur = by_id.get(pid) if pid else None
 
 
 def _select_migrant(arc: dict, island_idx: int):
-    '''AgenticEvolve cross-island elite migration.'''
     other = [n for n in (arc.get("nodes") or []) if n.get("valid") and n.get("island") != island_idx]
     if not other:
         return None
@@ -331,10 +378,10 @@ def _island_stagnating(arc: dict, island_idx: int, window: int = 2) -> bool:
         return False
     best_before = max((float(n.get("score", 0.0)) for n in isl[:-window] if n.get("valid")), default=0.0)
     best_recent = max((float(n.get("score", 0.0)) for n in isl[-window:] if n.get("valid")), default=0.0)
-    return best_recent <= best_before * 1.002
+    return best_recent <= best_before * 1.001
 
 
-def _update_global_best(arc: dict, node: dict):
+def _update_global_best(arc: dict, node: dict) -> bool:
     if not node.get("valid"):
         return False
     sc = float(node.get("score", 0.0))
@@ -344,12 +391,8 @@ def _update_global_best(arc: dict, node: dict):
         best_file = _run_dir(arc["run_id"]) / f"BEST{ext}"
         shutil.copy2(node["src_path"], best_file)
         arc["best"] = {
-            "id": node["id"],
-            "island": node["island"],
-            "generation": node["generation"],
-            "score": sc,
-            "best_file": str(best_file),
-            "src_path": node["src_path"],
+            "id": node["id"], "island": node["island"], "generation": node["generation"],
+            "score": sc, "best_file": str(best_file), "src_path": node["src_path"],
             "diagnostics": node.get("diagnostics", ""),
         }
         return True
@@ -361,38 +404,25 @@ def init_run(run_id: str, task: str, eval_cmd: str, language: str = "cpp", fast_
     rdir = _run_dir(rid)
     isl_defs = islands if (isinstance(islands, list) and islands) else list(DEFAULT_ISLANDS)
     arc = {
-        "version": 4,
-        "run_id": rid,
-        "created_at": _utc_now(),
-        "updated_at": _utc_now(),
-        "task": task.strip(),
-        "language": language.strip().lower(),
-        "eval_cmd": eval_cmd.strip(),
-        "fast_eval_cmd": (fast_eval_cmd or "").strip(),
-        "workdir": (workdir or os.getcwd()).strip(),
-        "generation": 0,
-        "islands": isl_defs,
-        "nodes": [],
-        "reflections": [],
-        "best": None,
+        "version": 7, "run_id": rid, "created_at": _utc_now(), "updated_at": _utc_now(),
+        "task": task.strip(), "language": language.strip().lower(),
+        "eval_cmd": eval_cmd.strip(), "fast_eval_cmd": (fast_eval_cmd or "").strip(),
+        "workdir": (workdir or os.getcwd()).strip(), "generation": 0,
+        "islands": isl_defs, "nodes": [], "reflections": [], "best": None,
     }
     if seed_code and seed_code.strip():
         res = compile_and_evaluate(seed_code, arc["language"], arc["eval_cmd"], arc["fast_eval_cmd"], arc["workdir"], rdir, "gen0_seed")
         node = {
-            "id": "gen0_seed",
-            "island": 0,
-            "parent_id": None,
-            "generation": 0,
-            "strategy": "seed_baseline",
-            "score": float(res.get("score", 0.0)),
-            "valid": bool(res.get("valid", False)),
+            "id": "gen0_seed", "island": 0, "parent_id": None, "generation": 0,
+            "strategy": "seed_baseline", "score": float(res.get("score", 0.0)), "q_max": float(res.get("score", 0.0)),
+            "puct_visits": 0, "valid": bool(res.get("valid", False)),
             "metrics": {k: v for k, v in res.items() if k not in ("src_path", "diagnostics")},
-            "diagnostics": str(res.get("diagnostics", ""))[:1200],
-            "src_path": res.get("src_path", ""),
+            "diagnostics": str(res.get("diagnostics", ""))[:1200], "src_path": res.get("src_path", ""),
             "created_at": _utc_now(),
         }
         arc["nodes"].append(node)
         _update_global_best(arc, node)
+    _scratchpad_path(rid).write_text(f"# SHINKA-APEX Meta-Scratchpad: {rid}\n\nSeed score: {arc['best']['score'] if arc.get('best') else 0.0}\n", encoding="utf-8")
     save_archive(arc)
     return arc
 
@@ -417,83 +447,126 @@ def step_evolution(run_id: str, generations: int = 1, scout_mode: str = "auto", 
         gen = arc["generation"]
         t_gen = time.time()
 
-        reflections_txt = "\n".join(f"- {r}" for r in (arc.get("reflections") or [])[-8:]) or "None yet — this is an early generation."
+        scratchpad = _scratchpad_path(arc["run_id"]).read_text(encoding="utf-8", errors="replace") if _scratchpad_path(arc["run_id"]).is_file() else ""
         best_global = arc.get("best")
-        global_str = f"{best_global['score']:.2f} (node {best_global['id']}, island {best_global['island']})" if best_global else "none yet"
+        global_str = f"{best_global['score']:.1f} (node {best_global['id']}, island {best_global['island']})" if best_global else "none yet"
+
+        # Pre-select PUCT parents with cross-island diversity
+        chosen_parents = []
+        blocked = set()
+        for isl_idx in range(n_islands):
+            p = select_puct_parent(arc, isl_idx, blocked_ids=blocked if len(arc["nodes"]) > n_islands else None)
+            chosen_parents.append(p)
+            if p:
+                blocked.add(p["id"])
 
         def _evolve_island(isl_idx: int) -> dict:
             isl = arc["islands"][isl_idx]
-            parent = _select_parent(arc, isl_idx)
+            parent = chosen_parents[isl_idx]
             migrant = _select_migrant(arc, isl_idx) if gen >= 2 else None
             stagnating = _island_stagnating(arc, isl_idx)
-            use_mode = c_mode if (stagnating or gen % 3 == 0) else s_mode
+            use_mode = c_mode if (stagnating or gen % 2 == 0) else s_mode
+            slot_off = (gen * 2 + isl_idx) % 8
 
             parent_code = ""
             if parent and parent.get("src_path") and Path(parent["src_path"]).is_file():
                 parent_code = Path(parent["src_path"]).read_text(encoding="utf-8", errors="replace")
 
+            use_diff = bool(parent_code) and (not stagnating) and (len(parent_code) >= 2500)
             migrant_block = ""
             if migrant and migrant.get("src_path") and Path(migrant["src_path"]).is_file() and (not parent or migrant["id"] != parent["id"]):
                 m_code = Path(migrant["src_path"]).read_text(encoding="utf-8", errors="replace")
                 migrant_block = (
-                    f"\n=== MIGRANT ELITE FROM ISLAND {migrant['island']} (score={migrant['score']:.2f}) ===\n"
-                    f"Consider borrowing or hybridizing strong algorithmic ideas from this migrant:\n"
-                    f"```{arc['language']}\n{_trim(m_code, 6500)}\n```\n"
+                    f"\n=== ELITE MIGRANT FROM ISLAND {migrant['island']} (score={migrant['score']:.1f}) ===\n"
+                    f"```{arc['language']}\n{_trim(m_code, 5500)}\n```\n"
                 )
 
-            pivot_inst = (
-                "STAGNATION ALERT (ASTRA PARADIGM PIVOT): Incremental tweaks have plateaued on this island. "
-                "Do NOT tweak constants! Invent a structurally stronger algorithm, richer neighborhood moves (e.g., multi-scale SA, "
-                "block flips, corridor bridging, exact boundary shifts, faster O(1) incremental scoring), and use ~80% of the time limit."
+            edit_format_inst = (
+                "EDIT FORMAT (PREFERRED — SURGICAL DIFF): Output 1 to 4 exact `<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE` blocks "
+                "against the parent code so all existing working phases/validators stay intact. (Or output a full ```"
+                + arc["language"] + " block only if changing >50% of the file.)"
+                if use_diff
+                else f"OUTPUT FORMAT: 3-line plan + ONE complete, self-contained, immediately compilable ```{arc['language']} ... ``` block."
+            )
+
+            directive = (
+                "STAGNATION PIVOT: Incremental parameter tweaks plateaued. Introduce a genuine algorithmic upgrade "
+                "(e.g., richer SA neighborhood move, finer coordinate refinement, better initializer, or faster O(1) data structure)."
                 if stagnating
-                else "Evolve a measurably HIGHER-SCORING implementation than the parent. Exploit unused runtime/constraint headroom, "
-                "upgrade the algorithm and local search neighborhoods, and preserve 100% strict constraint validity."
+                else "Engineer ONE high-leverage algorithmic or speed improvement that measurably beats the parent score while preserving strict validity and <1.9s max runtime."
             )
 
             prompt = (
-                f"=== APEX-EVOLVE GENERATION {gen} | ISLAND {isl_idx}: {isl['name']} ===\n"
-                f"TARGET LANGUAGE: {arc['language']} | GLOBAL BEST SCORE SO FAR: {global_str}\n\n"
-                f"PROBLEM SPECIFICATION:\n{arc['task']}\n\n"
-                f"ISLAND ALGORITHMIC MANDATE:\n{isl['strategy']}\n\n"
-                f"DIRECTIVE:\n{pivot_inst}\n\n"
-                f"ACCUMULATED ABDUCTIVE INSIGHTS FROM PRIOR GENERATIONS:\n{reflections_txt}\n\n"
+                f"=== SHINKA-APEX V7.0 | GEN {gen} | ISLAND {isl_idx}: {isl['name']} ===\n"
+                f"LANG: {arc['language']} | GLOBAL BEST: {global_str}\n\n"
+                f"PROBLEM:\n{_trim(arc['task'], 2200)}\n\n"
+                f"ISLAND MANDATE:\n{isl['strategy']}\n\n"
+                f"DIRECTIVE:\n{directive}\n\n"
+                f"ONLINE META-SCRATCHPAD (CUMULATIVE DISCOVERIES):\n{_trim(scratchpad, 2400)}\n\n"
                 + (
-                    f"PARENT SOLUTION (id={parent['id']}, score={parent['score']:.2f}, valid={parent['valid']}):\n"
-                    f"PARENT TELEMETRY & DIAGNOSTICS:\n{json.dumps(parent.get('metrics') or {}, indent=2)}\n{parent.get('diagnostics', '')}\n"
-                    f"```{arc['language']}\n{_trim(parent_code, 11000)}\n```\n"
-                    if parent_code
-                    else "NO PARENT YET — build a strong, fast, constraint-valid initial solver exploiting the full algorithm mandate and time budget.\n"
+                    f"PARENT (id={parent['id']}, score={parent['score']:.1f}, metrics={parent.get('metrics')}):\n"
+                    f"DIAGNOSTICS: {parent.get('diagnostics', '')}\n"
+                    f"```{arc['language']}\n{_trim(parent_code, 26000)}\n```\n"
+                    if parent_code else "NO PARENT YET — build a complete high-scoring solver.\n"
                 )
-                + migrant_block
-                + f"\nOUTPUT FORMAT:\n1. 4-line Plan stating the exact algorithmic upgrade and expected score gain.\n"
-                + f"2. ONE complete, self-contained, immediately compilable ```{arc['language']} ... ``` code block (zero TODOs or ellipses)."
+                + migrant_block + "\n" + edit_format_inst
             )
 
-            raw = _call_llm(prompt, mode=use_mode, max_models=1, system_prompt=ENGINEER_SYS_PROMPT, timeout=210, slot_offset=(gen - 1 + isl_idx) % 8)
-            code = _extract_code_block(raw, arc["language"])
+            raw = _call_llm(prompt, mode=use_mode, max_models=1, system_prompt=ENGINEER_SYS_PROMPT, timeout=210, slot_offset=slot_off)
+            edit_kind = "diff"
+            code, n_diff = apply_search_replace_diffs(parent_code, raw)
+            if not code:
+                edit_kind = "full"
+                code = _extract_code_block(raw, arc["language"])
             cid = f"g{gen:02d}_i{isl_idx}"
             if not code:
                 return {
                     "id": cid, "island": isl_idx, "parent_id": parent["id"] if parent else None,
-                    "generation": gen, "strategy": f"{isl['name']}{'(pivot)' if stagnating else ''}",
-                    "score": 0.0, "valid": False, "metrics": {}, "diagnostics": f"NO_CODE_EXTRACTED: {raw[:400]}",
+                    "generation": gen, "strategy": f"{isl['name']}(no_code)", "score": 0.0, "q_max": 0.0,
+                    "puct_visits": 0, "valid": False, "metrics": {}, "diagnostics": f"NO_CODE: {raw[:300]}",
                     "src_path": "", "mode_used": use_mode, "created_at": _utc_now(),
                 }
+
+            # Novelty check (ShinkaEvolve)
+            sim = max_archive_similarity(code, arc)
+            if sim >= 0.996 and parent_code:
+                return {
+                    "id": cid, "island": isl_idx, "parent_id": parent["id"] if parent else None,
+                    "generation": gen, "strategy": f"{isl['name']}(dup_rejected)", "score": 0.0, "q_max": 0.0,
+                    "puct_visits": 0, "valid": False, "metrics": {"similarity": sim},
+                    "diagnostics": f"NOVELTY_REJECTED (similarity={sim} to existing archive node)",
+                    "src_path": "", "mode_used": use_mode, "created_at": _utc_now(),
+                }
+
             res = compile_and_evaluate(code, arc["language"], arc["eval_cmd"], arc["fast_eval_cmd"], arc["workdir"], rdir, cid, timeout=eval_timeout)
+
+            # Sakana Self-Refine 1-shot automatic repair on compile / validity / TLE error
+            repaired = False
+            if not res.get("valid"):
+                rep_prompt = (
+                    f"Your mutated {arc['language']} solver failed verification:\n{res.get('diagnostics', '')[:1000]}\n\n"
+                    f"Fix the bug cleanly (keep the algorithmic upgrade!) using `<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE` blocks "
+                    f"or a full ```{arc['language']} block:\n```{arc['language']}\n{_trim(code, 22000)}\n```"
+                )
+                rep_raw = _call_llm(rep_prompt, mode=c_mode, max_models=1, system_prompt=REPAIR_SYS_PROMPT, timeout=160, slot_offset=(slot_off + 1) % 8)
+                code2, _ = apply_search_replace_diffs(code, rep_raw)
+                if not code2:
+                    code2 = _extract_code_block(rep_raw, arc["language"])
+                if code2 and code2 != code:
+                    res2 = compile_and_evaluate(code2, arc["language"], arc["eval_cmd"], arc["fast_eval_cmd"], arc["workdir"], rdir, f"{cid}_fix", timeout=eval_timeout)
+                    if res2.get("valid") or res2.get("score", 0) > res.get("score", 0):
+                        res = res2
+                        repaired = True
+
+            sc = float(res.get("score", 0.0))
             return {
-                "id": cid,
-                "island": isl_idx,
-                "parent_id": parent["id"] if parent else None,
-                "migrant_id": migrant["id"] if migrant else None,
-                "generation": gen,
-                "strategy": f"{isl['name']}{'(pivot)' if stagnating else ''}",
-                "score": float(res.get("score", 0.0)),
-                "valid": bool(res.get("valid", False)),
-                "metrics": {k: v for k, v in res.items() if k not in ("src_path", "diagnostics")},
-                "diagnostics": str(res.get("diagnostics", ""))[:1200],
-                "src_path": res.get("src_path", ""),
-                "mode_used": use_mode,
-                "created_at": _utc_now(),
+                "id": cid, "island": isl_idx, "parent_id": parent["id"] if parent else None,
+                "migrant_id": migrant["id"] if migrant else None, "generation": gen,
+                "strategy": f"{isl['name']}[{edit_kind}{'+fix' if repaired else ''}{'|pivot' if stagnating else ''}]",
+                "score": sc, "q_max": sc, "puct_visits": 0, "valid": bool(res.get("valid", False)),
+                "metrics": {**{k: v for k, v in res.items() if k not in ("src_path", "diagnostics")}, "novelty": round(1.0 - sim, 3)},
+                "diagnostics": str(res.get("diagnostics", ""))[:1200], "src_path": res.get("src_path", ""),
+                "mode_used": use_mode, "created_at": _utc_now(),
             }
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, n_islands)) as ex:
@@ -502,46 +575,38 @@ def step_evolution(run_id: str, generations: int = 1, scout_mode: str = "auto", 
         new_best_flag = False
         for nd in new_nodes:
             arc["nodes"].append(nd)
+            _backprop_puct(arc, nd.get("parent_id"), nd["score"], nd["valid"])
             if _update_global_best(arc, nd):
                 new_best_flag = True
 
-        # ORION_V6_SELECTIVE_REFLECT: Reflect selectively on new bests, invalid outputs, or island stagnation
+        # Selective Online Meta-Scratchpad Update
         need_reflect = new_best_flag or any(not n.get("valid") for n in new_nodes) or any(_island_stagnating(arc, i) for i in range(n_islands)) or (gen == 1)
-        refl_clean = ""
+        refl_clean = "(skipped selective reflection)"
         if need_reflect:
             by_id = {n["id"]: n for n in arc["nodes"]}
-            delta_lines = []
-            for nd in new_nodes:
-                par = by_id.get(nd.get("parent_id"))
-                ps = par["score"] if par else 0.0
-                delta_lines.append(
-                    f"- {nd['id']} ({nd['strategy']}): parent={ps:.1f} -> child={nd['score']:.1f} "
-                    f"(valid={nd['valid']}, metrics={nd.get('metrics')}, diag={nd.get('diagnostics', '')[:220]})"
-                )
-            refl_prompt = (
-                f"Generation {gen} results for task:\n{arc['task'][:800]}\n\n"
-                + "\n".join(delta_lines)
-                + "\n\nExtract 2-3 ultra-concise bullet points (<=25 words each): "
-                "WHAT_WORKED, WHAT_FAILED, and NEXT_HIGHEST_LEVERAGE_UPGRADE."
+            dlines = [
+                f"- {nd['id']} ({nd['strategy']}): parent={(by_id[nd['parent_id']]['score'] if nd.get('parent_id') in by_id else 0.0):.1f} -> "
+                f"child={nd['score']:.1f} valid={nd['valid']} | {nd.get('diagnostics','')[:180]}"
+                for nd in new_nodes
+            ]
+            r_prompt = (
+                f"Update the Meta-Scratchpad for Gen {gen} (Global Best: {arc['best']['score'] if arc.get('best') else 0.0:.1f}).\n"
+                f"PREVIOUS SCRATCHPAD:\n{_trim(scratchpad, 1500)}\n\n"
+                f"GEN {gen} RESULTS:\n" + "\n".join(dlines) + "\n\n"
+                "Output a concise updated Markdown scratchpad (<= 180 words) with: WHAT_GAINED_SCORE, WHAT_FAILED, NEXT_HIGHEST_LEVERAGE_MOVES."
             )
-            refl_raw = _call_llm(refl_prompt, mode=c_mode, max_models=1, system_prompt=REFLECTOR_SYS_PROMPT, timeout=90)
-            refl_clean = "\n".join(
-                ln.strip() for ln in refl_raw.splitlines()
-                if ln.strip() and not ln.startswith("Red-Team completed") and not ln.startswith("### ")
-            )[:600]
+            r_raw = _call_llm(r_prompt, mode=c_mode, max_models=1, system_prompt=REFLECTOR_SYS_PROMPT, timeout=90)
+            refl_clean = "\n".join(ln for ln in r_raw.splitlines() if not ln.startswith("Red-Team completed") and not ln.startswith("### ")).strip()[:1400]
             if refl_clean and not refl_clean.startswith("[ERROR]"):
-                arc.setdefault("reflections", []).append(f"Gen {gen}: {refl_clean}")
-        else:
-            refl_clean = "(skipped selective reflection — steady valid climb)"
+                _scratchpad_path(arc["run_id"]).write_text(f"# SHINKA-APEX Meta-Scratchpad (Gen {gen}, Best={arc['best']['score'] if arc.get('best') else 0.0:.1f})\n\n{refl_clean}\n", encoding="utf-8")
+                arc.setdefault("reflections", []).append(f"Gen {gen}: {refl_clean[:260]}")
 
         save_archive(arc)
         gen_summaries.append({
-            "generation": gen,
-            "elapsed_sec": round(time.time() - t_gen, 1),
-            "new_global_best": new_best_flag,
-            "best_score": arc["best"]["score"] if arc.get("best") else 0.0,
+            "generation": gen, "elapsed_sec": round(time.time() - t_gen, 1),
+            "new_global_best": new_best_flag, "best_score": arc["best"]["score"] if arc.get("best") else 0.0,
             "nodes": [{"id": n["id"], "island": n["island"], "score": n["score"], "valid": n["valid"], "diag": n["diagnostics"][:120]} for n in new_nodes],
-            "reflection": refl_clean[:300],
+            "reflection": refl_clean[:280],
         })
 
     return {"run_id": arc["run_id"], "best": arc.get("best"), "generations": gen_summaries}
@@ -554,56 +619,47 @@ def crossover_elites(run_id: str, node_a: str = "", node_b: str = "", mode: str 
     valid = [n for n in arc.get("nodes", []) if n.get("valid") and n.get("src_path") and Path(n["src_path"]).is_file()]
     if len(valid) < 2:
         raise ValueError("Need at least 2 valid evaluated candidates for crossover")
-
     by_id = {n["id"]: n for n in valid}
     if node_a in by_id and node_b in by_id:
         pa, pb = by_id[node_a], by_id[node_b]
     else:
-        # Pick top valid elites from two distinct islands if possible
         best_by_isl = {}
         for n in valid:
-            isl = n["island"]
-            if isl not in best_by_isl or n["score"] > best_by_isl[isl]["score"]:
-                best_by_isl[isl] = n
+            if n["island"] not in best_by_isl or n["score"] > best_by_isl[n["island"]]["score"]:
+                best_by_isl[n["island"]] = n
         ranked = sorted(best_by_isl.values(), key=lambda x: x["score"], reverse=True)
-        if len(ranked) >= 2:
-            pa, pb = ranked[0], ranked[1]
-        else:
-            valid.sort(key=lambda x: x["score"], reverse=True)
-            pa, pb = valid[0], valid[1]
+        pa, pb = (ranked[0], ranked[1]) if len(ranked) >= 2 else sorted(valid, key=lambda x: x["score"], reverse=True)[:2]
 
     code_a = Path(pa["src_path"]).read_text(encoding="utf-8", errors="replace")
     code_b = Path(pb["src_path"]).read_text(encoding="utf-8", errors="replace")
     cmd_mode = _resolve_mode(mode, "commander")
-
     prompt = (
-        f"=== APEX-EVOLVE CROSS-ISLAND HYBRID CROSSOVER ({arc['language']}) ===\n"
-        f"TASK:\n{arc['task']}\n\n"
-        f"ELITE A (id={pa['id']}, island={pa['island']}, score={pa['score']:.2f}, metrics={pa.get('metrics')}):\n"
-        f"```{arc['language']}\n{_trim(code_a, 9000)}\n```\n\n"
-        f"ELITE B (id={pb['id']}, island={pb['island']}, score={pb['score']:.2f}, metrics={pb.get('metrics')}):\n"
-        f"```{arc['language']}\n{_trim(code_b, 9000)}\n```\n\n"
-        "Synthesize ONE unified hybrid solver combining the highest-scoring strengths of BOTH Elite A and Elite B "
-        "(e.g., A's fast initializer/data structure + B's superior Simulated Annealing / boundary refinement) "
-        f"to beat BOTH {pa['score']:.2f} and {pb['score']:.2f} with 100% validity.\n"
-        f"Output a 3-line fusion rationale + ONE complete compilable ```{arc['language']} ... ``` code block."
+        f"=== SHINKA-APEX CROSS-ISLAND HYBRID CROSSOVER ({arc['language']}) ===\n"
+        f"TASK:\n{_trim(arc['task'], 1800)}\n\n"
+        f"ELITE A (id={pa['id']}, score={pa['score']:.1f}, diag={pa.get('diagnostics','')[:220]}):\n```{arc['language']}\n{_trim(code_a, 14000)}\n```\n\n"
+        f"ELITE B (id={pb['id']}, score={pb['score']:.1f}, diag={pb.get('diagnostics','')[:220]}):\n```{arc['language']}\n{_trim(code_b, 14000)}\n```\n\n"
+        f"Fuse the strongest algorithmic upgrades of BOTH Elite A and Elite B into ONE clean hybrid solver beating {max(pa['score'], pb['score']):.1f}. "
+        f"Prefer surgical SEARCH/REPLACE diffs on Elite A (or ONE complete ```{arc['language']} block)."
     )
-    raw = _call_llm(prompt, mode=cmd_mode, max_models=1, system_prompt=ENGINEER_SYS_PROMPT, timeout=210)
-    code = _extract_code_block(raw, arc["language"])
+    raw = _call_llm(prompt, mode=cmd_mode, max_models=1, system_prompt=ENGINEER_SYS_PROMPT, timeout=210, slot_offset=0)
+    code, _ = apply_search_replace_diffs(code_a, raw)
+    if not code:
+        code = _extract_code_block(raw, arc["language"])
     cid = f"xover_{len(arc['nodes']):03d}"
     if not code:
         return {"id": cid, "valid": False, "score": 0.0, "diagnostics": "NO_CODE_EXTRACTED"}
-
     res = compile_and_evaluate(code, arc["language"], arc["eval_cmd"], arc["fast_eval_cmd"], arc["workdir"], _run_dir(arc["run_id"]), cid, timeout=eval_timeout)
     node = {
         "id": cid, "island": pa["island"], "parent_id": pa["id"], "parent2_id": pb["id"],
         "generation": arc.get("generation", 0), "strategy": f"crossover({pa['id']}x{pb['id']})",
-        "score": float(res.get("score", 0.0)), "valid": bool(res.get("valid", False)),
+        "score": float(res.get("score", 0.0)), "q_max": float(res.get("score", 0.0)), "puct_visits": 0,
+        "valid": bool(res.get("valid", False)),
         "metrics": {k: v for k, v in res.items() if k not in ("src_path", "diagnostics")},
-        "diagnostics": str(res.get("diagnostics", ""))[:1200],
-        "src_path": res.get("src_path", ""), "mode_used": cmd_mode, "created_at": _utc_now(),
+        "diagnostics": str(res.get("diagnostics", ""))[:1200], "src_path": res.get("src_path", ""),
+        "mode_used": cmd_mode, "created_at": _utc_now(),
     }
     arc["nodes"].append(node)
+    _backprop_puct(arc, pa["id"], node["score"], node["valid"])
     new_best = _update_global_best(arc, node)
     save_archive(arc)
     return {"node": node, "new_global_best": new_best, "best": arc.get("best")}
@@ -618,22 +674,17 @@ def format_status(run_id: str) -> str:
     if not arc:
         return f"[ERROR] Evolution run '{run_id}' not found."
     lines = [
-        f"=== APEX-EVOLVE STATUS: {arc['run_id']} ({arc['language']}, gen={arc['generation']}, total_nodes={len(arc['nodes'])}) ===",
-        f"Global Best: {arc['best']['score']:.2f} ({arc['best']['id']} -> {arc['best']['best_file']})" if arc.get("best") else "Global Best: none valid yet",
+        f"=== SHINKA-APEX V7.0 STATUS: {arc['run_id']} ({arc['language']}, gen={arc['generation']}, nodes={len(arc['nodes'])}) ===",
+        f"Global Best: {arc['best']['score']:.1f} ({arc['best']['id']} -> {arc['best']['best_file']})" if arc.get("best") else "Global Best: none valid yet",
     ]
     for i, isl in enumerate(arc["islands"]):
         inodes = [n for n in arc["nodes"] if n.get("island") == i]
         ivalid = [n for n in inodes if n.get("valid")]
         top = max((n["score"] for n in ivalid), default=0.0)
-        stag = "STAGNATING->PIVOT" if _island_stagnating(arc, i) else "active"
-        lines.append(f"  Island {i} [{isl['name']}]: best={top:.2f} ({len(ivalid)}/{len(inodes)} valid, {stag})")
+        lines.append(f"  Island {i} [{isl['name']}]: best={top:.1f} ({len(ivalid)}/{len(inodes)} valid)")
     valid_top = sorted((n for n in arc["nodes"] if n.get("valid")), key=lambda x: x["score"], reverse=True)[:5]
     if valid_top:
         lines.append("Top Elites:")
         for n in valid_top:
-            lines.append(f"  - {n['id']} (isl {n['island']}, gen {n['generation']}): score={n['score']:.2f} | {n.get('metrics')}")
-    if arc.get("reflections"):
-        lines.append("Recent Abductive Reflections:")
-        for r in arc["reflections"][-4:]:
-            lines.append(f"  * {r}")
+            lines.append(f"  - {n['id']} ({n['strategy']}): score={n['score']:.1f} | {n.get('diagnostics','')[:100]}")
     return "\n".join(lines)
