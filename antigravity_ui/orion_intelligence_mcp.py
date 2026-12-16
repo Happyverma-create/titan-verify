@@ -431,7 +431,7 @@ def tool_intelligence_status(_args: dict) -> str:
         except Exception:
             pass
     return (
-        "Orion Intelligence 3.0 (V11 — Fable 5.2 x Astra 6.3 Hyper-Orchestrator) — READY\n"
+        "Orion Intelligence 4.0 (V12 — APEX-EVOLVE x Fable 5.2 x Astra 6.3) — READY\n"
         f"- Backend: {REDTEAM_MCP} ({'present' if REDTEAM_MCP.is_file() else 'MISSING'})\n"
         f"- Red-Team transport: {rt_head}\n"
         f"- Tiered Router: scout_mode={tiers['scout_mode']} | commander_mode={tiers['commander_mode']} | pools={tiers['pools']}\n"
@@ -1024,6 +1024,60 @@ def tool_bug_ledger(args: dict) -> str:
     return f"Matched {len(lessons)} bug-ledger lessons:\n" + _format_ledger_context(lessons)
 
 
+
+def _load_evolve_mod():
+    import importlib.util
+    ep = Path(__file__).resolve().parent / "orion_evolve_engine.py"
+    spec = importlib.util.spec_from_file_location("orion_evolve_engine", str(ep))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def tool_evolve_init(args: dict) -> str:
+    ev = _load_evolve_mod()
+    arc = ev.init_run(
+        run_id=str(args.get("run_id") or f"run-{int(time.time())}"),
+        task=str(args.get("task", "")),
+        eval_cmd=str(args.get("eval_cmd", "")),
+        language=str(args.get("language", "cpp")),
+        fast_eval_cmd=str(args.get("fast_eval_cmd", "")),
+        workdir=str(args.get("workdir", "")),
+        islands=args.get("islands"),
+        seed_code=str(args.get("seed_code", "")),
+    )
+    return "[OK] Initialized APEX-EVOLVE run.\n" + ev.format_status(arc["run_id"])
+
+
+def tool_evolve_step(args: dict) -> str:
+    ev = _load_evolve_mod()
+    res = ev.step_evolution(
+        run_id=str(args.get("run_id", "")),
+        generations=int(args.get("generations", 1)),
+        scout_mode=str(args.get("scout_mode", "auto")),
+        commander_mode=str(args.get("commander_mode", "auto")),
+        eval_timeout=int(args.get("eval_timeout", 180)),
+    )
+    return json.dumps(res, indent=2) + "\n\n" + ev.format_status(str(args.get("run_id", "")))
+
+
+def tool_evolve_crossover(args: dict) -> str:
+    ev = _load_evolve_mod()
+    res = ev.crossover_elites(
+        run_id=str(args.get("run_id", "")),
+        node_a=str(args.get("node_a", "")),
+        node_b=str(args.get("node_b", "")),
+        mode=str(args.get("mode", "auto")),
+        eval_timeout=int(args.get("eval_timeout", 180)),
+    )
+    return json.dumps(res, indent=2)
+
+
+def tool_evolve_status(args: dict) -> str:
+    ev = _load_evolve_mod()
+    return ev.format_status(str(args.get("run_id", "")))
+
+
 TOOLS = [
     {
         "name": "intelligence_status",
@@ -1210,6 +1264,62 @@ TOOLS = [
             },
         },
     },
+    {
+        "name": "evolve_init",
+        "description": "APEX-EVOLVE (AlphaEvolve x ALE-Agent x LoongFlow): initialize a multi-island evolutionary optimization run for C++23, Python, or Rust with an automated numeric evaluator command.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string"},
+                "task": {"type": "string", "description": "Full problem specification, constraints, and scoring formula."},
+                "eval_cmd": {"type": "string", "description": "Shell command using {bin} or {src} that outputs ORION_EVAL_JSON:{score, valid, ...}."},
+                "fast_eval_cmd": {"type": "string", "description": "Optional fast Stage-1 cascade screening command."},
+                "language": {"type": "string", "default": "cpp", "enum": ["cpp", "python", "rust"]},
+                "workdir": {"type": "string"},
+                "seed_code": {"type": "string", "description": "Optional initial baseline source code to score at Gen 0."},
+                "islands": {"type": "array", "items": {"type": "object"}},
+            },
+            "required": ["run_id", "task", "eval_cmd"],
+        },
+    },
+    {
+        "name": "evolve_step",
+        "description": "Run 1+ parallel multi-island evolutionary generations (Boltzmann/EvoTreeNAD parent selection + cross-island migration + compile & 2-stage benchmark + LoongFlow abductive reflection + stagnation paradigm pivots).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string"},
+                "generations": {"type": "integer", "default": 1},
+                "scout_mode": {"type": "string", "default": "auto"},
+                "commander_mode": {"type": "string", "default": "auto"},
+                "eval_timeout": {"type": "integer", "default": 180},
+            },
+            "required": ["run_id"],
+        },
+    },
+    {
+        "name": "evolve_crossover",
+        "description": "Cross-island hybrid crossover: fuse the strongest algorithmic ideas from two distinct elite solutions, compile, benchmark, and promote if it beats both parents.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string"},
+                "node_a": {"type": "string"},
+                "node_b": {"type": "string"},
+                "mode": {"type": "string", "default": "auto"},
+                "eval_timeout": {"type": "integer", "default": 180},
+            },
+            "required": ["run_id"],
+        },
+    },
+    {
+        "name": "evolve_status",
+        "description": "Inspect APEX-EVOLVE genealogy tree, global BEST file path, per-island scores, stagnation state, and accumulated abductive insights.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"run_id": {"type": "string", "default": ""}},
+        },
+    },
 ]
 
 DISPATCH = {
@@ -1225,6 +1335,10 @@ DISPATCH = {
     "generate_falsifiers": tool_generate_falsifiers,
     "root_cause_council": tool_root_cause_council,
     "bug_ledger": tool_bug_ledger,
+    "evolve_init": tool_evolve_init,
+    "evolve_step": tool_evolve_step,
+    "evolve_crossover": tool_evolve_crossover,
+    "evolve_status": tool_evolve_status,
 }
 
 
@@ -1254,7 +1368,7 @@ def main():
                 "result": {
                     "protocolVersion": params.get("protocolVersion") or "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "orion-intelligence", "version": "3.0.0"},
+                    "serverInfo": {"name": "orion-intelligence", "version": "4.0.0"},
                 },
             })
         elif method == "ping":
