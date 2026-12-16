@@ -433,6 +433,15 @@ def run_redteam_panel(prompt: str, mode: str = "intelligence", max_models: int =
     t0 = time.monotonic()
     deadline = t0 + OVERALL_DEADLINE
     provs, active, standby_list = get_mode_pools(mode, max_models=max_models)
+    _slot_off = int(os.environ.get("ORION_SLOT_OFFSET", "0") or 0)
+    if _slot_off > 0 and len(active) > 0 and (len(active) + len(standby_list)) > 1:
+        _combined = list(active) + list(standby_list)
+        _top_k = min(len(_combined), max(8, len(active) + _slot_off + 2))
+        _rot = _slot_off % _top_k
+        _combined = _combined[_rot:_top_k] + _combined[:_rot] + _combined[_top_k:]
+        _n_act = len(active)
+        active = _combined[:_n_act]
+        standby_list = _combined[_n_act:]
     if not active:
         return f"No accessible models configured for mode '{mode}'. Add provider keys in Orion Studio (http://127.0.0.1:50889)."
 

@@ -278,7 +278,7 @@ REASONING_SYSTEM_PROMPT = (
 )
 
 
-def _call_redteam(prompt: str, mode: str = "intelligence", max_models: int = 5, file_paths=None, timeout: int = 210, system_prompt: str = "") -> str:
+def _call_redteam(prompt: str, mode: str = "intelligence", max_models: int = 5, file_paths=None, timeout: int = 210, system_prompt: str = "", slot_offset: int = 0) -> str:
     if not REDTEAM_MCP.is_file():
         return f"[ERROR] Backend {REDTEAM_MCP} not found."
     args = {"mode": mode, "max_models": max(1, min(int(max_models), 10)), "prompt": prompt}
@@ -298,6 +298,10 @@ def _call_redteam(prompt: str, mode: str = "intelligence", max_models: int = 5, 
         sub_env["ORION_SYSTEM_PROMPT"] = eff_sys
     else:
         sub_env.pop("ORION_SYSTEM_PROMPT", None)
+    if int(slot_offset) > 0:
+        sub_env["ORION_SLOT_OFFSET"] = str(int(slot_offset))
+    else:
+        sub_env.pop("ORION_SLOT_OFFSET", None)
     try:
         proc = subprocess.run([sys.executable, str(REDTEAM_MCP)], input=payload, capture_output=True, text=True, timeout=timeout, env=sub_env)
     except subprocess.TimeoutExpired:
@@ -565,14 +569,14 @@ def tool_scout_swarm_recon(args: dict) -> str:
         ("Scout-3: Boundaries, Contracts & Traps", "Locate implicit assumptions, unchecked inputs, ABI/type boundaries, silent fallbacks, and untested error branches. Cite exact file:line."),
     ]
     jobs = []
-    for lens_name, lens_inst in lenses:
+    for l_idx, (lens_name, lens_inst) in enumerate(lenses):
         prompt = (
             f"ROLE: Fable-5.2 Fast Recon Scout ({lens_name}).\n"
             f"MISSION QUESTION: {question}\n"
             f"FOCUS: {lens_inst}\n"
             "Output dense, high-signal bullet points with exact `file:line` references only. No filler."
         )
-        jobs.append({"prompt": prompt, "mode": scout_mode, "max_models": 3, "file_paths": slices[:2]})
+        jobs.append({"prompt": prompt, "mode": scout_mode, "max_models": 2, "file_paths": slices[:2], "slot_offset": l_idx * 2})
 
     scout_outs = _call_redteam_parallel(jobs, max_workers=3)
 
@@ -723,7 +727,7 @@ def tool_best_of_n_tournament(args: dict) -> str:
     ][:n_cand]
 
     jobs = []
-    for label, strat in strategies:
+    for s_idx, (label, strat) in enumerate(strategies):
         prompt = (
             f"ROLE: Elite Engineer ({label}).\n"
             f"TASK:\n{task}\n"
@@ -733,7 +737,7 @@ def tool_best_of_n_tournament(args: dict) -> str:
             + language + " ... ```."
         )
         # 1 model per candidate slot keeps concurrent burst low (3-4 calls total instead of 6-8)
-        jobs.append({"prompt": prompt, "mode": scout_mode, "max_models": 1, "file_paths": file_paths})
+        jobs.append({"prompt": prompt, "mode": scout_mode, "max_models": 1, "file_paths": file_paths, "slot_offset": s_idx})
 
     cand_outs = _call_redteam_parallel(jobs, max_workers=n_cand)
 

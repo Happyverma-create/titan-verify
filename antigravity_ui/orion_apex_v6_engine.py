@@ -179,7 +179,7 @@ def _record_bandit(models: list, reward: float, domain: str):
         pass
 
 
-def _call_llm(prompt: str, mode: str, max_models: int = 1, system_prompt: str = SYS_RUBRIC, file_paths=None, timeout: int = 210) -> tuple:
+def _call_llm(prompt: str, mode: str, max_models: int = 1, system_prompt: str = SYS_RUBRIC, file_paths=None, timeout: int = 210, slot_offset: int = 0) -> tuple:
     if not REDTEAM_MCP.is_file():
         return f"[ERROR] Backend {REDTEAM_MCP} not found.", [], []
     args = {"mode": mode, "max_models": max(1, min(int(max_models), 10)), "prompt": prompt}
@@ -191,6 +191,10 @@ def _call_llm(prompt: str, mode: str, max_models: int = 1, system_prompt: str = 
     }) + "\n"
     env = dict(os.environ)
     env["ORION_SYSTEM_PROMPT"] = system_prompt
+    if int(slot_offset) > 0:
+        env["ORION_SLOT_OFFSET"] = str(int(slot_offset))
+    else:
+        env.pop("ORION_SLOT_OFFSET", None)
     try:
         proc = subprocess.run([sys.executable, str(REDTEAM_MCP)], input=payload, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
@@ -453,18 +457,18 @@ def tex_cross_eval(
 
     # Round 1: Generate N implementations and M hostile test suites in parallel
     def _gen_cand(item):
-        cid, lens = item
+        c_idx, (cid, lens) = item
         p = (
             f"TASK SPECIFICATION:\n{task}\n\n"
             f"IMPLEMENTATION MANDATE ({cid}): {lens}\n"
             f"INTERFACE CONTRACT: {iface_note}\n"
             f"Output ONE complete, self-contained ```{lang} ... ``` block."
         )
-        txt, models, _ = _call_llm(p, mode=s_mode, max_models=1, system_prompt=SYS_CODEGEN, file_paths=file_paths, timeout=180)
+        txt, models, _ = _call_llm(p, mode=s_mode, max_models=1, system_prompt=SYS_CODEGEN, file_paths=file_paths, timeout=180, slot_offset=c_idx)
         return {"id": cid, "code": _extract_code(txt, lang), "models": models}
 
     def _gen_test(item):
-        tid, lens = item
+        t_idx, (tid, lens) = item
         p = (
             f"TASK SPECIFICATION:\n{task}\n\n"
             f"HOSTILE TEST SUITE MANDATE ({tid}): {lens}\n"
@@ -472,12 +476,12 @@ def tex_cross_eval(
             "STRICT RULES: Use Python stdlib only, deterministic random seed, finish in < 5 seconds, raise AssertionError with clear message on any failure, print `TEX_PASS` at end.\n"
             "Output ONE complete runnable ```python ... ``` block."
         )
-        txt, models, _ = _call_llm(p, mode=s_mode, max_models=1, system_prompt=SYS_TESTGEN, file_paths=file_paths, timeout=180)
+        txt, models, _ = _call_llm(p, mode=s_mode, max_models=1, system_prompt=SYS_TESTGEN, file_paths=file_paths, timeout=180, slot_offset=n_c + t_idx)
         return {"id": tid, "code": _extract_code(txt, "python"), "models": models}
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, n_c + m_t)) as ex:
-        fc = [ex.submit(_gen_cand, it) for it in cand_lenses]
-        ft = [ex.submit(_gen_test, it) for it in test_lenses]
+        fc = [ex.submit(_gen_cand, it) for it in enumerate(cand_lenses)]
+        ft = [ex.submit(_gen_test, it) for it in enumerate(test_lenses)]
         cands = [f.result() for f in fc]
         tests = [f.result() for f in ft]
 
@@ -753,7 +757,7 @@ def rubric_forge_solve(
         ("Draft_C_EdgeHardened", "Skeptical, user-tested design anchored on real failure modes, trade-offs, and constraints."),
     ]
     def _make_draft(item):
-        did, lens = item
+        d_idx, (did, lens) = item
         p = (
             f"OPEN-ENDED REQUEST:\n{prompt}\n"
             + (f"CONTEXT:\n{context}\n" if context else "")
@@ -762,11 +766,11 @@ def rubric_forge_solve(
             + f"DESIGN LENS ({did}): {lens}\n"
             + "Deliver a complete, concrete, high-signal response."
         )
-        txt, models, _ = _call_llm(p, mode=s_mode, max_models=1, system_prompt=SYS_RUBRIC, timeout=160)
+        txt, models, _ = _call_llm(p, mode=s_mode, max_models=1, system_prompt=SYS_RUBRIC, timeout=160, slot_offset=d_idx)
         return {"id": did, "content": txt, "models": models}
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
-        drafts = list(ex.map(_make_draft, draft_lenses))
+        drafts = list(ex.map(_make_draft, enumerate(draft_lenses)))
 
     # Step 3: Multi-Agent List-Wise Rubric Judging (2 verifiers)
     mav = listwise_mav_rank(prompt, drafts, criteria=rubric_txt, num_verifiers=2, mode=c_mode)

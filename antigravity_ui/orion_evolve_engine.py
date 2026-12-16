@@ -149,7 +149,7 @@ def _extract_code_block(text: str, lang: str) -> str:
     return blocks[0].strip()
 
 
-def _call_llm(prompt: str, mode: str, max_models: int = 1, system_prompt: str = ENGINEER_SYS_PROMPT, timeout: int = 210) -> str:
+def _call_llm(prompt: str, mode: str, max_models: int = 1, system_prompt: str = ENGINEER_SYS_PROMPT, timeout: int = 210, slot_offset: int = 0) -> str:
     if not REDTEAM_MCP.is_file():
         return f"[ERROR] Backend {REDTEAM_MCP} not found."
     payload = json.dumps({
@@ -163,6 +163,10 @@ def _call_llm(prompt: str, mode: str, max_models: int = 1, system_prompt: str = 
     }) + "\n"
     env = dict(os.environ)
     env["ORION_SYSTEM_PROMPT"] = system_prompt
+    if int(slot_offset) > 0:
+        env["ORION_SLOT_OFFSET"] = str(int(slot_offset))
+    else:
+        env.pop("ORION_SLOT_OFFSET", None)
     try:
         proc = subprocess.run([sys.executable, str(REDTEAM_MCP)], input=payload, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
@@ -465,7 +469,7 @@ def step_evolution(run_id: str, generations: int = 1, scout_mode: str = "auto", 
                 + f"2. ONE complete, self-contained, immediately compilable ```{arc['language']} ... ``` code block (zero TODOs or ellipses)."
             )
 
-            raw = _call_llm(prompt, mode=use_mode, max_models=1, system_prompt=ENGINEER_SYS_PROMPT, timeout=210)
+            raw = _call_llm(prompt, mode=use_mode, max_models=1, system_prompt=ENGINEER_SYS_PROMPT, timeout=210, slot_offset=(gen - 1 + isl_idx) % 8)
             code = _extract_code_block(raw, arc["language"])
             cid = f"g{gen:02d}_i{isl_idx}"
             if not code:

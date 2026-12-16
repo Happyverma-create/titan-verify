@@ -295,22 +295,42 @@ def _ensure_bandit() -> dict:
 def record_bandit_reward(model_ids: list, reward_0_to_1: float, domain: str = "general"):
     if not model_ids:
         return
+    import fcntl
     r = max(0.0, min(1.0, float(reward_0_to_1)))
-    d = _ensure_bandit()
-    for mid in model_ids:
-        m = d["models"].setdefault(mid, {"trials": 0, "reward_sum": 0.0, "best": 0.0, "domains": {}})
-        m["trials"] += 1
-        m["reward_sum"] = round(m["reward_sum"] + r, 4)
-        m["best"] = round(max(m["best"], r), 4)
-        m["last_seen"] = _utc_now()
-        dom = m["domains"].setdefault(domain or "general", {"trials": 0, "reward_sum": 0.0})
-        dom["trials"] += 1
-        dom["reward_sum"] = round(dom["reward_sum"] + r, 4)
-        d["total_trials"] += 1
-    tmp = BANDIT_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, BANDIT_PATH)
-
+    TITAN_DIR.mkdir(parents=True, exist_ok=True)
+    lock_file = BANDIT_PATH.with_suffix(".lock")
+    auto_sync = False
+    with open(lock_file, "a+", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            d = _ensure_bandit()
+            for mid in model_ids:
+                m = d["models"].setdefault(mid, {"trials": 0, "reward_sum": 0.0, "best": 0.0, "domains": {}})
+                m["trials"] += 1
+                m["reward_sum"] = round(m["reward_sum"] + r, 4)
+                m["best"] = round(max(m["best"], r), 4)
+                m["last_seen"] = _utc_now()
+                dom = m["domains"].setdefault(domain or "general", {"trials": 0, "reward_sum": 0.0})
+                dom["trials"] += 1
+                dom["reward_sum"] = round(dom["reward_sum"] + r, 4)
+                d["total_trials"] += 1
+            tmp = BANDIT_PATH.with_suffix(".tmp")
+            tmp.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, BANDIT_PATH)
+            if d["total_trials"] > 0 and d["total_trials"] % 20 == 0 and not os.environ.get("ORION_NO_AUTO_BANDIT"):
+                auto_sync = True
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    if auto_sync:
+        try:
+            import importlib.util as _ilu
+            _ap = Path(__file__).resolve().parent / "orion_apex_v6_engine.py"
+            if _ap.is_file():
+                _sp = _ilu.spec_from_file_location("orion_apex_v6_engine", str(_ap))
+                _am = _ilu.module_from_spec(_sp); _sp.loader.exec_module(_am)
+                _am.bandit_sync_routing(dry_run=False, min_trials=3)
+        except Exception:
+            pass
 
 def format_bandit_report(domain: str = "", limit: int = 12) -> str:
     d = _ensure_bandit()
@@ -420,7 +440,7 @@ def _query_bug_traps(query: str, domain: str, limit: int = 4) -> str:
 
 # ---------------- TRANSPORT ----------------
 
-def _call_llm(prompt: str, mode: str, max_models: int = 1, system_prompt: str = THINKER_SYS, file_paths=None, timeout: int = 210) -> tuple:
+def _call_llm(prompt: str, mode: str, max_models: int = 1, system_prompt: str = THINKER_SYS, file_paths=None, timeout: int = 210, slot_offset: int = 0) -> tuple:
     if not REDTEAM_MCP.is_file():
         return f"[ERROR] Backend {REDTEAM_MCP} not found.", []
     args = {"mode": mode, "max_models": max(1, min(int(max_models), 10)), "prompt": prompt}
@@ -432,6 +452,10 @@ def _call_llm(prompt: str, mode: str, max_models: int = 1, system_prompt: str = 
     }) + "\n"
     env = dict(os.environ)
     env["ORION_SYSTEM_PROMPT"] = system_prompt
+    if int(slot_offset) > 0:
+        env["ORION_SLOT_OFFSET"] = str(int(slot_offset))
+    else:
+        env.pop("ORION_SLOT_OFFSET", None)
     try:
         proc = subprocess.run([sys.executable, str(REDTEAM_MCP)], input=payload, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
@@ -792,7 +816,7 @@ def mcts_reason(
                 "3. **Critical Invariants & Edge-Case Defenses**\n"
                 "4. **Key Testable Claim** (1 falsifiable statement we can verify in code)"
             )
-            content, models = _call_llm(prompt, mode=use_mode, max_models=1, system_prompt=THINKER_SYS, file_paths=file_paths, timeout=180)
+            content, models = _call_llm(prompt, mode=use_mode, max_models=1, system_prompt=THINKER_SYS, file_paths=file_paths, timeout=180, slot_offset=((it * bf) + idx - 1) % 8)
             return {"id": nid, "op": op, "content": content, "models": models, "mode_used": use_mode}
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=bf) as ex:
