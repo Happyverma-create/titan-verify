@@ -144,6 +144,7 @@ CRITIC_SYSTEM = (
     "as tight bullets citing exact file:line or function names verifiable from the provided input. "
     "Do not invent bugs. If none exist, output exactly: NO_CRITICAL_BUGS"
 )
+CRITIC_SYSTEM = os.environ.get("ORION_SYSTEM_PROMPT") or CRITIC_SYSTEM
 
 
 def _rjson(path: Path, default):

@@ -271,7 +271,14 @@ def _format_mission_brief(mission: dict) -> str:
     return "\n".join(lines)
 
 
-def _call_redteam(prompt: str, mode: str = "intelligence", max_models: int = 5, file_paths=None, timeout: int = 210) -> str:
+REASONING_SYSTEM_PROMPT = (
+    "You are an elite Staff Systems Engineer, Formal Architect, and Tournament Judge inside Orion Intelligence 3.0. "
+    "Follow the exact ROLE, DELIVERABLE, and OUTPUT FORMAT requested in the user prompt with maximum technical precision. "
+    "Do NOT behave like a passive bug-review bot and do NOT output NO_CRITICAL_BUGS unless the user prompt explicitly asks for it."
+)
+
+
+def _call_redteam(prompt: str, mode: str = "intelligence", max_models: int = 5, file_paths=None, timeout: int = 210, system_prompt: str = "") -> str:
     if not REDTEAM_MCP.is_file():
         return f"[ERROR] Backend {REDTEAM_MCP} not found."
     args = {"mode": mode, "max_models": max(1, min(int(max_models), 10)), "prompt": prompt}
@@ -283,8 +290,16 @@ def _call_redteam(prompt: str, mode: str = "intelligence", max_models: int = 5, 
         "method": "tools/call",
         "params": {"name": "run_redteam", "arguments": args},
     }) + "\n"
+    sub_env = dict(os.environ)
+    eff_sys = system_prompt.strip()
+    if not eff_sys and "NO_CRITICAL_BUGS" not in prompt:
+        eff_sys = REASONING_SYSTEM_PROMPT
+    if eff_sys:
+        sub_env["ORION_SYSTEM_PROMPT"] = eff_sys
+    else:
+        sub_env.pop("ORION_SYSTEM_PROMPT", None)
     try:
-        proc = subprocess.run([sys.executable, str(REDTEAM_MCP)], input=payload, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run([sys.executable, str(REDTEAM_MCP)], input=payload, capture_output=True, text=True, timeout=timeout, env=sub_env)
     except subprocess.TimeoutExpired:
         return f"[ERROR] Red-Team backend timed out after {timeout}s."
     except Exception as exc:
@@ -304,7 +319,6 @@ def _call_redteam(prompt: str, mode: str = "intelligence", max_models: int = 5, 
         except Exception:
             continue
     return f"[ERROR] Empty/unparseable backend response. stderr={proc.stderr.strip()[:400]}"
-
 
 def _call_redteam_parallel(jobs: list, max_workers: int = 4) -> list:
     results = [None] * len(jobs)
