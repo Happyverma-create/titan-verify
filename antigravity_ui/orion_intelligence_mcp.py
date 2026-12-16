@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-'''Orion Intelligence 3.0 (V11) — Fable 5.2 x Astra 6.3 Hyper-Reasoning MCP Server.
+'''Orion Intelligence 5.0 (V13 — HYPERION Cognitive Kernel x APEX-EVOLVE x Fable x Astra) — Fable 5.2 x Astra 6.3 Hyper-Reasoning MCP Server.
 
 Architecture:
 - Tiered Model Router (Scout pool for wide parallel recon/candidates vs Commander pool for synthesis/judging)
@@ -431,7 +431,7 @@ def tool_intelligence_status(_args: dict) -> str:
         except Exception:
             pass
     return (
-        "Orion Intelligence 4.0 (V12 — APEX-EVOLVE x Fable 5.2 x Astra 6.3) — READY\n"
+        "Orion Intelligence 5.0 (V13 — HYPERION Cognitive Kernel x APEX-EVOLVE x Fable x Astra) — READY\n"
         f"- Backend: {REDTEAM_MCP} ({'present' if REDTEAM_MCP.is_file() else 'MISSING'})\n"
         f"- Red-Team transport: {rt_head}\n"
         f"- Tiered Router: scout_mode={tiers['scout_mode']} | commander_mode={tiers['commander_mode']} | pools={tiers['pools']}\n"
@@ -1078,6 +1078,94 @@ def tool_evolve_status(args: dict) -> str:
     return ev.format_status(str(args.get("run_id", "")))
 
 
+
+# ORION_HYPERION_V5_FUNCS_START
+def _load_hyperion_mod():
+    import importlib.util
+    hp = Path(__file__).resolve().parent / "orion_hyperion_engine.py"
+    spec = importlib.util.spec_from_file_location("orion_hyperion_engine", str(hp))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def tool_hyperion_solve(args: dict) -> str:
+    hyp = _load_hyperion_mod()
+    return hyp.hyperion_solve(
+        task=str(args.get("task", "")),
+        session_id=str(args.get("session_id", "")),
+        domain=str(args.get("domain", "")),
+        iterations=int(args.get("iterations", 2)),
+        branch_factor=int(args.get("branch_factor", 3)),
+        verify_invariant=bool(args.get("verify_invariant", True)),
+        build_verifier=bool(args.get("build_verifier", False)),
+        target_language=str(args.get("target_language", "python")),
+        file_paths=args.get("file_paths") or [],
+    )
+
+
+def tool_mcts_reason(args: dict) -> str:
+    hyp = _load_hyperion_mod()
+    res = hyp.mcts_reason(
+        session_id=str(args.get("session_id") or f"mcts-{int(time.time())}"),
+        task=str(args.get("task", "")),
+        domain=str(args.get("domain", "general")),
+        iterations=int(args.get("iterations", 2)),
+        branch_factor=int(args.get("branch_factor", 3)),
+        max_depth=int(args.get("max_depth", 3)),
+        file_paths=args.get("file_paths") or [],
+        scout_mode=str(args.get("scout_mode", "auto")),
+        commander_mode=str(args.get("commander_mode", "auto")),
+    )
+    return json.dumps(res, indent=2)
+
+
+def tool_symbolic_check(args: dict) -> str:
+    hyp = _load_hyperion_mod()
+    res = hyp.symbolic_check(
+        claim=str(args.get("claim", "")),
+        context=str(args.get("context", "")),
+        probe_code=str(args.get("probe_code", "")),
+        mode=str(args.get("mode", "auto")),
+        timeout=int(args.get("timeout", 20)),
+    )
+    return json.dumps(res, indent=2)
+
+
+def tool_synth_verifier(args: dict) -> str:
+    hyp = _load_hyperion_mod()
+    res = hyp.synth_verifier(
+        name=str(args.get("name") or f"ver-{int(time.time())}"),
+        task=str(args.get("task", "")),
+        target_language=str(args.get("target_language", "python")),
+        mode=str(args.get("mode", "auto")),
+    )
+    return json.dumps(res, indent=2)
+
+
+def tool_strategy_memory(args: dict) -> str:
+    hyp = _load_hyperion_mod()
+    action = str(args.get("action", "query")).strip().lower()
+    if action == "log":
+        entry = hyp.log_strategy(
+            domain=str(args.get("domain", "general")),
+            pattern=str(args.get("pattern", "")),
+            when_to_use=str(args.get("when_to_use", "")),
+            mechanism=str(args.get("mechanism", "")),
+            tags=args.get("tags") or [],
+        )
+        return "[OK] Saved strategy:\n" + json.dumps(entry, indent=2)
+    items = hyp.query_strategies(str(args.get("query", "")), str(args.get("domain", "")), int(args.get("limit", 8)))
+    return f"Strategy Memory ({len(items)} matched):\n" + "\n".join(
+        f"- [{x.get('domain')}] {x.get('pattern')}: {x.get('mechanism')}" for x in items
+    )
+
+
+def tool_model_bandit(args: dict) -> str:
+    hyp = _load_hyperion_mod()
+    return hyp.format_bandit_report(domain=str(args.get("domain", "")), limit=int(args.get("limit", 12)))
+# ORION_HYPERION_V5_FUNCS_END
+
 TOOLS = [
     {
         "name": "intelligence_status",
@@ -1320,6 +1408,102 @@ TOOLS = [
             "properties": {"run_id": {"type": "string", "default": ""}},
         },
     },
+    # ORION_HYPERION_V5_SCHEMA_START
+    {
+        "name": "hyperion_solve",
+        "description": "HYPERION V5.0 Flagship Meta-Cognitive Solver: classifies any problem, recalls winning strategies & bug traps, runs multi-depth UCB1 MCTS thought-graph search with orthogonal operators + PRM pruning, grounds core invariants via symbolic_check, optionally synthesizes a self-validated verifier, and produces a dialectical synthesis.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string"},
+                "session_id": {"type": "string"},
+                "domain": {"type": "string"},
+                "iterations": {"type": "integer", "default": 2},
+                "branch_factor": {"type": "integer", "default": 3},
+                "verify_invariant": {"type": "boolean", "default": True},
+                "build_verifier": {"type": "boolean", "default": False},
+                "target_language": {"type": "string", "default": "python"},
+                "file_paths": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["task"],
+        },
+    },
+    {
+        "name": "mcts_reason",
+        "description": "Multi-depth UCB1 Monte Carlo Tree Search over structured reasoning states using 6 orthogonal cognitive operators, independent PRM grading, counterexample pruning, and backtracking.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string"},
+                "task": {"type": "string"},
+                "domain": {"type": "string", "default": "general"},
+                "iterations": {"type": "integer", "default": 2},
+                "branch_factor": {"type": "integer", "default": 3},
+                "max_depth": {"type": "integer", "default": 3},
+                "file_paths": {"type": "array", "items": {"type": "string"}},
+                "scout_mode": {"type": "string", "default": "auto"},
+                "commander_mode": {"type": "string", "default": "auto"},
+            },
+            "required": ["task"],
+        },
+    },
+    {
+        "name": "symbolic_check",
+        "description": "Compute-grounded empirical proof & counterexample refutation engine: translates a math/invariant/complexity claim into an executed Python stress & small-N verification script.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "claim": {"type": "string"},
+                "context": {"type": "string"},
+                "probe_code": {"type": "string", "description": "Optional direct Python probe script to run in the sandbox."},
+                "mode": {"type": "string", "default": "auto"},
+                "timeout": {"type": "integer", "default": 20},
+            },
+        },
+    },
+    {
+        "name": "synth_verifier",
+        "description": "Universal Self-Bootstrapping Evaluator Generator: synthesizes an ORION_EVAL_JSON benchmark/verifier script for ANY unseen problem and meta-validates that it rejects broken dummy solutions.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "task": {"type": "string"},
+                "target_language": {"type": "string", "default": "python", "enum": ["python", "cpp", "rust"]},
+                "mode": {"type": "string", "default": "auto"},
+            },
+            "required": ["name", "task"],
+        },
+    },
+    {
+        "name": "strategy_memory",
+        "description": "Query or save transferable winning reasoning patterns in ~/.titan-verify/strategy_memory.json.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["query", "log"], "default": "query"},
+                "query": {"type": "string"},
+                "domain": {"type": "string"},
+                "pattern": {"type": "string"},
+                "when_to_use": {"type": "string"},
+                "mechanism": {"type": "string"},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "limit": {"type": "integer", "default": 8},
+            },
+        },
+    },
+    {
+        "name": "model_bandit",
+        "description": "Inspect the empirical UCB Model Skill Leaderboard tracking which models actually score highest on PRM and symbolic verification.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "domain": {"type": "string", "default": ""},
+                "limit": {"type": "integer", "default": 12},
+            },
+        },
+    },
+    # ORION_HYPERION_V5_SCHEMA_END
 ]
 
 DISPATCH = {
@@ -1339,6 +1523,14 @@ DISPATCH = {
     "evolve_step": tool_evolve_step,
     "evolve_crossover": tool_evolve_crossover,
     "evolve_status": tool_evolve_status,
+    # ORION_HYPERION_V5_DISPATCH_START
+    "hyperion_solve": tool_hyperion_solve,
+    "mcts_reason": tool_mcts_reason,
+    "symbolic_check": tool_symbolic_check,
+    "synth_verifier": tool_synth_verifier,
+    "strategy_memory": tool_strategy_memory,
+    "model_bandit": tool_model_bandit,
+    # ORION_HYPERION_V5_DISPATCH_END
 }
 
 
@@ -1368,7 +1560,7 @@ def main():
                 "result": {
                     "protocolVersion": params.get("protocolVersion") or "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "orion-intelligence", "version": "4.0.0"},
+                    "serverInfo": {"name": "orion-intelligence", "version": "5.0.0"},
                 },
             })
         elif method == "ping":
