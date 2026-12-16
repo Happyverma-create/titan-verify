@@ -466,7 +466,8 @@ def run_symbolic_probe(probe_code: str, timeout: int = 20) -> dict:
         script.write_text(probe_code + "\n", encoding="utf-8")
         t0 = time.perf_counter()
         try:
-            p = subprocess.run([sys.executable, str(script)], cwd=td, capture_output=True, text=True, timeout=timeout)
+            VENV_FORMAL_PY = str(HOME / 'titan-verify/.venv/bin/python') if (HOME / 'titan-verify/.venv/bin/python').is_file() else sys.executable
+            p = subprocess.run([VENV_FORMAL_PY, str(script)], cwd=td, capture_output=True, text=True, timeout=timeout)
             dur = round(time.perf_counter() - t0, 3)
             out = p.stdout.strip()
             err = p.stderr.strip()
@@ -771,7 +772,8 @@ def mcts_reason(
         )
         rival_ctx = f"\nRIVAL HIGH-SCORING BRANCH ({rivals[0]['id']}, score={rivals[0]['prm_score']:.1f}):\n{_trim(rivals[0]['content'], 1800)}\n" if rivals else ""
 
-        def _expand_and_score(idx_op):
+        # ORION_V6_LISTWISE_MCTS: Expand siblings in parallel, then grade side-by-side via List-Wise MAV
+        def _expand_only(idx_op):
             idx, op = idx_op
             nid = f"d{depth}_n{len(tree['nodes']) + idx}"
             use_mode = c_mode if (depth >= 2 or op["id"] in ("cross_fuse", "adversarial_invert")) else s_mode
@@ -791,30 +793,57 @@ def mcts_reason(
                 "4. **Key Testable Claim** (1 falsifiable statement we can verify in code)"
             )
             content, models = _call_llm(prompt, mode=use_mode, max_models=1, system_prompt=THINKER_SYS, file_paths=file_paths, timeout=180)
-            prm = _grade_thought_node(tree["task"], tree["domain"], content, c_mode, file_paths=file_paths)
-            pruned = bool(prm["fatal_flaw"] or prm["score"] < 35.0)
-            record_bandit_reward(models, prm["score"] / 100.0, domain=tree["domain"])
-            return {
-                "id": nid,
+            return {"id": nid, "op": op, "content": content, "models": models, "mode_used": use_mode}
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=bf) as ex:
+            expanded = list(ex.map(_expand_only, enumerate(chosen_ops, 1)))
+
+        lw_map = {}
+        try:
+            import importlib.util as _ilu
+            _ap = Path(__file__).resolve().parent / "orion_apex_v6_engine.py"
+            if _ap.is_file():
+                _sp = _ilu.spec_from_file_location("orion_apex_v6_engine", str(_ap))
+                _amod = _ilu.module_from_spec(_sp); _sp.loader.exec_module(_amod)
+                _mav = _amod.listwise_mav_rank(
+                    tree["task"],
+                    [{"id": x["id"], "content": f"Operator: {x['op']['name']}\n{x['content']}"} for x in expanded],
+                    criteria="Rank side-by-side on mathematical/algorithmic rigor, asymptotic leverage, edge-case defenses, and concrete falsifiable invariants.",
+                    num_verifiers=2,
+                    mode=c_mode,
+                    file_paths=file_paths,
+                )
+                if _mav.get("parsed_verifiers", 0) > 0:
+                    lw_map = {r["id"]: r for r in _mav["ranked"]}
+        except Exception:
+            lw_map = {}
+
+        new_children = []
+        for x in expanded:
+            if x["id"] in lw_map:
+                prm = lw_map[x["id"]]
+            else:
+                prm = _grade_thought_node(tree["task"], tree["domain"], x["content"], c_mode, file_paths=file_paths)
+            pruned = bool(prm.get("fatal_flaw") or float(prm.get("score", 50.0)) < 35.0)
+            record_bandit_reward(x["models"], float(prm.get("score", 50.0)) / 100.0, domain=tree["domain"])
+            new_children.append({
+                "id": x["id"],
                 "parent_id": parent["id"],
                 "depth": depth,
-                "operator": op["id"],
-                "operator_name": op["name"],
-                "content": content,
-                "prm_score": prm["score"],
-                "fatal_flaw": prm["fatal_flaw"],
+                "operator": x["op"]["id"],
+                "operator_name": x["op"]["name"],
+                "content": x["content"],
+                "prm_score": float(prm.get("score", 50.0)),
+                "fatal_flaw": bool(prm.get("fatal_flaw", False)),
                 "pruned": pruned,
-                "critique": prm["critique"],
-                "testable_invariant": prm["testable_invariant"],
+                "critique": str(prm.get("critique", "")),
+                "testable_invariant": str(prm.get("testable_invariant", "")),
                 "visits": 0,
                 "value_sum": 0.0,
                 "children": [],
-                "models": models,
-                "mode_used": use_mode,
-            }
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=bf) as ex:
-            new_children = list(ex.map(_expand_and_score, enumerate(chosen_ops, 1)))
+                "models": x["models"],
+                "mode_used": x["mode_used"],
+            })
 
         for ch in new_children:
             tree["nodes"].append(ch)

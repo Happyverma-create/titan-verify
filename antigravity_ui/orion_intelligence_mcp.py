@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-'''Orion Intelligence 5.0 (V13 — HYPERION Cognitive Kernel x APEX-EVOLVE x Fable x Astra) — Fable 5.2 x Astra 6.3 Hyper-Reasoning MCP Server.
+'''Orion Intelligence 6.0 (V14 — OMNI-APEX: TEX x Z3-CEGIS x Rubric-MAV x HYPERION x APEX-EVOLVE) — Fable 5.2 x Astra 6.3 Hyper-Reasoning MCP Server.
 
 Architecture:
 - Tiered Model Router (Scout pool for wide parallel recon/candidates vs Commander pool for synthesis/judging)
@@ -431,7 +431,7 @@ def tool_intelligence_status(_args: dict) -> str:
         except Exception:
             pass
     return (
-        "Orion Intelligence 5.0 (V13 — HYPERION Cognitive Kernel x APEX-EVOLVE x Fable x Astra) — READY\n"
+        "Orion Intelligence 6.0 (V14 — OMNI-APEX: TEX x Z3-CEGIS x Rubric-MAV x HYPERION x APEX-EVOLVE) — READY\n"
         f"- Backend: {REDTEAM_MCP} ({'present' if REDTEAM_MCP.is_file() else 'MISSING'})\n"
         f"- Red-Team transport: {rt_head}\n"
         f"- Tiered Router: scout_mode={tiers['scout_mode']} | commander_mode={tiers['commander_mode']} | pools={tiers['pools']}\n"
@@ -1166,6 +1166,64 @@ def tool_model_bandit(args: dict) -> str:
     return hyp.format_bandit_report(domain=str(args.get("domain", "")), limit=int(args.get("limit", 12)))
 # ORION_HYPERION_V5_FUNCS_END
 
+
+# ORION_APEX_V6_FUNCS_START
+def _load_apex_v6_mod():
+    import importlib.util
+    ap = Path(__file__).resolve().parent / "orion_apex_v6_engine.py"
+    spec = importlib.util.spec_from_file_location("orion_apex_v6_engine", str(ap))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def tool_tex_cross_eval(args: dict) -> str:
+    ap = _load_apex_v6_mod()
+    return ap.tex_cross_eval(
+        task=str(args.get("task", "")),
+        language=str(args.get("language", "python")),
+        num_candidates=int(args.get("num_candidates", 3)),
+        num_test_suites=int(args.get("num_test_suites", 3)),
+        rounds=int(args.get("rounds", 2)),
+        file_paths=args.get("file_paths") or [],
+        scout_mode=str(args.get("scout_mode", "auto")),
+        commander_mode=str(args.get("commander_mode", "auto")),
+    )
+
+
+def tool_formal_cegis_prove(args: dict) -> str:
+    ap = _load_apex_v6_mod()
+    res = ap.formal_cegis_prove(
+        claim=str(args.get("claim", "")),
+        goal_type=str(args.get("goal_type", "verify_claim")),
+        context=str(args.get("context", "")),
+        probe_code=str(args.get("probe_code", "")),
+        max_iters=int(args.get("max_iters", 4)),
+        mode=str(args.get("mode", "auto")),
+        timeout=int(args.get("timeout", 25)),
+    )
+    return json.dumps(res, indent=2)
+
+
+def tool_rubric_forge_solve(args: dict) -> str:
+    ap = _load_apex_v6_mod()
+    return ap.rubric_forge_solve(
+        prompt=str(args.get("prompt", "")),
+        context=str(args.get("context", "")),
+        force_deep=bool(args.get("force_deep", False)),
+        scout_mode=str(args.get("scout_mode", "auto")),
+        commander_mode=str(args.get("commander_mode", "auto")),
+    )
+
+
+def tool_bandit_sync_routing(args: dict) -> str:
+    ap = _load_apex_v6_mod()
+    return ap.bandit_sync_routing(
+        dry_run=bool(args.get("dry_run", False)),
+        min_trials=int(args.get("min_trials", 2)),
+    )
+# ORION_APEX_V6_FUNCS_END
+
 TOOLS = [
     {
         "name": "intelligence_status",
@@ -1504,6 +1562,68 @@ TOOLS = [
         },
     },
     # ORION_HYPERION_V5_SCHEMA_END
+    # ORION_APEX_V6_SCHEMA_START
+    {
+        "name": "tex_cross_eval",
+        "description": "TEX N x M Execution Cross-Validation for compilers, engines & stateful systems: generates N diverse implementations (Python/C++23) and M hostile test suites, executes the full N x M matrix with discriminative test weighting, runs Round-2 execution-feedback repair, and selects the proven winner via List-Wise MAV.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string"},
+                "language": {"type": "string", "default": "python", "enum": ["python", "cpp"]},
+                "num_candidates": {"type": "integer", "default": 3},
+                "num_test_suites": {"type": "integer", "default": 3},
+                "rounds": {"type": "integer", "default": 2},
+                "file_paths": {"type": "array", "items": {"type": "string"}},
+                "scout_mode": {"type": "string", "default": "auto"},
+                "commander_mode": {"type": "string", "default": "auto"},
+            },
+            "required": ["task"],
+        },
+    },
+    {
+        "name": "formal_cegis_prove",
+        "description": "Z3 SMT + SymPy Counterexample-Guided Inductive Synthesis (CEGIS) for math, theorems, bitvectors, and loop/state invariants: proves over infinite domains (unsat) or refutes with exact Z3 counterexample models (sat), iterating up to max_iters.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "claim": {"type": "string"},
+                "goal_type": {"type": "string", "default": "verify_claim", "enum": ["verify_claim", "prove_theorem", "synthesize_invariant"]},
+                "context": {"type": "string"},
+                "probe_code": {"type": "string", "description": "Optional direct Z3/SymPy Python script to run inside the formal sandbox."},
+                "max_iters": {"type": "integer", "default": 4},
+                "mode": {"type": "string", "default": "auto"},
+                "timeout": {"type": "integer", "default": 25},
+            },
+        },
+    },
+    {
+        "name": "rubric_forge_solve",
+        "description": "Adaptive Open-Ended Solver: zero-overhead fast path for quick Q&A; for complex specs, UX, or unverifiable strategy, synthesizes a context-conditioned weighted rubric (E-GenRM), generates 3 diverse drafts, ranks them side-by-side via 2-verifier List-Wise MAV, and polishes the fused winner.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string"},
+                "context": {"type": "string"},
+                "force_deep": {"type": "boolean", "default": False},
+                "scout_mode": {"type": "string", "default": "auto"},
+                "commander_mode": {"type": "string", "default": "auto"},
+            },
+            "required": ["prompt"],
+        },
+    },
+    {
+        "name": "bandit_sync_routing",
+        "description": "Close the model_bandit.json feedback loop: safely reorder ~/.titan-verify/mode_models.json using empirical UCB scores (keeping backup & exploration slots).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "dry_run": {"type": "boolean", "default": False},
+                "min_trials": {"type": "integer", "default": 2},
+            },
+        },
+    },
+    # ORION_APEX_V6_SCHEMA_END
 ]
 
 DISPATCH = {
@@ -1531,6 +1651,12 @@ DISPATCH = {
     "strategy_memory": tool_strategy_memory,
     "model_bandit": tool_model_bandit,
     # ORION_HYPERION_V5_DISPATCH_END
+    # ORION_APEX_V6_DISPATCH_START
+    "tex_cross_eval": tool_tex_cross_eval,
+    "formal_cegis_prove": tool_formal_cegis_prove,
+    "rubric_forge_solve": tool_rubric_forge_solve,
+    "bandit_sync_routing": tool_bandit_sync_routing,
+    # ORION_APEX_V6_DISPATCH_END
 }
 
 
@@ -1560,7 +1686,7 @@ def main():
                 "result": {
                     "protocolVersion": params.get("protocolVersion") or "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "orion-intelligence", "version": "5.0.0"},
+                    "serverInfo": {"name": "orion-intelligence", "version": "6.0.0"},
                 },
             })
         elif method == "ping":

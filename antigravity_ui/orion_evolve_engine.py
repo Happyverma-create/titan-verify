@@ -501,29 +501,34 @@ def step_evolution(run_id: str, generations: int = 1, scout_mode: str = "auto", 
             if _update_global_best(arc, nd):
                 new_best_flag = True
 
-        # LoongFlow Abductive Reflection (1 fast Commander summary across this generation)
-        by_id = {n["id"]: n for n in arc["nodes"]}
-        delta_lines = []
-        for nd in new_nodes:
-            par = by_id.get(nd.get("parent_id"))
-            ps = par["score"] if par else 0.0
-            delta_lines.append(
-                f"- {nd['id']} ({nd['strategy']}): parent={ps:.1f} -> child={nd['score']:.1f} "
-                f"(valid={nd['valid']}, metrics={nd.get('metrics')}, diag={nd.get('diagnostics', '')[:220]})"
+        # ORION_V6_SELECTIVE_REFLECT: Reflect selectively on new bests, invalid outputs, or island stagnation
+        need_reflect = new_best_flag or any(not n.get("valid") for n in new_nodes) or any(_island_stagnating(arc, i) for i in range(n_islands)) or (gen == 1)
+        refl_clean = ""
+        if need_reflect:
+            by_id = {n["id"]: n for n in arc["nodes"]}
+            delta_lines = []
+            for nd in new_nodes:
+                par = by_id.get(nd.get("parent_id"))
+                ps = par["score"] if par else 0.0
+                delta_lines.append(
+                    f"- {nd['id']} ({nd['strategy']}): parent={ps:.1f} -> child={nd['score']:.1f} "
+                    f"(valid={nd['valid']}, metrics={nd.get('metrics')}, diag={nd.get('diagnostics', '')[:220]})"
+                )
+            refl_prompt = (
+                f"Generation {gen} results for task:\n{arc['task'][:800]}\n\n"
+                + "\n".join(delta_lines)
+                + "\n\nExtract 2-3 ultra-concise bullet points (<=25 words each): "
+                "WHAT_WORKED, WHAT_FAILED, and NEXT_HIGHEST_LEVERAGE_UPGRADE."
             )
-        refl_prompt = (
-            f"Generation {gen} results for task:\n{arc['task'][:800]}\n\n"
-            + "\n".join(delta_lines)
-            + "\n\nExtract 2-3 ultra-concise bullet points (<=25 words each): "
-            "WHAT_WORKED, WHAT_FAILED, and NEXT_HIGHEST_LEVERAGE_UPGRADE."
-        )
-        refl_raw = _call_llm(refl_prompt, mode=c_mode, max_models=1, system_prompt=REFLECTOR_SYS_PROMPT, timeout=90)
-        refl_clean = "\n".join(
-            ln.strip() for ln in refl_raw.splitlines()
-            if ln.strip() and not ln.startswith("Red-Team completed") and not ln.startswith("### ")
-        )[:600]
-        if refl_clean and not refl_clean.startswith("[ERROR]"):
-            arc.setdefault("reflections", []).append(f"Gen {gen}: {refl_clean}")
+            refl_raw = _call_llm(refl_prompt, mode=c_mode, max_models=1, system_prompt=REFLECTOR_SYS_PROMPT, timeout=90)
+            refl_clean = "\n".join(
+                ln.strip() for ln in refl_raw.splitlines()
+                if ln.strip() and not ln.startswith("Red-Team completed") and not ln.startswith("### ")
+            )[:600]
+            if refl_clean and not refl_clean.startswith("[ERROR]"):
+                arc.setdefault("reflections", []).append(f"Gen {gen}: {refl_clean}")
+        else:
+            refl_clean = "(skipped selective reflection — steady valid climb)"
 
         save_archive(arc)
         gen_summaries.append({
