@@ -1627,7 +1627,46 @@ TOOLS = [
             },
         },
     },
-    # ORION_APEX_V6_SCHEMA_END
+    # ORION_APEX_V6_SCHEMA_END,
+    {
+        "name": "forge_index_repo",
+        "description": "Index a large multi-file codebase locally into a compact symbol & dependency map (Python/C++/Rust/TS/JS/Go/Zig).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo_path": {"type": "string", "description": "Root directory of the codebase."},
+                "max_files": {"type": "integer", "default": 160}
+            },
+            "required": ["repo_path"]
+        }
+    },
+    {
+        "name": "forge_apply_and_verify",
+        "description": "Transactionally apply coordinated multi-file <<<FILE:>>> or <<<EDIT:>>> patches in an isolated sandbox, run build/test verify_cmd, and commit back ONLY if exit code == 0.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo_path": {"type": "string"},
+                "patch_text": {"type": "string"},
+                "verify_cmd": {"type": "string"},
+                "timeout": {"type": "integer", "default": 180},
+                "commit_on_pass": {"type": "boolean", "default": True}
+            },
+            "required": ["repo_path", "patch_text", "verify_cmd"]
+        }
+    },
+    {
+        "name": "evolve_forget_epoch",
+        "description": "Trigger PHOENIX-FORGE Epochal Forgetting: snapshot old epoch, wipe stale history/scratchpad, keep ONLY verified BEST file, and start a fresh bold-rewrite epoch.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string"},
+                "reason": {"type": "string", "default": "manual_break_plateau"}
+            },
+            "required": ["run_id"]
+        }
+    }
 ]
 
 DISPATCH = {
@@ -1690,7 +1729,7 @@ def main():
                 "result": {
                     "protocolVersion": params.get("protocolVersion") or "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "orion-intelligence", "version": "6.0.0"},
+                    "serverInfo": {"name": "orion-intelligence", "version": "8.0.0"},
                 },
             })
         elif method == "ping":
