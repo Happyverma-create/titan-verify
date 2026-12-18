@@ -1669,6 +1669,110 @@ TOOLS = [
     }
 ]
 
+# === ORION V9.0 METACOG-PRIME / V8.0 FORGE HANDLERS ===
+import json as _orion_json, sys as _orion_sys
+from pathlib import Path as _OrionPath
+
+def _orion_v9_ensure_path():
+    _d = str(_OrionPath(__file__).resolve().parent)
+    if _d not in _orion_sys.path:
+        _orion_sys.path.insert(0, _d)
+
+def _orion_h_metacog_plan(a):
+    _orion_v9_ensure_path()
+    import orion_metacog_engine as _mc
+    return _orion_json.dumps(_mc.assess_and_plan_thinking(a['task'], a.get('context_summary', '')), indent=2)
+
+def _orion_h_metacog_verify_sandbox(a):
+    _orion_v9_ensure_path()
+    import orion_metacog_engine as _mc
+    return _orion_json.dumps(_mc.adversarial_verify_artifact(
+        a['code'], language=a.get('language', 'python'),
+        test_harness=a.get('test_harness', ''), reference_code=a.get('reference_code', ''),
+        diff_inputs=a.get('diff_inputs') or [], sanitize=bool(a.get('sanitize', True)),
+    ), indent=2)
+
+def _orion_h_metacog_dialectic_solve(a):
+    _orion_v9_ensure_path()
+    import orion_metacog_engine as _mc
+    return _orion_json.dumps(_mc.dialectic_self_interrogate(
+        a['task'], draft_code=a.get('draft_code', ''), language=a.get('language', 'python'),
+        test_harness=a.get('test_harness', ''), reference_code=a.get('reference_code', ''),
+        diff_inputs=a.get('diff_inputs') or [], max_rounds=int(a.get('max_rounds', 3)),
+        mode=a.get('mode', 'auto'),
+    ), indent=2)
+
+def _orion_h_metacog_discipline_memory(a):
+    _orion_v9_ensure_path()
+    import orion_metacog_engine as _mc
+    if a.get('action') == 'record':
+        return _orion_json.dumps(_mc.record_discipline_lesson(
+            a.get('domain', 'general'), a.get('bug_class', 'invariant'),
+            a.get('invariant_rule', ''), a.get('pattern_used', ''), bool(a.get('passed', True)),
+        ), indent=2)
+    return _orion_json.dumps(_mc.query_discipline_memory(a.get('domain', 'general'), a.get('task', '')), indent=2)
+
+def _orion_h_forge_index_repo(a):
+    _orion_v9_ensure_path()
+    import orion_system_forge as _sf
+    return _sf.format_repo_map(_sf.index_repository(a['repo_path'], max_files=int(a.get('max_files', 160))))
+
+def _orion_h_forge_apply_and_verify(a):
+    _orion_v9_ensure_path()
+    import orion_system_forge as _sf
+    return _orion_json.dumps(_sf.transactional_apply_and_verify(
+        a['repo_path'], a['patch_text'], a['verify_cmd'],
+        timeout=int(a.get('timeout', 180)), commit_on_pass=bool(a.get('commit_on_pass', True)),
+    ), indent=2)
+
+def _orion_h_evolve_forget_epoch(a):
+    _orion_v9_ensure_path()
+    import orion_evolve_engine as _ev
+    return _orion_json.dumps(_ev.forget_epoch(a['run_id'], reason=str(a.get('reason', 'manual_break_plateau'))), indent=2)
+
+TOOLS.extend([{'name': 'metacog_plan',
+  'description': 'Adaptive Thinking Depth & Discipline Planner (Tiers 0-3): classifies task complexity/domain, selects '
+                 'optimal thinking pattern, 6-axis audit checklist, and relevant distilled discipline rules.',
+  'inputSchema': {'type': 'object',
+                  'properties': {'task': {'type': 'string'}, 'context_summary': {'type': 'string', 'default': ''}},
+                  'required': ['task']}},
+ {'name': 'metacog_verify_sandbox',
+  'description': 'Executable Proof Gate: runs dual C++ Release (-O3) + Sanitizer (ASan/UBSan or _GLIBCXX_DEBUG) '
+                 'builds, Python test harnesses, and differential oracle comparisons against brute-force references.',
+  'inputSchema': {'type': 'object',
+                  'properties': {'code': {'type': 'string'},
+                                 'language': {'type': 'string', 'default': 'python'},
+                                 'test_harness': {'type': 'string', 'default': ''},
+                                 'reference_code': {'type': 'string', 'default': ''},
+                                 'diff_inputs': {'type': 'array', 'items': {'type': 'string'}, 'default': []},
+                                 'sanitize': {'type': 'boolean', 'default': True}},
+                  'required': ['code']}},
+ {'name': 'metacog_dialectic_solve',
+  'description': 'Recursive Socratic Self-Interrogation Loop: Thesis -> 6-Axis Hostile Audit -> Executable '
+                 'Sanitizer/Oracle Proof Gate -> Clean-Slate Synthesis until verified bug-free and optimal.',
+  'inputSchema': {'type': 'object',
+                  'properties': {'task': {'type': 'string'},
+                                 'draft_code': {'type': 'string', 'default': ''},
+                                 'language': {'type': 'string', 'default': 'python'},
+                                 'test_harness': {'type': 'string', 'default': ''},
+                                 'reference_code': {'type': 'string', 'default': ''},
+                                 'diff_inputs': {'type': 'array', 'items': {'type': 'string'}, 'default': []},
+                                 'max_rounds': {'type': 'integer', 'default': 3},
+                                 'mode': {'type': 'string', 'default': 'auto'}},
+                  'required': ['task']}},
+ {'name': 'metacog_discipline_memory',
+  'description': 'Query or record distilled, context-free engineering invariants and thinking-pattern win rates in '
+                 '~/.titan-verify/discipline_memory.json.',
+  'inputSchema': {'type': 'object',
+                  'properties': {'action': {'type': 'string', 'enum': ['query', 'record'], 'default': 'query'},
+                                 'domain': {'type': 'string', 'default': 'general'},
+                                 'task': {'type': 'string', 'default': ''},
+                                 'bug_class': {'type': 'string', 'default': ''},
+                                 'invariant_rule': {'type': 'string', 'default': ''},
+                                 'pattern_used': {'type': 'string', 'default': ''},
+                                 'passed': {'type': 'boolean', 'default': True}},
+                  'required': ['action']}}])
+
 DISPATCH = {
     "intelligence_status": tool_intelligence_status,
     "persistent_mission": tool_persistent_mission,
@@ -1701,6 +1805,7 @@ DISPATCH = {
     "bandit_sync_routing": tool_bandit_sync_routing,
     # ORION_APEX_V6_DISPATCH_END
 }
+DISPATCH.update({"metacog_plan": _orion_h_metacog_plan, "metacog_verify_sandbox": _orion_h_metacog_verify_sandbox, "metacog_dialectic_solve": _orion_h_metacog_dialectic_solve, "metacog_discipline_memory": _orion_h_metacog_discipline_memory})
 
 
 def _send(obj: dict):
@@ -1729,7 +1834,7 @@ def main():
                 "result": {
                     "protocolVersion": params.get("protocolVersion") or "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "orion-intelligence", "version": "8.0.0"},
+                    "serverInfo": {"name": "orion-intelligence", "version": "9.0.0"},
                 },
             })
         elif method == "ping":
