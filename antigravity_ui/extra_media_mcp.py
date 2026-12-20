@@ -1,7 +1,14 @@
-import tempfile
 #!/usr/bin/env python3
-import json, subprocess, sys, urllib.parse, urllib.request
+import json
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
 from pathlib import Path
+from typing import Any
+
+from orion_http import open_http
 
 OUT_DIR = Path(tempfile.gettempdir()) / "titan_media_out"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -65,7 +72,7 @@ def esc_xml(s: str) -> str:
         .replace('"', "&quot;")
     )
 
-def render_card(args: dict) -> str:
+def render_card(args: dict[str, Any]) -> str:
     title = args["title"]
     subtitle = args.get("subtitle", "")
     bg = args.get("bg_color", "#0f172a")
@@ -87,7 +94,7 @@ def render_card(args: dict) -> str:
     r = subprocess.run(["ffmpeg", "-y", "-i", str(svg_path), str(out)], capture_output=True, text=True)
     return f"Saved local card to {out}" if (r.returncode == 0 and out.is_file()) else f"Saved SVG to {svg_path}"
 
-def render_clip(args: dict) -> str:
+def render_clip(args: dict[str, Any]) -> str:
     text = args["text"]
     dur = max(0.5, min(30.0, float(args.get("duration", 4.0))))
     w = int(args.get("width", 1280))
@@ -105,7 +112,7 @@ def render_clip(args: dict) -> str:
     r = subprocess.run(cmd, capture_output=True, text=True)
     return f"Rendered local video clip to {out}" if (r.returncode == 0 and out.is_file()) else f"ffmpeg clip error: {r.stderr[-400:]}"
 
-def pollinations_draft(args: dict) -> str:
+def pollinations_draft(args: dict[str, Any]) -> str:
     prompt = urllib.parse.quote(args["prompt"])
     w = int(args.get("width", 768))
     h = int(args.get("height", 768))
@@ -115,7 +122,7 @@ def pollinations_draft(args: dict) -> str:
     url = f"https://image.pollinations.ai/prompt/{prompt}?width={w}&height={h}&seed={seed}&nologo=true"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with open_http(req, timeout=30) as resp:
             data = resp.read()
         if len(data) < 512:
             return f"Pollinations returned small response ({len(data)} bytes)"
@@ -124,7 +131,7 @@ def pollinations_draft(args: dict) -> str:
     except Exception as exc:
         return f"Pollinations draft error: {exc}"
 
-def dispatch(name: str, args: dict) -> str:
+def dispatch(name: str, args: dict[str, Any]) -> str:
     if name == "render_local_card":
         return render_card(args)
     if name == "render_local_video_clip":
@@ -133,6 +140,7 @@ def dispatch(name: str, args: dict) -> str:
         return pollinations_draft(args)
     return f"Unknown tool: {name}"
 
+res: dict[str, Any]
 for line in sys.stdin:
     line = line.strip()
     if not line:

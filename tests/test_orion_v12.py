@@ -510,3 +510,20 @@ def test_rate_and_counter_boundaries() -> None:
         for val in (lo - 1, hi + 1):
             with pytest.raises(ValueError):
                 b.Ledger("balanced", {key: val})
+
+
+def test_http_endpoints_and_redirects_stay_on_origin() -> None:
+    import io
+    from http.client import HTTPMessage
+    from urllib.request import Request
+
+    http = mod("http")
+    for target in ("file:///not-an-endpoint", "https://user@host.invalid/", "ftp://files.invalid/"):
+        with pytest.raises(ValueError):
+            http.open_http(target, timeout=1)
+    req = Request("https://example.invalid/start", headers={"Authorization": "fixture"})
+    redirect = http.SameOrigin().redirect_request
+    assert redirect(req, io.BytesIO(), 302, "", HTTPMessage(), "https://example.invalid:443/next")
+    for url in ("http://example.invalid/", "https://other.invalid/", "https://example.invalid:444/"):
+        with pytest.raises(ValueError):
+            redirect(req, io.BytesIO(), 302, "", HTTPMessage(), url)

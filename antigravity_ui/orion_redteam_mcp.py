@@ -21,6 +21,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 import orion_adaptive as adaptive
 import orion_budget as budget
 import orion_runtime as runtime
+from orion_http import open_http
 from orion_runtime import routing
 
 Pair = routing.Pair
@@ -443,7 +444,7 @@ def call_model(
     else:
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as response:
+            with open_http(req, timeout=timeout) as response:
                 data = json.loads(response.read())
         except urllib.error.HTTPError as exc:
             raise RuntimeError(f"HTTP {exc.code}") from exc

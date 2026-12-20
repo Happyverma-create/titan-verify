@@ -63,18 +63,19 @@ def main() -> None:
         original = b'{"intelligence":{"active_10":["custom/existing"],"primary":"custom/existing"}}'
         modes.write_bytes(original)
         rules = home / ".gemini/GEMINI.md"
-        rules.write_text("Preserve my rules.\n", encoding="utf-8")
+        custom = "Preserve my rules.\n- **Execution Mode:** This line belongs to the user.\n"
+        rules.write_text(custom, encoding="utf-8")
         with serve(bridge.ModeHandler) as port, serve(studio.StudioHandler) as ui:
             studio.BRIDGE_URL = f"http://127.0.0.1:{port}/mode"
             mode = {"mode": "intelligence", "effort": "max", "auto": False}
             request(port, "/mode", mode, origin="https://example.invalid", code=403)
             request(ui, "/api/state", origin="https://example.invalid", code=403)
-            assert rules.read_text(encoding="utf-8") == "Preserve my rules.\n"
+            assert rules.read_text(encoding="utf-8") == custom
             assert request(port, "/mode", mode, origin="vscode-file://vscode-app")["at"] == "@intelligence"
             assert request(port, "/mode")["effort"] == "max"
             assert request(port, "/mode", mode)["mode"] == "intelligence"
             content = rules.read_text(encoding="utf-8")
-            assert "Preserve my rules." in content and content.count("<!-- TITAN_UI_MODE_START -->") == 1
+            assert content.startswith(custom) and content.count("<!-- TITAN_UI_MODE_START -->") == 1
             state = request(ui, "/api/state")
             assert state["system"]["plugin_installed"] and state["system"]["bridge_active"]
             assert "orion-intelligence" in state["system"]["mcp_servers"]

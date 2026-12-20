@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
+import contextlib
 import json
 import re
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 HOST, PORT = "127.0.0.1", 50888
@@ -46,7 +48,7 @@ ALLOWED_MODES = {
 ALLOWED_EFFORTS = {"low", "medium", "high", "max"}
 
 
-def read_state():
+def read_state() -> dict[str, Any]:
     if STATE_FILE.is_file():
         try:
             d = json.loads(STATE_FILE.read_text(encoding="utf-8"))
@@ -59,7 +61,7 @@ def read_state():
 
 
 
-def sync_gemini_rules(mode):
+def sync_gemini_rules(mode: str) -> None:
     targets = [Path.home() / ".gemini" / "GEMINI.md"]
     alt = Path.home() / ".gemini" / "antigravity" / "GEMINI.md"
     if alt.is_file():
@@ -111,11 +113,17 @@ def sync_gemini_rules(mode):
             pass
     em_info = read_exec_mode()
     exec_line = f"- **Execution Mode:** {em_info['label']} (`{em_info['exec_mode']}`) — {em_info['rule']}\n"
+    # Render inside the marked section only. Preserve custom rules with similar headings.
+    review_line = (
+        f'- **Red-Team Grounding:** For authorized external review, use run_redteam with mode="{mode}" '
+        'and only approved file paths. Respect local-only instructions and provider budgets.\n'
+        if mode in ("intelligence", "titan-max") else ""
+    )
     block = (
         f"{RULE_START}\n"
         f"## Active UI Mode Override\n"
         f"{active_line}\n"
-        f"{exec_line}"
+        f"{exec_line}{review_line}"
         f"- **Reasoning Protocol:** {info['reasoning_rule']}\n"
         f"- **Media & Video Protocol:** {info['media_rule']}\n"
         f"{routing_line}"
@@ -133,7 +141,7 @@ def sync_gemini_rules(mode):
         tmp.replace(path)
 
 
-def write_state(mode, effort, auto_mode):
+def write_state(mode: str, effort: str, auto_mode: bool) -> dict[str, Any]:
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "mode": mode,
@@ -154,7 +162,6 @@ def write_state(mode, effort, auto_mode):
 
 
 # ORION_EXEC_MODE_START
-import re as _orion_re
 
 EXEC_MODES = {
     "default": {
@@ -193,7 +200,7 @@ EXEC_MODES = {
 EXEC_MODE_FILE = Path.home() / ".titan-verify" / "execution_mode.json"
 
 
-def read_exec_mode() -> dict:
+def read_exec_mode() -> dict[str, Any]:
     cur = "default"
     if EXEC_MODE_FILE.is_file():
         try:
@@ -206,30 +213,12 @@ def read_exec_mode() -> dict:
     return {"exec_mode": cur, "label": info["label"], "desc": info["desc"], "rule": info["rule"]}
 
 
-def inject_exec_mode_into_gemini():
-    gp = Path.home() / ".gemini" / "GEMINI.md"
-    if not gp.is_file():
-        return
-    em = read_exec_mode()
-    line = f"- **Execution Mode:** {em['label']} (`{em['exec_mode']}`) — {em['rule']}\n"
-    txt = gp.read_text(encoding="utf-8")
-    txt = _orion_re.sub(r"^- \*\*Execution Mode:\*\*.*\n?", "", txt, flags=_orion_re.MULTILINE)
-    if "<!-- TITAN_UI_MODE_END -->" in txt:
-        txt = txt.replace("<!-- TITAN_UI_MODE_END -->", line + "<!-- TITAN_UI_MODE_END -->", 1)
-    else:
-        txt = txt.rstrip() + "\n" + line
-    gp.write_text(txt, encoding="utf-8")
-
-
-def write_exec_mode(exec_mode: str) -> dict:
+def write_exec_mode(exec_mode: str) -> dict[str, Any]:
     em = exec_mode if exec_mode in EXEC_MODES else "default"
     EXEC_MODE_FILE.parent.mkdir(parents=True, exist_ok=True)
     EXEC_MODE_FILE.write_text(json.dumps({"exec_mode": em}, indent=2) + "\n", encoding="utf-8")
-    try:
+    with contextlib.suppress(Exception):
         sync_gemini_rules(read_state().get("mode", "titan-max"))
-    except Exception:
-        pass
-    inject_exec_mode_into_gemini()
     return read_exec_mode()
 # ORION_EXEC_MODE_END
 
@@ -238,26 +227,30 @@ class ReusableServer(ThreadingHTTPServer):
 
 
 class ModeHandler(BaseHTTPRequestHandler):
-    def _allow_client(self):
+    server: ThreadingHTTPServer
+
+    def _allow_client(self) -> bool:
         local = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
-        if self.headers.get("Host") not in local:
+        host = self.headers.get("Host", "")
+        if host not in local:
             return False
         origin = self.headers.get("Origin")
         if origin is None:
             # Block cross-site image requests to the legacy mode sync endpoint.
             return self.headers.get("Sec-Fetch-Site") != "cross-site"
         return origin in {"vscode-file://vscode-app", "http://127.0.0.1:50889", "http://localhost:50889",
-                          "http://" + self.headers.get("Host")}
+                          "http://" + host}
 
-    def _cors(self):
-        if self._allow_client() and self.headers.get("Origin"):
-            self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin"))
+    def _cors(self) -> None:
+        origin = self.headers.get("Origin")
+        if self._allow_client() and origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Access-Control-Allow-Private-Network", "true")
 
-    def _send_json(self, code, obj):
+    def _send_json(self, code: int, obj: dict[str, Any]) -> None:
         body = json.dumps(obj).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -266,12 +259,12 @@ class ModeHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_OPTIONS(self):
+    def do_OPTIONS(self) -> None:
         if not self._allow_client():
             return self._send_json(403, {"error": "Use the local client"})
         self._send_json(200, {"ok": True})
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         if not self._allow_client():
             return self._send_json(403, {"error": "Use the local client"})
         u = urlparse(self.path)
@@ -321,7 +314,7 @@ class ModeHandler(BaseHTTPRequestHandler):
             return
         self._send_json(404, {"error": "not found"})
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         if not self._allow_client():
             return self._send_json(403, {"error": "Use the local client"})
         if self.path == "/execution-mode":
@@ -384,60 +377,8 @@ class ModeHandler(BaseHTTPRequestHandler):
         print(f"[bridge] POST /mode -> mode={mode} ({tier}) effort={effort} auto={auto_m}", flush=True)
         self._send_json(200, res)
 
-    def log_message(self, *args):
+    def log_message(self, *args: object) -> None:
         return
-
-
-
-# ORION_EXEC_WRAP_START
-if "sync_gemini_rules" in globals():
-    _orion_orig_sync = sync_gemini_rules
-    def sync_gemini_rules(*args, **kwargs):
-        res = _orion_orig_sync(*args, **kwargs)
-        try:
-            inject_exec_mode_into_gemini()
-        except Exception:
-            pass
-        return res
-# ORION_EXEC_WRAP_END
-
-
-# ORION_RT_RULE_START
-def inject_redteam_rule_into_gemini():
-    gp = Path.home() / ".gemini" / "GEMINI.md"
-    if not gp.is_file():
-        return
-    mode = "intelligence"
-    try:
-        mode = read_state().get("mode", "intelligence")
-    except Exception:
-        pass
-    line = (
-        f"- **Red-Team Grounding:** In `@intelligence`/`@titan-max`, invoke `run_redteam` with "
-        f"`mode=\"{mode}\"`, `max_models=10`, and `file_paths=[...]` containing the real source files "
-        f"(never send an architecture summary alone).\n"
-    )
-    txt = gp.read_text(encoding="utf-8")
-    txt = re.sub(r"^- \*\*Red-Team Grounding:\*\*.*\n?", "", txt, flags=re.MULTILINE)
-    if "<!-- TITAN_UI_MODE_END -->" in txt:
-        txt = txt.replace("<!-- TITAN_UI_MODE_END -->", line + "<!-- TITAN_UI_MODE_END -->", 1)
-    else:
-        txt = txt.rstrip() + "\n" + line
-    gp.write_text(txt, encoding="utf-8")
-
-if "sync_gemini_rules" in globals():
-    _orion_prev_sync_rt = sync_gemini_rules
-    def sync_gemini_rules(*args, **kwargs):
-        res = _orion_prev_sync_rt(*args, **kwargs)
-        try:
-            inject_redteam_rule_into_gemini()
-        except Exception:
-            pass
-        return res
-# ORION_RT_RULE_END
-
-
-
 
 
 
@@ -448,7 +389,7 @@ _CC_EXEC_ALIAS = {
     'auto': 'auto', 'autonomous': 'auto',
     'bypasspermissions': 'bypassPermissions', 'bypass_permissions': 'bypassPermissions', 'bypass permissions': 'bypassPermissions', 'turbo': 'bypassPermissions',
 }
-def _norm_cc_exec_mode(val):
+def _norm_cc_exec_mode(val: object) -> str:
     k = str(val or 'acceptEdits').strip()
     return _CC_EXEC_ALIAS.get(k.lower(), 'acceptEdits')
 # ORION_CC_EXEC_NORM_END

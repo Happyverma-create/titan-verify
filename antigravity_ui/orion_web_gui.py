@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """Orion 12.0.0 Web Setup Studio: 70+ providers, key manager, Top-10 model picker per mode, and 1-click installer."""
 import base64
+import contextlib
 import json
 import os
-import sys
 import re
 import shutil
 import stat
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
+
+from orion_http import open_http
 
 HOST, PORT = "127.0.0.1", 50889
 HOME = Path.home()
@@ -115,7 +119,7 @@ PROVIDER_MAP = {p["id"]: p for p in PROVIDERS}
 CUSTOM_PROVIDERS_FILE = TITAN_DIR / "custom_providers.json"
 
 
-def load_custom_providers() -> list:
+def load_custom_providers() -> list[dict[str, Any]]:
     if not CUSTOM_PROVIDERS_FILE.is_file():
         return []
     try:
@@ -125,14 +129,14 @@ def load_custom_providers() -> list:
         return []
 
 
-def save_custom_providers(items: list):
+def save_custom_providers(items: list[dict[str, Any]]) -> None:
     ensure_dirs()
     tmp = CUSTOM_PROVIDERS_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(items, indent=2) + "\n", encoding="utf-8")
     tmp.replace(CUSTOM_PROVIDERS_FILE)
 
 
-def get_all_providers() -> list:
+def get_all_providers() -> list[dict[str, Any]]:
     custom = load_custom_providers()
     all_p = list(PROVIDERS) + custom
     PROVIDER_MAP.clear()
@@ -253,7 +257,7 @@ def get_bettergravity_dir() -> Path:
         return HOME / "Library/Application Support/BetterGravity"
     return (Path(os.environ.get("APPDATA") or (HOME / "AppData/Roaming")) / "BetterGravity") if os.name == "nt" else (HOME / ".config/BetterGravity")
 
-def detect_kaggle_config() -> dict:
+def detect_kaggle_config() -> dict[str, Any]:
     tok = (os.environ.get("KAGGLE_API_TOKEN") or "").strip()
     if tok and "YOUR_" not in tok:
         return {"configured": True, "mode": "token", "token": tok, "masked": mask_key(tok), "source": "process.env"}
@@ -284,7 +288,7 @@ def detect_kaggle_config() -> dict:
         return {"configured": True, "mode": "legacy", "username": kv["KAGGLE_USERNAME"], "key": kv["KAGGLE_KEY"], "masked": f"{kv['KAGGLE_USERNAME']} ({mask_key(kv['KAGGLE_KEY'])})", "source": origin}
     return {"configured": False, "mode": "", "masked": "", "source": ""}
 
-def parse_kaggle_input(raw_token: str, username: str = "") -> dict:
+def parse_kaggle_input(raw_token: str, username: str = "") -> dict[str, Any]:
     raw, user = (raw_token or "").strip(), (username or "").strip()
     if raw.startswith("{"):
         try:
@@ -301,20 +305,20 @@ def parse_kaggle_input(raw_token: str, username: str = "") -> dict:
         return {"mode": "legacy", "username": user, "key": raw}
     return {"mode": "token", "token": raw} if raw else {}
 
-def verify_kaggle_credentials(cred: dict) -> dict:
+def verify_kaggle_credentials(cred: dict[str, Any]) -> dict[str, Any]:
     if not cred:
         return {"ok": False, "message": "Paste a Kaggle token (KGAT_...) or upload/paste kaggle.json."}
     hdrs = {"User-Agent": "Orion-V9-Studio/1.0"}
     hdrs["Authorization"] = f"Bearer {cred['token']}" if cred["mode"] == "token" else "Basic " + base64.b64encode(f"{cred['username']}:{cred['key']}".encode()).decode("ascii")
     try:
-        with urllib.request.urlopen(urllib.request.Request("https://www.kaggle.com/api/v1/datasets/list?page=1&pageSize=1", headers=hdrs), timeout=10) as r:
+        with open_http(urllib.request.Request("https://www.kaggle.com/api/v1/datasets/list?page=1&pageSize=1", headers=hdrs), timeout=10) as r:
             return {"ok": 200 <= r.getcode() < 300, "message": f"Kaggle API verified (HTTP {r.getcode()})"}
     except urllib.error.HTTPError as e:
         return {"ok": False, "message": f"Kaggle rejected credentials (HTTP {e.code}) — check your token or kaggle.json."}
     except Exception as exc:
         return {"ok": False, "message": f"Kaggle error: {exc}"}
 
-def save_kaggle_credentials(cred: dict):
+def save_kaggle_credentials(cred: dict[str, Any]) -> None:
     KAGGLE_DIR.mkdir(parents=True, exist_ok=True)
     if cred["mode"] == "token":
         secure_write(KAGGLE_TOKEN_FILE, cred["token"] + "\n")
@@ -331,7 +335,7 @@ def install_claude_plugin_local() -> str:
         raise RuntimeError(result.stderr.strip())
     return f"Installed Claude Code UI plugin to {get_bettergravity_dir()}. Restart Antigravity."
 
-def restart_bridge_cross_platform() -> tuple:
+def restart_bridge_cross_platform() -> tuple[bool, str]:
     br = REPO_DIR / "antigravity_ui/titan_mode_bridge.py"
     if os.name == "nt":
         pyw = Path(sys.executable).with_name("pythonw.exe")
@@ -340,7 +344,7 @@ def restart_bridge_cross_platform() -> tuple:
         startup.mkdir(parents=True, exist_ok=True)
         (startup / "orion-mode-bridge.vbs").write_text(f'CreateObject("WScript.Shell").Run """{py}"" -u ""{br}""", 0, False\n', encoding="utf-8")
         try:
-            urllib.request.urlopen(BRIDGE_URL, timeout=1)
+            open_http(BRIDGE_URL, timeout=1)
         except Exception:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
             subprocess.Popen([py, "-u", str(br)], creationflags=flags, close_fds=True)
@@ -362,7 +366,7 @@ ULTRA_BANNER_FILE = TITAN_DIR / "ultra_banner.json"
 PFP_EXT_MAP = {"image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
 
 
-def find_pfp_file() -> Path:
+def find_pfp_file() -> Path | None:
     for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
         p = TITAN_DIR / f"ultra_pfp{ext}"
         if p.is_file():
@@ -382,11 +386,11 @@ BANNER_THEMES = {
 }
 
 
-def get_banner_theme(theme_id: str) -> dict:
+def get_banner_theme(theme_id: str) -> dict[str, Any]:
     return BANNER_THEMES.get(theme_id or "default", BANNER_THEMES["default"])
 
 
-def read_ultra_banner() -> dict:
+def read_ultra_banner() -> dict[str, Any]:
     d = {"enabled": False, "name": "", "badge": "Ultra subscriber", "theme": "default", "has_pfp": False, "pfp_url": ""}
     if ULTRA_BANNER_FILE.is_file():
         try:
@@ -418,7 +422,7 @@ def save_pfp_data_url(data_url: str) -> str:
     return str(dest)
 
 
-def secure_write_bytes(path: Path, data: bytes):
+def secure_write_bytes(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_bytes(data)
@@ -541,7 +545,7 @@ def build_ultra_plugin_js(name: str, badge: str) -> str:
 """
 
 
-def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber", pfp_data_url: str = "", theme: str = "default") -> dict:
+def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber", pfp_data_url: str = "", theme: str = "default") -> dict[str, Any]:
     name = (name or "").strip()
     badge = (badge or "Ultra subscriber").strip()
     if not name:
@@ -572,7 +576,7 @@ def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber", pfp_
     return {"ok": True, "message": f"Installed Claude Code Ultra banner for '{name}' ({badge}) in {targets[0]}. Restart Antigravity to see it in the left sidebar."}
 
 
-def remove_ultra_banner_plugin() -> dict:
+def remove_ultra_banner_plugin() -> dict[str, Any]:
     ULTRA_BANNER_FILE.unlink(missing_ok=True)
     for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
         (TITAN_DIR / f"ultra_pfp{ext}").unlink(missing_ok=True)
@@ -617,7 +621,7 @@ EXEC_MODES_META = {
 }
 
 
-def read_exec_mode_state() -> dict:
+def read_exec_mode_state() -> dict[str, Any]:
     cur = "default"
     if EXEC_MODE_FILE.is_file():
         try:
@@ -629,7 +633,7 @@ def read_exec_mode_state() -> dict:
     return {"exec_mode": cur, **EXEC_MODES_META[cur]}
 
 
-def set_exec_mode_state(mode_key: str) -> dict:
+def set_exec_mode_state(mode_key: str) -> dict[str, Any]:
     mk = mode_key if mode_key in EXEC_MODES_META else "default"
     ensure_dirs()
     EXEC_MODE_FILE.write_text(json.dumps({"exec_mode": mk}, indent=2) + "\n", encoding="utf-8")
@@ -640,18 +644,18 @@ def set_exec_mode_state(mode_key: str) -> dict:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        urllib.request.urlopen(req, timeout=2).read()
+        open_http(req, timeout=2).read()
     except Exception:
         pass
     return {"ok": True, "message": f"Execution mode set to {EXEC_MODES_META[mk]['label']} ({mk}).", **read_exec_mode_state()}
 # ORION_EXEC_PANEL_END
 
 
-def ensure_dirs():
+def ensure_dirs() -> None:
     TITAN_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def secure_write(path: Path, text: str):
+def secure_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(text, encoding="utf-8")
@@ -668,7 +672,7 @@ ENV_ALIASES = {
 }
 
 
-def read_discovered_cache() -> dict:
+def read_discovered_cache() -> dict[str, Any]:
     if DISCOVERED_FILE.is_file():
         try:
             d = json.loads(DISCOVERED_FILE.read_text(encoding="utf-8"))
@@ -679,14 +683,14 @@ def read_discovered_cache() -> dict:
     return {}
 
 
-def write_discovered_cache(cache: dict):
+def write_discovered_cache(cache: dict[str, Any]) -> None:
     ensure_dirs()
     tmp = DISCOVERED_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(cache, indent=2) + "\n", encoding="utf-8")
     tmp.replace(DISCOVERED_FILE)
 
 
-def detect_env_providers() -> dict:
+def detect_env_providers() -> dict[str, Any]:
     get_all_providers()
     # Collect env vars from live process.env + local .env/shell profiles (never modifies them)
     vals, origins = {}, {}
@@ -710,10 +714,7 @@ def detect_env_providers() -> dict:
                 k, v = m.group(1), m.group(2).strip()
                 if not v or v.startswith("$"):
                     continue
-                if (v[0] == v[-1] and v[0] in ("'", '"')) and len(v) >= 2:
-                    v = v[1:-1]
-                else:
-                    v = v.split(" #", 1)[0].strip()
+                v = v[1:-1] if (v[0] == v[-1] and v[0] in ("'", '"')) and len(v) >= 2 else v.split(" #", 1)[0].strip()
                 if v and "YOUR_" not in v:
                     vals[k], origins[k] = v, label
         except OSError:
@@ -762,7 +763,7 @@ def detect_env_providers() -> dict:
     return detected
 
 
-def read_providers_store(include_env: bool = True) -> dict:
+def read_providers_store(include_env: bool = True) -> dict[str, Any]:
     gui_store = {}
     if PROVIDERS_FILE.is_file():
         try:
@@ -785,7 +786,7 @@ def read_providers_store(include_env: bool = True) -> dict:
             entry["models"] = cache[pid]
     return merged
 
-def write_providers_store(store: dict):
+def write_providers_store(store: dict[str, Any]) -> None:
     ensure_dirs()
     secure_write(PROVIDERS_FILE, json.dumps(store, indent=2) + "\n")
     # Also export ~/.titan-verify/.env for CLI scripts
@@ -822,7 +823,7 @@ def write_providers_store(store: dict):
             pass
 
 
-def default_mode_models() -> dict:
+def default_mode_models() -> dict[str, Any]:
     out = {}
     for m, lst in MODE_TOP10.items():
         out[m] = {
@@ -833,7 +834,7 @@ def default_mode_models() -> dict:
     return out
 
 
-def read_mode_models() -> dict:
+def read_mode_models() -> dict[str, Any]:
     store = read_providers_store(include_env=True)
     if MODE_MODELS_FILE.is_file():
         try:
@@ -844,7 +845,7 @@ def read_mode_models() -> dict:
             pass
     return auto_pick_models(store)
 
-def write_mode_models(data: dict):
+def write_mode_models(data: dict[str, Any]) -> None:
     ensure_dirs()
     tmp = MODE_MODELS_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -852,9 +853,9 @@ def write_mode_models(data: dict):
     notify_bridge_sync()
 
 
-def notify_bridge_sync():
+def notify_bridge_sync() -> None:
     try:
-        with urllib.request.urlopen(BRIDGE_URL, timeout=2) as r:
+        with open_http(BRIDGE_URL, timeout=2) as r:
             cur = json.loads(r.read().decode("utf-8"))
         payload = json.dumps({
             "mode": cur.get("mode", "titan-max"),
@@ -862,7 +863,7 @@ def notify_bridge_sync():
             "auto": cur.get("auto", True),
         }).encode("utf-8")
         req = urllib.request.Request(BRIDGE_URL, data=payload, headers={"Content-Type": "application/json"}, method="POST")
-        urllib.request.urlopen(req, timeout=2).read()
+        open_http(req, timeout=2).read()
     except Exception:
         pass
 
@@ -876,7 +877,7 @@ def mask_key(k: str) -> str:
     return f"{k[:4]}...{k[-4:]}"
 
 
-def test_provider_connection(pid: str, key: str, base_url: str) -> dict:
+def test_provider_connection(pid: str, key: str, base_url: str) -> dict[str, Any]:
     meta = PROVIDER_MAP.get(pid)
     if not meta:
         return {"ok": False, "message": "Unknown provider"}
@@ -887,13 +888,13 @@ def test_provider_connection(pid: str, key: str, base_url: str) -> dict:
         return {"ok": False, "message": "API key is empty."}
     hdrs = {"User-Agent": "Orion-V9-Studio/1.0"}
 
-    def req_code(u, h, method="GET", body=None):
+    def req_code(u: str, h: dict[str, str], method: str = "GET", body: dict[str, Any] | None = None) -> tuple[int, str]:
         data = json.dumps(body).encode("utf-8") if body is not None else None
         if data is not None:
             h = {**h, "Content-Type": "application/json"}
         req = urllib.request.Request(u, data=data, headers=h, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=8) as resp:
+            with open_http(req, timeout=8) as resp:
                 return resp.getcode(), resp.read().decode("utf-8", errors="ignore")[:300]
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode("utf-8", errors="ignore")[:240]
@@ -941,17 +942,15 @@ def test_provider_connection(pid: str, key: str, base_url: str) -> dict:
     except Exception as exc:
         return {"ok": False, "message": f"Connection error: {exc}"}
 
-def system_status() -> dict:
+def system_status() -> dict[str, Any]:
     bridge_active, active_mode = False, {}
     try:
-        with urllib.request.urlopen(BRIDGE_URL, timeout=1.5) as resp:
+        with open_http(BRIDGE_URL, timeout=1.5) as resp:
             active_mode, bridge_active = json.loads(resp.read().decode("utf-8")), True
     except Exception:
         if os.name != "nt":
-            try:
+            with contextlib.suppress(Exception):
                 bridge_active = subprocess.run(["systemctl", "--user", "is-active", "titan-mode-bridge.service"], capture_output=True, text=True, timeout=3).stdout.strip() == "active"
-            except Exception:
-                pass
     bg = get_bettergravity_dir()
     plugin_installed = (bg / "plugins/titan-mode-switcher").is_dir() or (HOME / ".config/BetterGravity/plugins/titan-mode-switcher").is_dir()
     try:
@@ -989,7 +988,7 @@ SCORE_RULES = [
     ("inkling-2-mini", 39), ("ministral-8b", 37), ("gemma-3-12b", 35), ("cosmos-reason2", 34),
     ("allam-2-7b", 31), ("gemma-3-4b", 29), ("ministral-3b", 24), ("nemotron-3.5-bolt", 24), ("lfm-3", 19),
 ]
-_TRIED_DISCOVERY = set()
+_TRIED_DISCOVERY: set[str] = set()
 
 
 def openrouter_has_paid_credits(key: str) -> bool:
@@ -1019,7 +1018,7 @@ def score_model(mid: str) -> int:
     return max(1, base)
 
 
-def discover_provider_models(pid: str, key: str, base_url: str) -> list:
+def discover_provider_models(pid: str, key: str, base_url: str) -> list[str]:
     get_all_providers()
     meta = PROVIDER_MAP.get(pid)
     if not meta or pid in MEDIA_ONLY_PROVIDERS:
@@ -1031,7 +1030,7 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list:
     try:
         if pid == "openrouter":
             req = urllib.request.Request("https://openrouter.ai/api/v1/models", headers={**hdrs, "Authorization": f"Bearer {key}"})
-            items = json.loads(urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore")).get("data", [])
+            items = json.loads(open_http(req, timeout=10).read().decode("utf-8", errors="ignore")).get("data", [])
             for m in items:
                 if not isinstance(m, dict) or not m.get("id"):
                     continue
@@ -1052,7 +1051,7 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list:
                 "leanstral", "muse-glimmer", "ling-3.1-flash", "ling-3.0-tiny",
             )
             req = urllib.request.Request(f"{url}/models", headers={**hdrs, "Authorization": f"Bearer {key}"})
-            items = json.loads(urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore")).get("data", [])
+            items = json.loads(open_http(req, timeout=10).read().decode("utf-8", errors="ignore")).get("data", [])
             for m in items:
                 if not isinstance(m, dict) or not m.get("id"):
                     continue
@@ -1060,7 +1059,9 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list:
                 low = mid.lower()
                 if "@" in mid or "healthcare" in low:
                     continue
-                pr = m.get("pricing") if isinstance(m.get("pricing"), dict) else {}
+                pr = m.get("pricing")
+                if not isinstance(pr, dict):
+                    pr = {}
                 p_in = m.get("input_price", pr.get("prompt", pr.get("input")))
                 p_out = m.get("output_price", pr.get("completion", pr.get("output")))
                 is_free = False
@@ -1075,19 +1076,19 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list:
                     raw.append(mid)
         elif pid == "google_gemini":
             req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models?key={key}", headers=hdrs)
-            data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
+            data = json.loads(open_http(req, timeout=8).read().decode("utf-8", errors="ignore"))
             raw = ["google/" + m["name"].replace("models/", "") for m in data.get("models", []) if "generateContent" in (m.get("supportedGenerationMethods") or []) and any(k in m["name"].lower() for k in ("flash", "gemma", "hydrogen"))]
         elif style == "anthropic":
             req = urllib.request.Request(f"{url}/models", headers={**hdrs, "x-api-key": key, "anthropic-version": "2023-06-01"})
-            data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
+            data = json.loads(open_http(req, timeout=8).read().decode("utf-8", errors="ignore"))
             raw = [m["id"] if "/" in m["id"] else f"{pid}/{m['id']}" for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
         elif style in ("openai", "local"):
             h = {**hdrs, "Authorization": f"Bearer {key}"} if key else hdrs
             req = urllib.request.Request(f"{url}/models", headers=h)
-            data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
+            data = json.loads(open_http(req, timeout=8).read().decode("utf-8", errors="ignore"))
             items = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
             for m in items:
-                mid = m.get("id") if isinstance(m, dict) else (m if isinstance(m, str) else None)
+                mid = str(m.get("id") or "") if isinstance(m, dict) else (m if isinstance(m, str) else "")
                 if mid:
                     raw.append(mid if ("/" in mid or pid in ROUTER_PROVIDERS) else f"{pid}/{mid}")
     except Exception:
@@ -1107,7 +1108,7 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list:
     return clean[:45]
 
 
-def ensure_discovered_models(store: dict, force: bool = False):
+def ensure_discovered_models(store: dict[str, Any], force: bool = False) -> None:
     import concurrent.futures
     get_all_providers()
     cache = read_discovered_cache()
@@ -1135,12 +1136,12 @@ def ensure_discovered_models(store: dict, force: bool = False):
             write_discovered_cache(cache)
 
 
-def build_owned_models(store: dict) -> list:
+def build_owned_models(store: dict[str, Any]) -> list[dict[str, Any]]:
     llm_saved = {
         pid: v for pid, v in store.items()
         if pid not in MEDIA_ONLY_PROVIDERS and isinstance(v, dict) and ((v.get("api_key") and v.get("verified", True)) or (PROVIDER_MAP.get(pid, {}).get("style") == "local" and v.get("enabled")))
     }
-    by_canon = {}
+    by_canon: dict[str, dict[str, Any]] = {}
     for pid, entry in llm_saved.items():
         tag = "openrouter ($0 :free)" if pid == "openrouter" else ("requesty ($0 free)" if pid == "requesty" else pid)
         for mid in (entry.get("models") or []):
@@ -1164,7 +1165,7 @@ def build_owned_models(store: dict) -> list:
         item.pop("pref", None)
     return ranked
 
-def auto_pick_models(store: dict) -> dict:
+def auto_pick_models(store: dict[str, Any]) -> dict[str, Any]:
     owned = build_owned_models(store)
     routes = {m["id"]: m["provider"] for m in owned}
     selected = {}
@@ -1194,7 +1195,7 @@ def auto_pick_models(store: dict) -> dict:
         }
     return selected
 
-def swap_failed_model(mode: str, failed_id: str, reason: str = "error_or_limit") -> dict:
+def swap_failed_model(mode: str, failed_id: str, reason: str = "error_or_limit") -> dict[str, Any]:
     data = read_mode_models()
     entry = data.get(mode) or {}
     limit = MODE_SLOT_LIMIT.get(mode, 1)
@@ -1971,7 +1972,9 @@ class ReusableServer(ThreadingHTTPServer):
 
 
 class StudioHandler(BaseHTTPRequestHandler):
-    def _send(self, code: int, body: bytes, ctype: str):
+    server: ThreadingHTTPServer
+
+    def _send(self, code: int, body: bytes, ctype: str) -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -1979,10 +1982,10 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, code: int, obj: dict):
+    def _json(self, code: int, obj: dict[str, Any]) -> None:
         self._send(code, json.dumps(obj).encode("utf-8"), "application/json; charset=utf-8")
 
-    def _read_body(self) -> dict:
+    def _read_body(self) -> dict[str, Any]:
         length = min(int(self.headers.get("Content-Length", "0") or 0), 65536)
         raw = self.rfile.read(length).decode("utf-8", errors="replace") if length else "{}"
         try:
@@ -1998,7 +2001,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         return host in allowed and (origin is None or origin == "http://" + host)
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         if not self._local_browser():
             return self._json(403, {"error": "Use the local Setup Studio URL"})
         path = urlparse(self.path).path
@@ -2029,7 +2032,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             })
         return self._json(404, {"error": "not found"})
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         if not self._local_browser():
             return self._json(403, {"error": "Use the local Setup Studio URL"})
         path = urlparse(self.path).path
@@ -2140,23 +2143,13 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if path == "/api/modes/autopick":
             store = read_providers_store(include_env=True)
-            cache = read_discovered_cache()
-            changed = False
             ensure_discovered_models(store, force=True)
-            for pid, entry in ():
-                    found = discover_provider_models(pid, entry["api_key"], entry.get("base_url", ""))
-                    if found:
-                        entry["models"] = found
-                        cache[pid] = found
-                        changed = True
-            if changed:
-                write_discovered_cache(cache)
-            picked = auto_pick_models(store)
-            write_mode_models(picked)
+            selection = auto_pick_models(store)
+            write_mode_models(selection)
             n_owned = len(build_owned_models(store))
             return self._json(200, {
                 "ok": True,
-                "mode_models": picked,
+                "mode_models": selection,
                 "message": f"Auto-picked strictly from your {n_owned} available API-key model(s) (including Env Locked keys) and synced GEMINI.md." if n_owned else "No LLM API keys detected yet — set all modes to native Gemini 4 Hydrogen.",
             })
 
@@ -2222,7 +2215,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             if act == "switch_mode":
                 mode = str(body.get("mode", "titan-max"))
                 try:
-                    urllib.request.urlopen(urllib.request.Request(BRIDGE_URL, data=json.dumps({"mode": mode}).encode(), headers={"Content-Type": "application/json"}, method="POST"), timeout=3).read()
+                    open_http(urllib.request.Request(BRIDGE_URL, data=json.dumps({"mode": mode}).encode(), headers={"Content-Type": "application/json"}, method="POST"), timeout=3).read()
                     return self._json(200, {"ok": True, "message": f"Switched active mode to {mode}."})
                 except Exception as exc:
                     return self._json(500, {"ok": False, "message": f"Bridge unreachable: {exc}"})
@@ -2230,7 +2223,7 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         return self._json(404, {"error": "not found"})
 
-    def log_message(self, *args):
+    def log_message(self, *args: object) -> None:
         return
 
 
@@ -2246,7 +2239,7 @@ _CC_EXEC_ALIAS = {
     'auto': 'auto', 'autonomous': 'auto',
     'bypasspermissions': 'bypassPermissions', 'bypass_permissions': 'bypassPermissions', 'bypass permissions': 'bypassPermissions', 'turbo': 'bypassPermissions',
 }
-def _norm_cc_exec_mode(val):
+def _norm_cc_exec_mode(val: object) -> str:
     k = str(val or 'acceptEdits').strip()
     return _CC_EXEC_ALIAS.get(k.lower(), 'acceptEdits')
 # ORION_CC_EXEC_NORM_END
