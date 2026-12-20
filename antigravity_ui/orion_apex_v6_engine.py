@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-'''Orion Intelligence 6.0 (V14 — OMNI-APEX Unified Reasoning Engine).
+"""Orion Intelligence 6.0 (V14 — OMNI-APEX Unified Reasoning Engine).
 
 Closes the remaining frozen-API reasoning gaps across all domains:
 1. tex_cross_eval: N x M Execution Cross-Validation (TEX) for compilers, engines & stateful systems.
@@ -7,12 +7,10 @@ Closes the remaining frozen-API reasoning gaps across all domains:
 3. rubric_forge_solve: Adaptive Fast-Path + Context-Conditioned Weighted Rubrics + Multi-Agent List-Wise Verification
    for open-ended / unverifiable tasks (vague specs, UX, architecture) with zero overhead on quick Q&A.
 4. listwise_mav_rank: Side-by-side Multi-Agent List-Wise Verification (wired into MCTS & TEX).
-5. bandit_sync_routing: Closes the model_bandit.json -> mode_models.json UCB feedback loop safely.
-'''
+5. bandit_sync_routing: Applies domain performance at request time without rewriting saved modes.
+"""
 import concurrent.futures
-import datetime
 import json
-import math
 import os
 import re
 import shutil
@@ -21,6 +19,12 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import orion_runtime as runtime
+from orion_evidence import CPP, Execution
 
 HOME = Path.home()
 REDTEAM_MCP = Path(__file__).resolve().parent / "orion_redteam_mcp.py"
@@ -62,7 +66,7 @@ def formal_python() -> str:
     return sys.executable
 
 
-def check_formal_libs() -> dict:
+def check_formal_libs() -> dict[str, Any]:
     py = formal_python()
     r = subprocess.run(
         [py, "-c", "import importlib.util as u; print(bool(u.find_spec('z3')), bool(u.find_spec('sympy')))"],
@@ -76,28 +80,12 @@ def check_formal_libs() -> dict:
     }
 
 
-def _detect_tiers() -> dict:
-    pools = {}
-    if MODE_MODELS_PATH.is_file():
-        try:
-            raw = json.loads(MODE_MODELS_PATH.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                for k, v in raw.items():
-                    cnt = len(v) if isinstance(v, list) else len(v.get("models") or v.get("pool") or []) if isinstance(v, dict) else 0
-                    if cnt:
-                        pools[k] = cnt
-        except Exception:
-            pass
-    scout = next((m for m in ("titan", "titan-gpu", "intelligence", "titan-max") if pools.get(m, 0) > 0), "intelligence")
-    cmd = next((m for m in ("intelligence", "titan-max", "titan-gpu", "titan") if pools.get(m, 0) > 0), "intelligence")
-    return {"scout": scout, "commander": cmd, "pools": pools}
+def _detect_tiers() -> dict[str, Any]:
+    return runtime.routing.detect_tiers(MODE_MODELS_PATH)
 
 
-def _resolve_mode(req: str, tier: str) -> str:
-    r = str(req or "auto").strip()
-    if r and r.lower() != "auto":
-        return r
-    return _detect_tiers()[tier]
+def _resolve_mode(req: str, tier: str, width: int = 1) -> str:
+    return runtime.resolve_mode(MODE_MODELS_PATH, req, tier, width)
 
 
 def _trim(s: str, n: int) -> str:
@@ -106,8 +94,10 @@ def _trim(s: str, n: int) -> str:
 
 
 def _extract_code(text: str, lang: str = "python") -> str:
-    l = str(lang or "python").strip().lower()
-    tags = ["cpp", "c\\+\\+", "cxx", "cc"] if l in ("cpp", "c++", "cxx", "cc", "cpp23") else ["python", "py"]
+    language_name = str(lang or "python").strip().lower()
+    tags = (
+        ["cpp", "c\\+\\+", "cxx", "cc"] if language_name in ("cpp", "c++", "cxx", "cc", "cpp23") else ["python", "py"]
+    )
     pat = r"```(?:" + "|".join(tags) + r")\s*\n([\s\S]*?)```"
     blocks = re.findall(pat, str(text or ""), re.IGNORECASE)
     if not blocks:
@@ -115,10 +105,10 @@ def _extract_code(text: str, lang: str = "python") -> str:
     if not blocks:
         return ""
     blocks.sort(key=len, reverse=True)
-    return blocks[0].strip()
+    return str(blocks[0]).strip()
 
 
-def _extract_json(text: str):
+def _extract_json(text: str) -> Any:
     blocks = re.findall(r"```json\s*\n([\s\S]*?)```", str(text or ""), re.IGNORECASE)
     for b in reversed(blocks):
         try:
@@ -152,7 +142,7 @@ def _strip_redteam_header(raw_out: str) -> str:
     return "\n".join(out).strip()
 
 
-def _extract_models(raw_out: str) -> list:
+def _extract_models(raw_out: str) -> list[str]:
     models = []
     for m in re.finditer(r"^### \[\d+\]\s+([^\n(]+)", str(raw_out or ""), re.M):
         name = m.group(1).strip()
@@ -161,66 +151,44 @@ def _extract_models(raw_out: str) -> list:
     return models
 
 
-def _split_model_sections(raw_out: str) -> list:
+def _split_model_sections(raw_out: str) -> list[str]:
     cleaned = _strip_redteam_header(raw_out)
     parts = re.split(r"(?m)^### \[\d+\]\s+[^\n]+\n?", cleaned)
     sections = [p.strip() for p in parts if p.strip()]
     return sections if sections else ([cleaned] if cleaned else [])
 
 
-def _record_bandit(models: list, reward: float, domain: str):
+def _record_bandit(models: list[str], reward: float, domain: str) -> None:
     if not models:
         return
     try:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
         import orion_hyperion_engine as hyp
         hyp.record_bandit_reward(models, reward, domain=domain)
     except Exception:
         pass
 
 
-def _call_llm(prompt: str, mode: str, max_models: int = 1, system_prompt: str = SYS_RUBRIC, file_paths=None, timeout: int = 210, slot_offset: int = 0) -> tuple:
-    if not REDTEAM_MCP.is_file():
-        return f"[ERROR] Backend {REDTEAM_MCP} not found.", [], []
-    args = {"mode": mode, "max_models": max(1, min(int(max_models), 10)), "prompt": prompt}
-    if file_paths:
-        args["file_paths"] = list(file_paths)
-    payload = json.dumps({
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "run_redteam", "arguments": args},
-    }) + "\n"
-    env = dict(os.environ)
-    env["ORION_SYSTEM_PROMPT"] = system_prompt
-    if int(slot_offset) > 0:
-        env["ORION_SLOT_OFFSET"] = str(int(slot_offset))
-    else:
-        env.pop("ORION_SLOT_OFFSET", None)
-    try:
-        proc = subprocess.run([sys.executable, str(REDTEAM_MCP)], input=payload, capture_output=True, text=True, timeout=timeout, env=env)
-    except subprocess.TimeoutExpired:
-        return f"[ERROR] Backend timed out after {timeout}s", [], []
-    except Exception as exc:
-        return f"[ERROR] Backend error: {exc}", [], []
-    for ln in reversed(proc.stdout.splitlines()):
-        s = ln.strip()
-        if s.startswith("{"):
-            try:
-                obj = json.loads(s)
-                if "result" in obj:
-                    raw = str(obj["result"]["content"][0]["text"])
-                    return _strip_redteam_header(raw), _extract_models(raw), _split_model_sections(raw)
-                if "error" in obj:
-                    return f"[ERROR] {obj['error']}", [], []
-            except Exception:
-                continue
-    return f"[ERROR] Empty output: {proc.stderr.strip()[:280]}", [], []
+def _call_llm(
+    prompt: str,
+    mode: str,
+    max_models: int = 1,
+    system_prompt: str = SYS_RUBRIC,
+    file_paths: list[str] | None = None,
+    timeout: int = 210,
+    slot_offset: int = 0,
+) -> tuple[str, list[str], list[str]]:
+    raw = runtime.panel(prompt, mode, max_models, system_prompt, file_paths, timeout, slot_offset)
+    return (_strip_redteam_header(raw), runtime.models(raw), _split_model_sections(raw))
 
 
-# =========================================================================
-# ENGINE 1: MULTI-AGENT LIST-WISE VERIFICATION (MAV)
-# =========================================================================
-
-def listwise_mav_rank(task: str, candidates: list, criteria: str = "", num_verifiers: int = 2, mode: str = "auto", file_paths=None) -> dict:
+def listwise_mav_rank(
+    task: str,
+    candidates: list[dict[str, Any]],
+    criteria: str = "",
+    num_verifiers: int = 2,
+    mode: str = "auto",
+    file_paths: list[str] | None = None,
+) -> dict[str, Any]:
     '''Compare candidates side-by-side across multiple independent verifier models (List-Wise MAV).'''
     if not candidates:
         return {"ranked": [], "verifiers": []}
@@ -242,7 +210,9 @@ def listwise_mav_rank(task: str, candidates: list, criteria: str = "", num_verif
     )
     _, models, sections = _call_llm(prompt, mode=cmd_mode, max_models=max(1, min(num_verifiers, 3)), system_prompt=SYS_LISTWISE, file_paths=file_paths, timeout=165)
 
-    agg = {str(c["id"]): {"scores": [], "fatal_votes": 0, "critiques": [], "invariants": []} for c in candidates}
+    agg: dict[str, dict[str, Any]] = {
+        str(c["id"]): {"scores": [], "fatal_votes": 0, "critiques": [], "invariants": []} for c in candidates
+    }
     parsed_verifiers = 0
     for sec in sections:
         data = _extract_json(sec)
@@ -286,7 +256,9 @@ def listwise_mav_rank(task: str, candidates: list, criteria: str = "", num_verif
 # ENGINE 2: TEX N x M EXECUTION CROSS-VALIDATION (COMPILERS / SYSTEMS)
 # =========================================================================
 
-def run_tex_matrix(candidates: list, test_suites: list, language: str = "python", timeout: int = 12) -> dict:
+def run_tex_matrix(
+    candidates: list[dict[str, Any]], test_suites: list[dict[str, Any]], language: str = "python", timeout: int = 12
+) -> dict[str, Any]:
     '''Execute every test suite T_i against every candidate C_j to form F in {0,1}^{M x N}.
     Uses discriminative test weighting + failure-signature deduplication (TEX + ICLR 2026 matrix-rank basis).
     '''
@@ -295,11 +267,11 @@ def run_tex_matrix(candidates: list, test_suites: list, language: str = "python"
     n_c, m_t = len(candidates), len(test_suites)
     matrix = [[0] * n_c for _ in range(m_t)]
     traces = [[""] * n_c for _ in range(m_t)]
-    comp_errors = [None] * n_c
+    comp_errors: list[str | None] = [None] * n_c
 
     with tempfile.TemporaryDirectory(prefix="orion_tex_") as td:
         tdp = Path(td)
-        cand_artifacts = [None] * n_c
+        cand_artifacts: list[Path | None] = [None] * n_c
         gpp = shutil.which("g++") or shutil.which("clang++")
 
         for j, c in enumerate(candidates):
@@ -309,7 +281,7 @@ def run_tex_matrix(candidates: list, test_suites: list, language: str = "python"
                 continue
             if lang in ("cpp", "c++", "cxx", "cc", "cpp23"):
                 src = tdp / f"cand_{j}.cpp"
-                out_bin = tdp / f"cand_{j}.bin"
+                out_bin = tdp / (f"cand_{j}" + (".exe" if os.name == "nt" else ".bin"))
                 src.write_text(code + "\n", encoding="utf-8")
                 if not gpp:
                     comp_errors[j] = "NO_CPP_COMPILER"
@@ -331,12 +303,14 @@ def run_tex_matrix(candidates: list, test_suites: list, language: str = "python"
                     comp_errors[j] = f"SYNTAX_ERROR: {exc}"
 
         test_paths = []
-        test_syntax_err = []
+        test_syntax_err: list[str | None] = []
         for i, t in enumerate(test_suites):
             tcode = str(t.get("code", "")).strip()
             tf = tdp / f"test_{i}.py"
             tf.write_text(tcode + "\n", encoding="utf-8")
             try:
+                if not tcode:
+                    raise SyntaxError("Empty test")
                 compile(tcode, str(tf), "exec")
                 test_paths.append(tf)
                 test_syntax_err.append(None)
@@ -344,20 +318,64 @@ def run_tex_matrix(candidates: list, test_suites: list, language: str = "python"
                 test_paths.append(tf)
                 test_syntax_err.append(f"TEST_SYNTAX_ERROR: {exc}")
 
-        def _exec_cell(pair):
-            i, j = pair
-            if comp_errors[j]:
-                return i, j, 0, comp_errors[j]
-            if test_syntax_err[i]:
-                return i, j, 0, test_syntax_err[i]
-            try:
-                if lang in ("cpp", "c++", "cxx", "cc", "cpp23"):
-                    p = subprocess.run([py, str(test_paths[i]), str(cand_artifacts[j])], cwd=td, capture_output=True, text=True, timeout=timeout)
+        def run_suite(i: int, artifact: Path | None, control: bool = False) -> subprocess.CompletedProcess[str]:
+            # Keep each suite's files, imports and output independent of other cells.
+            with tempfile.TemporaryDirectory(prefix="cell_", dir=td) as cell:
+                root = Path(cell)
+                tf = root / "suite.py"
+                shutil.copyfile(test_paths[i], tf)
+                command = [py, "-B", str(tf)]
+                if lang in CPP:
+                    target = root / ("candidate.exe" if os.name == "nt" else "candidate.bin")
+                    if control and os.name == "nt":
+                        # Use a real executable as the negative control on Windows.
+                        src = root / "negative.cpp"
+                        src.write_text("int main(){return 73;}", encoding="utf-8")
+                        if not gpp:
+                            raise ValueError("Missing compiler for negative control")
+                        subprocess.run([gpp, str(src), "-o", str(target)], check=True, timeout=35, capture_output=True)
+                    elif control:
+                        target.write_text("#!/bin/sh\nexit 73\n", encoding="utf-8")
+                        target.chmod(0o700)
+                    else:
+                        if artifact is None:
+                            raise ValueError("Missing candidate binary")
+                        shutil.copy2(artifact, target)
+                    command.append(str(target))
                 else:
-                    env = dict(os.environ)
-                    env["PYTHONPATH"] = str(cand_artifacts[j]) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-                    p = subprocess.run([py, str(test_paths[i])], cwd=str(cand_artifacts[j]), capture_output=True, text=True, timeout=timeout, env=env)
-                ok = 1 if p.returncode == 0 else 0
+                    module = root / "candidate.py"
+                    if control:
+                        module.write_text("# Negative control has no implementation.\n", encoding="utf-8")
+                    else:
+                        if artifact is None:
+                            raise ValueError("Missing candidate module")
+                        shutil.copyfile(artifact / "candidate.py", module)
+                return Execution(root, timeout).run(command, limit=timeout)
+
+        def control_status(i: int) -> str | None:
+            if test_syntax_err[i]:
+                return test_syntax_err[i]
+            try:
+                p = run_suite(i, None, control=True)
+                if p.returncode == 0 and "TEX_PASS" in p.stdout.splitlines():
+                    return "CONTROL_PASSED: suite accepted an empty or broken implementation"
+                if p.returncode == 0:
+                    return "CONTROL_INVALID: no failure exit on the broken implementation"
+            except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired) as exc:
+                return f"CONTROL_INVALID: {exc}"
+            return None
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, max(m_t, 1))) as checks:
+            test_syntax_err = list(checks.map(control_status, range(m_t)))
+
+        def _exec_cell(pair: tuple[int, int]) -> tuple[int, int, int, str]:
+            i, j = pair
+            failure = comp_errors[j] or test_syntax_err[i]
+            if failure:
+                return i, j, 0, failure
+            try:
+                p = run_suite(i, cand_artifacts[j])
+                ok = 1 if p.returncode == 0 and "TEX_PASS" in p.stdout.splitlines() else 0
                 diag = (p.stdout + "\n" + p.stderr).strip()[-350:]
                 return i, j, ok, ("PASS" if ok else f"FAIL(exit={p.returncode}): {diag}")
             except subprocess.TimeoutExpired:
@@ -374,7 +392,7 @@ def run_tex_matrix(candidates: list, test_suites: list, language: str = "python"
     # Discriminative test weighting + failure-signature deduplication
     test_weights = []
     test_meta = []
-    seen_sigs = {}
+    seen_sigs: dict[tuple[int, ...], int] = {}
     valid_cands = sum(1 for e in comp_errors if e is None)
     for i in range(m_t):
         row = matrix[i]
@@ -382,8 +400,9 @@ def run_tex_matrix(candidates: list, test_suites: list, language: str = "python"
         sig = tuple(row)
         seen_sigs[sig] = seen_sigs.get(sig, 0) + 1
         dup_factor = 1.0 / seen_sigs[sig]
-        if test_syntax_err[i]:
-            w, kind = 0.0, "broken_syntax"
+        error = test_syntax_err[i]
+        if error:
+            w, kind = 0.0, "failed_control" if error.startswith("CONTROL_") else "broken_syntax"
         elif passes == 0:
             w, kind = 0.15, "all_fail_suspect"
         elif valid_cands > 1 and passes == valid_cands:
@@ -422,7 +441,7 @@ def tex_cross_eval(
     num_candidates: int = 3,
     num_test_suites: int = 3,
     rounds: int = 2,
-    file_paths=None,
+    file_paths: list[str] | None = None,
     scout_mode: str = "auto",
     commander_mode: str = "auto",
 ) -> str:
@@ -432,7 +451,7 @@ def tex_cross_eval(
     m_t = max(2, min(int(num_test_suites), 4))
     n_rounds = max(1, min(int(rounds), 2))
     lang = str(language or "python").strip().lower()
-    s_mode = _resolve_mode(scout_mode, "scout")
+    s_mode = _resolve_mode(scout_mode, "scout", n_c + m_t)
     c_mode = _resolve_mode(commander_mode, "commander")
 
     cand_lenses = [
@@ -456,7 +475,7 @@ def tex_cross_eval(
     )
 
     # Round 1: Generate N implementations and M hostile test suites in parallel
-    def _gen_cand(item):
+    def _gen_cand(item: tuple[int, tuple[str, str]]) -> dict[str, Any]:
         c_idx, (cid, lens) = item
         p = (
             f"TASK SPECIFICATION:\n{task}\n\n"
@@ -467,7 +486,7 @@ def tex_cross_eval(
         txt, models, _ = _call_llm(p, mode=s_mode, max_models=1, system_prompt=SYS_CODEGEN, file_paths=file_paths, timeout=180, slot_offset=c_idx)
         return {"id": cid, "code": _extract_code(txt, lang), "models": models}
 
-    def _gen_test(item):
+    def _gen_test(item: tuple[int, tuple[str, str]]) -> dict[str, Any]:
         t_idx, (tid, lens) = item
         p = (
             f"TASK SPECIFICATION:\n{task}\n\n"
@@ -496,7 +515,8 @@ def tex_cross_eval(
             if cs["weighted_score"] < 100.0 and cs["failing_traces"]
         ]
         if repair_targets:
-            def _repair(cs):
+
+            def _repair(cs: dict[str, Any]) -> dict[str, Any]:
                 orig = by_cid[cs["id"]]
                 fail_blob = "\n".join(f"- {f['test_id']} ({f['kind']}): {f['trace']}" for f in cs["failing_traces"][:3])
                 p = (
@@ -520,17 +540,39 @@ def tex_cross_eval(
     by_cid = {c["id"]: c for c in cands}
     for cs in r2["candidates"]:
         orig = by_cid.get(cs["id"])
-        if orig and orig.get("models"):
-            _record_bandit(orig["models"], cs["weighted_score"] / 100.0, domain="systems")
+        if orig and orig.get("models") and any(t["passes"] for t in r2["tests"]):
+            _record_bandit(
+                orig["models"], cs["weighted_score"] / 100.0, domain=runtime.routing.usage_domain(lang + " " + task)
+            )
 
     # List-Wise MAV tie-break / final verification on top 2 surviving implementations
     top_cands = [
-        {"id": cs["id"], "content": f"TEX Score: {cs['weighted_score']}/100 (raw {cs['raw_pass']}, disc {cs['discriminating_pass']})\n```{lang}\n{by_cid[cs['id']]['code']}\n```"}
-        for cs in r2["candidates"][:2] if cs["compile_error"] is None and by_cid.get(cs["id"], {}).get("code")
+        {
+            "id": cs["id"],
+            "content": f"TEX Score: {cs['weighted_score']}/100 (raw {cs['raw_pass']}, disc {cs['discriminating_pass']})\n```{lang}\n{by_cid[cs['id']]['code']}\n```",
+        }
+        for cs in r2["candidates"][:2]
+        if cs["compile_error"] is None
+        and cs["weighted_score"] == 100
+        and not cs["failing_traces"]
+        and by_cid.get(cs["id"], {}).get("code")
     ]
-    mav = listwise_mav_rank(task, top_cands, criteria="Prefer higher TEX cross-validation survival, strict invariant safety, clean O(1)/optimal complexity, and zero subtle edge-case bugs.", num_verifiers=2, mode=c_mode) if len(top_cands) >= 2 else None
+    mav = (
+        listwise_mav_rank(
+            task,
+            top_cands,
+            criteria="Prefer higher TEX cross-validation survival, strict invariant safety, clean O(1)/optimal complexity, and zero subtle edge-case bugs.",
+            num_verifiers=2,
+            mode=c_mode,
+        )
+        if len(top_cands) >= 2
+        else None
+    )
 
-    winner_id = mav["ranked"][0]["id"] if (mav and mav["ranked"]) else (r2["candidates"][0]["id"] if r2["candidates"] else "")
+    finalists = [c["id"] for c in top_cands]
+    winner_id = next(
+        (r["id"] for r in (mav or {}).get("ranked", []) if r["id"] in finalists), finalists[0] if finalists else ""
+    )
     winner_code = by_cid.get(winner_id, {}).get("code", "")
     disc_tests = [t for t in tests if any(tm["id"] == t["id"] and tm["kind"] == "discriminating" for tm in r2["tests"])]
     dt = time.time() - t0
@@ -550,7 +592,9 @@ def tex_cross_eval(
         for r in mav["ranked"]:
             lines.append(f"- {r['id']}: MAV={r['score']}/100 | {r['critique']}")
     if winner_code:
-        lines.append(f"\n## PROVEN WINNER ({winner_id})\n```{lang}\n{winner_code}\n```")
+        lines.append(f"\n## PASSED GENERATED TESTS ({winner_id})\n```{lang}\n{winner_code}\n```")
+    else:
+        lines.append("No candidate passed the executable gate.")
     if disc_tests:
         lines.append(f"\n## STRONGEST DISCRIMINATING TEST SUITE ({disc_tests[0]['id']})\n```python\n{_trim(disc_tests[0]['code'], 3000)}\n```")
     return "\n".join(lines)
@@ -560,7 +604,26 @@ def tex_cross_eval(
 # ENGINE 3: Z3 SMT + SYMPY FORMAL CEGIS PROVER (MATH / INVARIANTS)
 # =========================================================================
 
-def run_formal_script(code: str, timeout: int = 25) -> dict:
+_SOLVER_OBSERVER = """
+import sys,runpy,json
+events=[]
+def observe(frame,event,result):
+    if event!='return':
+        return
+    module=frame.f_globals.get('__name__','')
+    if module=='z3.z3' and frame.f_code.co_name=='check':
+        events.append(str(result))
+    if module.startswith('sympy.') and frame.f_code.co_name in ('simplify','expand','equals'):
+        if result is True or getattr(result,'is_zero',None) is True:
+            events.append('exact_identity')
+sys.setprofile(observe)
+runpy.run_path('formal_check.py',run_name='__main__')
+sys.setprofile(None)
+print(json.dumps(events[-50:]),file=sys.stderr)
+"""
+
+
+def run_formal_script(code: str, timeout: int = 25) -> dict[str, Any]:
     py = formal_python()
     try:
         compile(code, "<formal_cegis>", "exec")
@@ -571,28 +634,56 @@ def run_formal_script(code: str, timeout: int = 25) -> dict:
         sf.write_text(code + "\n", encoding="utf-8")
         t0 = time.perf_counter()
         try:
-            p = subprocess.run([py, str(sf)], cwd=td, capture_output=True, text=True, timeout=timeout)
+            p = Execution(Path(td), timeout).run([py, "-c", _SOLVER_OBSERVER], limit=timeout)
             dur = round(time.perf_counter() - t0, 3)
             out, err = p.stdout.strip(), p.stderr.strip()
-            vline = ""
-            for ln in reversed(out.splitlines()):
-                if "FORMAL_VERDICT:" in ln:
-                    vline = ln.split("FORMAL_VERDICT:", 1)[1].strip()
-                    break
-            if "PROVED_UNSAT" in vline or "PROVED_EXACT" in vline:
-                status = "PROVED"
-            elif "COUNTEREXAMPLE_SAT" in vline:
-                status = "COUNTEREXAMPLE"
-            elif "UNKNOWN" in vline:
-                status = "UNKNOWN"
-            elif p.returncode == 0 and vline:
-                status = "PROVED"
-            else:
+            events = []
+            if p.returncode == 0:
+                try:
+                    err, _, last = err.rpartition("\n")
+                    events = json.loads(last)
+                except ValueError:
+                    events = []
+            markers = [
+                ln.removeprefix("FORMAL_VERDICT:").strip()
+                for ln in out.splitlines()
+                if ln.startswith("FORMAL_VERDICT:")
+            ]
+            vline = markers[0] if len(markers) == 1 else ""
+            token = vline.partition("|")[0].strip()
+            status = "UNKNOWN"
+            if p.returncode != 0 or not vline:
                 status = "ERROR"
-                vline = vline or f"exit={p.returncode}: {err[-300:] or out[-300:]}"
-            return {"status": status, "verdict_line": vline, "exit_code": p.returncode, "stdout": out[-2500:], "stderr": err[-1500:], "duration_sec": dur}
+                vline = f"exit={p.returncode}: {err[-300:] or out[-300:]}"
+            elif (
+                token == "PROVED_UNSAT"
+                and events
+                and all(x == "unsat" for x in events)
+                or token == "PROVED_EXACT"
+                and "exact_identity" in events
+                and not set(events) & {"sat", "unknown"}
+            ):
+                status = "PROVED"
+            elif token == "COUNTEREXAMPLE_SAT" and events and events[-1] == "sat":
+                status = "COUNTEREXAMPLE"
+            return {
+                "status": status,
+                "observations": events,
+                "verdict_line": vline,
+                "exit_code": p.returncode,
+                "stdout": out[-2500:],
+                "stderr": err[-1500:],
+                "duration_sec": dur,
+            }
         except subprocess.TimeoutExpired:
-            return {"status": "TIMEOUT", "verdict_line": f"TIMEOUT(>{timeout}s)", "exit_code": 124, "stdout": "", "stderr": "Solver timed out", "duration_sec": float(timeout)}
+            return {
+                "status": "TIMEOUT",
+                "verdict_line": f"TIMEOUT(>{timeout}s)",
+                "exit_code": 124,
+                "stdout": "",
+                "stderr": "Solver timed out",
+                "duration_sec": float(timeout),
+            }
 
 
 def formal_cegis_prove(
@@ -603,7 +694,7 @@ def formal_cegis_prove(
     max_iters: int = 4,
     mode: str = "auto",
     timeout: int = 25,
-) -> dict:
+) -> dict[str, Any]:
     '''Z3 SMT + SymPy Counterexample-Guided Inductive Synthesis (CEGIS) loop.'''
     libs = check_formal_libs()
     if probe_code and probe_code.strip():
@@ -628,7 +719,9 @@ def formal_cegis_prove(
         "Set `s.set('timeout', 15000)` on Z3 solvers. Output ONLY ONE ```python ... ``` code block."
     )
 
-    last_code, last_res, last_models = "", {}, []
+    last_code = ""
+    last_res: dict[str, Any] = {}
+    last_models: list[str] = []
     for it in range(1, max_it + 1):
         if it == 1:
             prompt = (
@@ -667,8 +760,8 @@ def formal_cegis_prove(
         if last_res["status"] == "COUNTEREXAMPLE" and goal_type != "synthesize_invariant":
             break
 
-    reward = 1.0 if last_res.get("status") in ("PROVED", "COUNTEREXAMPLE") else 0.15
-    _record_bandit(last_models, reward, domain="formal_math")
+    reward = 1.0 if last_res.get("status") in ("PROVED", "COUNTEREXAMPLE") else 0.0
+    _record_bandit(last_models, reward, domain="math")
     return {
         "status": last_res.get("status", "ERROR"),
         "verdict_line": last_res.get("verdict_line", ""),
@@ -687,17 +780,9 @@ def formal_cegis_prove(
 # =========================================================================
 
 def is_quick_qa(prompt: str) -> bool:
-    s = str(prompt or "").strip()
-    if len(s) > 170 or "\n" in s:
-        return False
-    low = s.lower()
-    deep_signals = (
-        "design", "architect", "architecture", "spec", "specification", "ux", "ui", "interface",
-        "strategy", "roadmap", "trade-off", "tradeoff", "compare", "proposal", "plan", "system",
-        "build", "implement", "refactor", "debug", "analyze", "analyse", "critique", "essay",
-        "write a ", "create a ", "optimize", "prove", "workflow", "framework", "product",
-    )
-    return not any(k in low for k in deep_signals)
+    from orion_metacog_engine import assess_and_plan_thinking
+
+    return bool(str(prompt).strip()) and assess_and_plan_thinking(prompt)["tier"] == 0
 
 
 def rubric_forge_solve(
@@ -724,6 +809,7 @@ def rubric_forge_solve(
         dt = time.time() - t0
         return f"=== ORION V6.0 OPEN-ENDED FAST-PATH ({dt:.1f}s, bypassed heavy compute) ===\n{ans}"
 
+    s_mode = _resolve_mode(scout_mode, "scout", 3)
     # Step 1: Context-Conditioned Weighted Binary Rubric Synthesis
     rubric_prompt = (
         f"OPEN-ENDED REQUEST:\n{prompt}\n"
@@ -756,12 +842,13 @@ def rubric_forge_solve(
         ("Draft_B_Ambitious", "Differentiated, flagship-grade design pushing UX, architecture, and depth beyond obvious defaults."),
         ("Draft_C_EdgeHardened", "Skeptical, user-tested design anchored on real failure modes, trade-offs, and constraints."),
     ]
-    def _make_draft(item):
+
+    def _make_draft(item: tuple[int, tuple[str, str]]) -> dict[str, Any]:
         d_idx, (did, lens) = item
         p = (
             f"OPEN-ENDED REQUEST:\n{prompt}\n"
             + (f"CONTEXT:\n{context}\n" if context else "")
-            + (f"KEY ASSUMPTIONS:\n" + "\n".join(f"- {a}" for a in assumptions) + "\n" if assumptions else "")
+            + ("KEY ASSUMPTIONS:\n" + "\n".join(f"- {a}" for a in assumptions) + "\n" if assumptions else "")
             + f"\nTARGET RUBRIC TO SATISFY:\n{rubric_txt}\n\n"
             + f"DESIGN LENS ({did}): {lens}\n"
             + "Deliver a complete, concrete, high-signal response."
@@ -810,88 +897,14 @@ def rubric_forge_solve(
 # ENGINE 5: CLOSED-LOOP MODEL BANDIT -> mode_models.json ROUTER
 # =========================================================================
 
-def bandit_sync_routing(dry_run: bool = False, min_trials: int = 2) -> str:
-    '''Safely reorder ~/.titan-verify/mode_models.json using empirical model_bandit.json UCB scores.
-    Preserves every model entry and schema; interleaves untested models every 3rd slot for exploration.
-    '''
-    if not MODE_MODELS_PATH.is_file():
-        return f"[WARN] {MODE_MODELS_PATH} not found."
-    if not BANDIT_PATH.is_file():
-        return f"[INFO] {BANDIT_PATH} not created yet; run V5/V6 tools to accumulate empirical trials."
+def bandit_sync_routing(dry_run: bool = False, min_trials: int = 3, domain: str = "systems") -> str:
+    """Routing reads current outcomes on every request. Never persist a reordered config."""
+    import orion_redteam_mcp as red
 
-    bandit = json.loads(BANDIT_PATH.read_text(encoding="utf-8"))
-    models_map = bandit.get("models") or {}
-    total = max(1, int(bandit.get("total_trials", 1)))
-    ucb_map = {}
-    for mid, st in models_map.items():
-        tr = int(st.get("trials", 0))
-        if tr >= min_trials:
-            mean = float(st.get("reward_sum", 0.0)) / tr
-            ucb_map[mid.strip().lower()] = mean + 0.35 * math.sqrt(math.log(total + 1) / tr)
-
-    if not ucb_map:
-        return f"[INFO] No model has >= {min_trials} empirical trials yet (total_trials={total}). Keeping current pool order."
-
-    raw = json.loads(MODE_MODELS_PATH.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        return "[WARN] Unexpected mode_models.json format."
-
-    def _entry_id(item) -> str:
-        if isinstance(item, str):
-            return item.strip().lower()
-        if isinstance(item, dict):
-            prov = str(item.get("provider", "")).strip()
-            mid = str(item.get("model") or item.get("id") or item.get("name") or "").strip()
-            return f"{prov}/{mid}".lower() if (prov and mid and "/" not in mid) else mid.lower()
-        return ""
-
-    def _score_entry(item):
-        eid = _entry_id(item)
-        if eid in ucb_map:
-            return ucb_map[eid]
-        # Match suffix (provider/model vs model)
-        for k, v in ucb_map.items():
-            if eid and (k.endswith(eid) or eid.endswith(k)):
-                return v
-        return None
-
-    changes = []
-    for mode_name, val in raw.items():
-        container, key = (raw, mode_name) if isinstance(val, list) else ((val, "models") if isinstance(val, dict) and isinstance(val.get("models"), list) else ((val, "pool") if isinstance(val, dict) and isinstance(val.get("pool"), list) else (None, None)))
-        if container is None:
-            continue
-        lst = container[key]
-        scored, untested = [], []
-        for idx, item in enumerate(lst):
-            sc = _score_entry(item)
-            if sc is not None:
-                scored.append((sc, idx, item))
-            else:
-                untested.append(item)
-        if not scored:
-            continue
-        scored.sort(key=lambda x: x[0], reverse=True)
-        # Interleave: 2 proven high-UCB winners, then 1 untested model for exploration
-        reordered = []
-        si, ui = 0, 0
-        while si < len(scored) or ui < len(untested):
-            for _ in range(2):
-                if si < len(scored):
-                    reordered.append(scored[si][2]); si += 1
-            if ui < len(untested):
-                reordered.append(untested[ui]); ui += 1
-        if reordered != lst:
-            changes.append(f"{mode_name}: promoted {len(scored)} scored model(s); top={_entry_id(reordered[0])}")
-            if not dry_run:
-                container[key] = reordered
-
-    if not changes:
-        return f"[OK] Pool ordering already optimal for {len(ucb_map)} scored model(s) (dry_run={dry_run})."
-    if not dry_run:
-        BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(MODE_MODELS_PATH, BACKUPS_DIR / "mode_models.pre-bandit-sync.json.bak")
-        tmp = MODE_MODELS_PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, MODE_MODELS_PATH)
-        return "[OK] Synced empirical bandit rankings into mode_models.json:\n- " + "\n- ".join(changes)
-    return "[DRY-RUN] Proposed bandit routing updates:\n- " + "\n- ".join(changes)
+    routes = {}
+    for name in runtime.routing.read_modes(MODE_MODELS_PATH):
+        _, active, standby = red.get_mode_pools(name, domain=domain, min_trials=min_trials)
+        routes[name] = {"active": ["/".join(pair) for pair in active], "standby_count": len(standby)}
+    return json.dumps(
+        {"policy": "read-only, applied per request", "domain": domain, "dry_run": dry_run, "modes": routes}
+    )

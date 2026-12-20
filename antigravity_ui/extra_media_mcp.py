@@ -19,7 +19,7 @@ TOOLS = [
                 "accent_color": {"type": "string", "default": "#38bdf8"},
                 "width": {"type": "integer", "default": 1280},
                 "height": {"type": "integer", "default": 720},
-                "output_png": {"type": "string", "default": "/tmp/titan_media_out/card.png"}
+                "output_png": {"type": "string", "default": str(OUT_DIR / "card.png")}
             },
             "required": ["title"]
         }
@@ -34,7 +34,7 @@ TOOLS = [
                 "duration": {"type": "number", "default": 4.0},
                 "width": {"type": "integer", "default": 1280},
                 "height": {"type": "integer", "default": 720},
-                "output_mp4": {"type": "string", "default": "/tmp/titan_media_out/clip.mp4"}
+                "output_mp4": {"type": "string", "default": str(OUT_DIR / "clip.mp4")}
             },
             "required": ["text"]
         }
@@ -49,7 +49,7 @@ TOOLS = [
                 "width": {"type": "integer", "default": 768},
                 "height": {"type": "integer", "default": 768},
                 "seed": {"type": "integer", "default": 42},
-                "output_png": {"type": "string", "default": "/tmp/titan_media_out/draft.png"}
+                "output_png": {"type": "string", "default": str(OUT_DIR / "draft.png")}
             },
             "required": ["prompt"]
         }
@@ -72,7 +72,7 @@ def render_card(args: dict) -> str:
     accent = args.get("accent_color", "#38bdf8")
     w = int(args.get("width", 1280))
     h = int(args.get("height", 720))
-    out = Path(args.get("output_png", "/tmp/titan_media_out/card.png"))
+    out = Path(args.get("output_png", str(OUT_DIR / "card.png")))
     out.parent.mkdir(parents=True, exist_ok=True)
     svg_path = out.with_suffix(".svg")
     svg = (
@@ -92,7 +92,7 @@ def render_clip(args: dict) -> str:
     dur = max(0.5, min(30.0, float(args.get("duration", 4.0))))
     w = int(args.get("width", 1280))
     h = int(args.get("height", 720))
-    out = Path(args.get("output_mp4", "/tmp/titan_media_out/clip.mp4"))
+    out = Path(args.get("output_mp4", str(OUT_DIR / "clip.mp4")))
     out.parent.mkdir(parents=True, exist_ok=True)
     card_png = out.with_suffix(".card.png")
     render_card({"title": text, "subtitle": "Local Titan Media Studio", "width": w, "height": h, "output_png": str(card_png)})
@@ -110,7 +110,7 @@ def pollinations_draft(args: dict) -> str:
     w = int(args.get("width", 768))
     h = int(args.get("height", 768))
     seed = int(args.get("seed", 42))
-    out = Path(args.get("output_png", "/tmp/titan_media_out/draft.png"))
+    out = Path(args.get("output_png", str(OUT_DIR / "draft.png")))
     out.parent.mkdir(parents=True, exist_ok=True)
     url = f"https://image.pollinations.ai/prompt/{prompt}?width={w}&height={h}&seed={seed}&nologo=true"
     try:

@@ -5,13 +5,167 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import subprocess  # nosec B404
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
 AT_MODES: tuple[str, ...] = ("@titan", "@titan-max", "@titan-gpu", "@intelligence")
 REQUIRED_GATES: tuple[str, ...] = ("titan-check", "titan-mutate", "titan-critic")
+
+
+SOURCE_SUFFIXES = frozenset(
+    [
+        ".py",
+        ".pyi",
+        ".go",
+        ".cpp",
+        ".cc",
+        ".cxx",
+        ".c",
+        ".h",
+        ".hpp",
+        ".hxx",
+        ".hh",
+        ".rs",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".mts",
+        ".mjs",
+        ".cjs",
+        ".sql",
+        ".zig",
+        ".java",
+        ".kt",
+        ".cs",
+        ".swift",
+        ".sh",
+        ".ps1",
+        ".rb",
+        ".php",
+        ".vue",
+        ".svelte",
+        ".html",
+        ".css",
+        ".scss",
+        ".toml",
+        ".cmake",
+        ".cu",
+        ".cuh",
+        ".lua",
+        ".dart",
+        ".scala",
+        ".clj",
+        ".fs",
+        ".ex",
+        ".exs",
+        ".r",
+        ".jl",
+        ".hs",
+        ".m",
+        ".mm",
+        ".asm",
+        ".s",
+        ".pl",
+        ".proto",
+        ".graphql",
+    ]
+)
+BUILD_FILES = frozenset(
+    (
+        "CMakeLists.txt",
+        "Makefile",
+        "Dockerfile",
+        "package.json",
+        "tsconfig.json",
+        "go.mod",
+        "go.sum",
+        "Cargo.lock",
+        "package-lock.json",
+        "compile_commands.json",
+    )
+)
+EXCLUDED = frozenset(
+    (
+        ".git",
+        ".venv",
+        "venv",
+        "target",
+        "build",
+        "__pycache__",
+        ".titan-verify",
+        "dist",
+        "node_modules",
+        "vendor",
+        ".cache",
+        ".tox",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".hypothesis",
+    )
+)
+
+
+def _source(rel: Path) -> bool:
+    return not any(part in EXCLUDED for part in rel.parts) and (
+        rel.name in BUILD_FILES or rel.suffix.lower() in SOURCE_SUFFIXES
+    )
+
+
+def watched_sources(workspace: Path) -> list[Path]:
+    """Collect staged, unstaged, deleted and untracked sources. NUL delimiters preserve spaces."""
+    root = workspace.resolve()
+    if (root / ".git").exists():
+        try:
+            status = subprocess.run(  # nosec B603 B607
+                [
+                    "git",
+                    "--no-optional-locks",
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "--untracked-files=all",
+                    "--no-renames",
+                    "--",
+                    ".",
+                ],
+                capture_output=True,
+                cwd=root,
+                timeout=10,
+                check=True,
+            )
+            files = [Path(os.fsdecode(line[3:])) for line in status.stdout.split(b"\0") if len(line) > 3]
+            return sorted(
+                root / rel for rel in files if _source(rel) and not rel.is_absolute() and ".." not in rel.parts
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    result: list[Path] = []
+    for base, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in EXCLUDED and not d.endswith(".egg-info")]
+        result.extend(Path(base) / f for f in names if _source(Path(f)))
+    return sorted(result)
+
+
+def _digest(path: Path) -> str:
+    if path.is_symlink():
+        return "link:" + hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()
+    return sha256_file(path) if path.is_file() else "absent"
+
+
+def _required(data: dict[str, Any]) -> tuple[str, ...]:
+    modes = data.get("detected_modes") or []
+    if "@intelligence" in modes:
+        return ("titan-check", "titan-mutate", "titan-fusion")
+    if modes == ["@titan"]:
+        return ("titan-check", "titan-mutate")
+    return REQUIRED_GATES
 
 
 def sha256_file(path: Path) -> str:
@@ -44,7 +198,9 @@ def load_receipts(workspace: Path) -> dict[str, Any]:
 def save_receipts(workspace: Path, payload: dict[str, Any]) -> Path:
     rp = receipts_path(workspace)
     rp.parent.mkdir(parents=True, exist_ok=True)
-    rp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    with tempfile.NamedTemporaryFile("w", dir=rp.parent, delete=False, encoding="utf-8") as temp:
+        temp.write(json.dumps(payload, indent=2) + "\n")
+    os.replace(temp.name, rp)
     return rp
 
 
@@ -67,8 +223,8 @@ def record_gate_receipt(
     data = load_receipts(workspace)
     hashes: dict[str, str] = {}
     for tf in target_files:
-        if tf.is_file():
-            hashes[str(tf.resolve())] = sha256_file(tf)
+        path = workspace.resolve() / tf
+        hashes[str(path.absolute())] = _digest(path)
     entries: list[dict[str, Any]] = list(data.get("entries", []))
     entries.append(
         {
@@ -92,9 +248,7 @@ def verify_receipts_for_files(
     if not data.get("session_at_mode"):
         return True, []
 
-    current_hashes: dict[str, str] = {
-        str(p.resolve()): sha256_file(p) for p in watched_files if p.is_file()
-    }
+    current_hashes: dict[str, str] = {str(p.absolute()): _digest(p) for p in watched_files}
     if not current_hashes:
         return True, []
 
@@ -103,8 +257,10 @@ def verify_receipts_for_files(
     for gate in required_gates:
         ok = False
         for rec in reversed(entries):
-            if rec.get("gate") != gate or not rec.get("passed"):
+            if rec.get("gate") != gate:
                 continue
+            if not rec.get("passed"):
+                break
             rec_hashes: dict[str, str] = dict(rec.get("file_hashes") or {})
             if all(rec_hashes.get(fp) == digest for fp, digest in current_hashes.items()):
                 ok = True
@@ -132,12 +288,8 @@ def run_stop_hook(workspace: Path, hook_payload_raw: str | None = None) -> dict[
     if not data.get("session_at_mode"):
         return {"continue": True}
 
-    py_files = [
-        p
-        for p in sorted(workspace.rglob("*.py"))
-        if ".venv" not in p.parts and ".titan-verify" not in p.parts
-    ]
-    ok, missing = verify_receipts_for_files(workspace, py_files)
+    files = watched_sources(workspace)
+    ok, missing = verify_receipts_for_files(workspace, files, _required(data))
     if ok:
         return {"continue": True}
     return {
@@ -185,7 +337,9 @@ def main(argv: list[str] | None = None) -> int:
         set_at_mode_session(ws, active=False, prompt="")
         return 0
     if args.cmd == "record":
-        record_gate_receipt(ws, gate=args.gate, target_files=list(args.files), passed=bool(args.passed), detail=args.detail)
+        record_gate_receipt(
+            ws, gate=args.gate, target_files=list(args.files), passed=bool(args.passed), detail=args.detail
+        )
         return 0
     if args.cmd == "stop-hook":
         raw = sys.stdin.read() if not sys.stdin.isatty() else ""

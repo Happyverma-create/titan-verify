@@ -27,6 +27,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from titan_verify import orion_routing
 from titan_verify.adaptive_routing import (
     build_redteam_repair_prompt,
     compute_corpus_scores,
@@ -221,6 +222,8 @@ class Candidate:
     max_concurrency: int = 0
     provider_scoped_limit: bool = False
     max_input_chars: int = 0
+    standby: bool = False
+    limits: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -305,10 +308,71 @@ def _resolve_provider_key(env_var: str, saved: dict[str, str]) -> str:
     return saved_val if _is_clean_api_key(saved_val) else ""
 
 
+MODE_MODELS_PATH = Path.home() / ".titan-verify" / "mode_models.json"
+
+
+def _configured_candidates(saved: dict[str, str]) -> list[list[Candidate]]:
+    # Provider definitions supply transport metadata only. Config owns membership.
+    specs = {spec.name.replace("-", "_"): spec for spec in PROVIDERS}
+    for name, key, url in (
+        ("google_gemini", "GEMINI_API_KEY", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
+        ("mistral", "MISTRAL_API_KEY", "https://api.mistral.ai/v1/chat/completions"),
+        ("deepseek", "DEEPSEEK_API_KEY", "https://api.deepseek.com/v1/chat/completions"),
+    ):
+        specs[name] = ProviderSpec(name, key, url, ())
+    keys = {pid: _resolve_provider_key(spec.env_var, saved) for pid, spec in specs.items()}
+    if not keys["google_gemini"]:
+        keys["google_gemini"] = _resolve_provider_key("GOOGLE_API_KEY", saved)
+    gui = orion_routing.read_modes(MODE_MODELS_PATH.with_name("providers.json"))
+    for pid, rec in gui.items():
+        if pid in keys and not keys[pid] and isinstance(rec, dict) and rec.get("verified", True):
+            key = str(rec.get("api_key", "")).strip()
+            if _is_clean_api_key(key) and (
+                not rec.get("base_url") or specs[pid].url.startswith(str(rec["base_url"]).rstrip("/") + "/")
+            ):
+                keys[pid] = key
+    discovered = {m.name: p for p, sp in specs.items() for m in sp.models}
+    for pid, models in orion_routing.read_modes(MODE_MODELS_PATH.with_name("discovered_models.json")).items():
+        if pid in specs and isinstance(models, list):
+            for item in models:
+                if isinstance(item, str):
+                    discovered.setdefault(item, pid)
+    mode = orion_routing.read_modes(MODE_MODELS_PATH).get("intelligence")
+    active, standby = orion_routing.resolve_groups(mode, {p for p, k in keys.items() if k}, discovered)
+    limits = mode.get("limits", {}) if isinstance(mode, dict) else {}
+    bandit = orion_routing.read_modes(MODE_MODELS_PATH.with_name("model_bandit.json"))
+    buckets: dict[str, list[Candidate]] = {}
+    for reserve, group in ((False, active), (True, standby)):
+        for pid, mid in orion_routing.ranked(group, bandit, "systems"):
+            meta = limits.get(mid, {}) if isinstance(limits, dict) else {}
+            if not orion_routing.eligible(pid, mid, "systems", 0, meta):
+                continue
+            spec = specs[pid]
+            model = next((m for m in spec.models if m.name == mid), ModelSpec(mid))
+            buckets.setdefault(pid, []).append(
+                Candidate(
+                    spec.name,
+                    spec.url,
+                    keys[pid],
+                    mid,
+                    min(75, model.timeout_s),
+                    model.max_tokens,
+                    spec.max_concurrency or model.max_concurrency,
+                    spec.max_concurrency > 0,
+                    spec.max_input_chars,
+                    reserve,
+                    limits=meta if isinstance(meta, Mapping) else {},
+                )
+            )
+    return list(buckets.values())
+
+
 def _active_candidates_by_provider() -> list[list[Candidate]]:
     """Build per-provider candidate lists for all configured API keys."""
     per_provider: list[list[Candidate]] = []
     saved = _load_keyfile()
+    if MODE_MODELS_PATH.exists():
+        return _configured_candidates(saved)
     for spec in PROVIDERS:
         key = _resolve_provider_key(spec.env_var, saved)
         if not key:
@@ -388,7 +452,7 @@ def _build_rotated_schedule(
         for lst in ordered_providers:
             if idx < len(lst):
                 interleaved.append(lst[idx])
-    return interleaved
+    return sorted(interleaved, key=lambda c: c.standby)
 
 
 def _active_candidates() -> list[Candidate]:
@@ -622,7 +686,7 @@ def _post_chat_single(
     effective_max_tokens = max_tokens if max_tokens is not None else cand.max_tokens
     bounded_user_prompt = _fit_user_prompt(user_prompt, cand.max_input_chars)
     base_payload: dict[str, Any] = {
-        "model": cand.model,
+        "model": orion_routing.wire_model(cand.provider, cand.model),
         "temperature": temperature,
         "max_tokens": effective_max_tokens,
         "messages": [
@@ -710,10 +774,20 @@ def _post_chat_with_failover(
     require_json: bool = False,
     max_tokens: int | None = None,
 ) -> tuple[Candidate, str]:
-    """Try candidates in order; trip circuit breaker and fail over on 400/402/403/429/410/5xx/timeout."""
+    """Skip unsuitable payloads and trip the breaker on transport or availability failures."""
     errors: list[str] = []
+    size = len((system_prompt + user_prompt).encode())
     for cand in candidates:
         if _is_tripped(cand.provider, cand.model):
+            continue
+        if not orion_routing.eligible(
+            cand.provider,
+            cand.model,
+            "systems",
+            size,
+            cand.limits,
+            max_tokens if max_tokens is not None else cand.max_tokens,
+        ):
             continue
         try:
             print(f"[fusion] -> {cand.provider}/{cand.model}", file=sys.stderr, flush=True)
@@ -749,7 +823,10 @@ def _post_chat_with_failover(
                     raise ValueError("JSON response missing required approved field")
             return cand, content
         except (urllib.error.URLError, TimeoutError, KeyError, ValueError, OSError) as exc:
-            _trip_model(cand.provider, cand.model)
+            if not (isinstance(exc, urllib.error.HTTPError) and exc.code in (400, 413)) and not isinstance(
+                exc, ValueError
+            ):
+                _trip_model(cand.provider, cand.model)
             print(f"[fusion] !! {cand.provider}/{cand.model} failed ({exc}), switching...", file=sys.stderr, flush=True)
             errors.append(f"{cand.provider}/{cand.model}: {exc}")
     raise RuntimeError("All failover candidates exhausted: " + " | ".join(errors or ["no API keys set"]))

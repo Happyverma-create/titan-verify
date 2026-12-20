@@ -23,7 +23,7 @@ def test_at_mode_requires_fresh_sha256_receipts_and_invalidates_on_edit(tmp_path
     blocked = run_stop_hook(tmp_path, "")
     assert blocked.get("decision") == "continue"
 
-    for gate in ("titan-check", "titan-mutate", "titan-critic"):
+    for gate in ("titan-check", "titan-mutate", "titan-fusion"):
         record_gate_receipt(tmp_path, gate=gate, target_files=[target], passed=True)
 
     assert run_stop_hook(tmp_path, "") == {"continue": True}

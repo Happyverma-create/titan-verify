@@ -472,7 +472,7 @@ struct GridState {
         if (cnt == 0) return *this;
 
         int SRC = cnt, SNK = cnt + 1;
-        const long long SCALE = 1000, INF = (long long)1e15;
+        const long long SCALE = 1000;
         Dinic dinic(cnt + 2);
         auto node_of = [&](int r, int c) -> int {
             if (r < 0 || r >= H || c < 0 || c >= W) return SNK;

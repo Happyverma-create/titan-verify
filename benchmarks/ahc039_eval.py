@@ -3,8 +3,19 @@
 Generates deterministic inputs matching the official Gaussian-cluster generator and
 validates/scores polygons with exact 64-bit integer geometry in compiled C++.
 '''
-import argparse, concurrent.futures, json, math, os, random, shutil, statistics, subprocess, sys, time
+import argparse
+import concurrent.futures
+import json
+import math
+import os
+import random
+import shutil
+import statistics
+import subprocess
+import sys
+import time
 from pathlib import Path
+from typing import Any
 
 CACHE = Path.home() / ".titan-verify/cache"
 IN_DIR = CACHE / "ahc039_inputs"
@@ -143,7 +154,7 @@ int main(int argc, char** argv) {
 '''
 
 
-def ensure_scorer():
+def ensure_scorer() -> None:
     CACHE.mkdir(parents=True, exist_ok=True)
     if not SCORER_BIN.is_file() or (SCORER_CPP.is_file() and SCORER_CPP.read_text() != SCORER_SRC):
         SCORER_CPP.write_text(SCORER_SRC, encoding="utf-8")
@@ -197,7 +208,7 @@ def ensure_input(seed: int) -> Path:
     return p
 
 
-def eval_one(cmd_list: list, seed: int, tl_sec: float) -> dict:
+def eval_one(cmd_list: list[str], seed: int, tl_sec: float) -> dict[str, Any]:
     in_path = ensure_input(seed)
     out_path = CACHE / f"tmp_out_{os.getpid()}_{seed}.txt"
     t0 = time.perf_counter()
@@ -211,7 +222,7 @@ def eval_one(cmd_list: list, seed: int, tl_sec: float) -> dict:
             return {"seed": seed, "valid": False, "score": 0, "ms": ms, "reason": f"TLE({ms:.0f}ms)"}
         sc = subprocess.run([str(SCORER_BIN), str(in_path), str(out_path)], capture_output=True, text=True, timeout=15)
         kv = dict(tok.split("=", 1) for tok in sc.stdout.strip().split() if "=" in tok)
-        if kv.get("VALID") == "1":
+        if sc.returncode == 0 and kv.get("VALID") == "1":
             return {
                 "seed": seed, "valid": True, "score": int(kv["SCORE"]),
                 "mack": int(kv["MACK"]), "sard": int(kv["SARD"]),
@@ -225,7 +236,7 @@ def eval_one(cmd_list: list, seed: int, tl_sec: float) -> dict:
             out_path.unlink()
 
 
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser(description="Exact AHC039 Parallel Benchmark Evaluator")
     ap.add_argument("target", help="Compiled binary or .py script")
     ap.add_argument("--cases", type=int, default=20)
@@ -234,12 +245,14 @@ def main():
     ap.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 4))
     ns = ap.parse_args()
 
+    if ns.cases < 1 or ns.workers < 1 or not (0 < ns.tl < math.inf):
+        ap.error("cases, workers, and time limit must be positive and finite")
     ensure_scorer()
     seeds = list(range(ns.start_seed, ns.start_seed + ns.cases))
     for s in seeds:
         ensure_input(s)
 
-    target = Path(ns.target)
+    target = Path(ns.target).expanduser().resolve()
     cmd = [sys.executable, str(target)] if target.suffix == ".py" else [str(target)]
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=ns.workers) as ex:
@@ -265,6 +278,7 @@ def main():
     payload = {
         "score": proj_150 if valid_all else 0.0,
         "valid": valid_all,
+        "case_scores": {str(row["seed"]): row["score"] for row in results},
         "cases": len(results),
         "valid_cases": len(results) - len(invalid),
         "mean_per_case": round(mean_sc, 1),

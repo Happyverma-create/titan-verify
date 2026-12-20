@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from titan_verify.local_runner import _resolve_tool, build_low_priority_kwargs
+from titan_verify.local_runner import _resolve_tool, build_low_priority_kwargs, detect_stacks, python_test_files
 from titan_verify.run_on_kaggle import is_excluded_dir
 
 _EXTRA_COPY_SKIP: frozenset[str] = frozenset({"target", ".cargo", "coverage"})
@@ -778,7 +778,18 @@ def run_mutation_suite(
                 extra_tests = _find_matching_test_files(workspace, {m.file for m in mutants})
             else:
                 extra_tests = []
-            base_cmd = [*pytest_bin, "-x", "-q", *extra_tests]
+            suites, scripts = python_test_files(workspace, detect_stacks(workspace).python_files)
+            selected = {str((workspace / p).resolve()) for p in extra_tests}
+            if selected:
+                scripts = [p for p in scripts if str(p) in selected or any(str(q) in selected for q in p.parents)]
+                suites = [p for p in suites if str(p) in selected or any(str(q) in selected for q in p.parents)]
+            if scripts:
+                commands = [[*pytest_bin, "-x", "-q", *map(str, suites)]] if suites else []
+                commands.extend([[sys.executable, str(script)] for script in scripts])
+                driver = "import json,sys,subprocess\nfor cmd in json.loads(sys.argv[1]):\n rc=subprocess.call(cmd)\n if rc: sys.exit(rc)"
+                base_cmd = [sys.executable, "-c", driver, json.dumps(commands)]
+            else:
+                base_cmd = [*pytest_bin, "-x", "-q", *extra_tests]
 
         env = os.environ.copy()
         prev_pypath = env.get("PYTHONPATH", "")

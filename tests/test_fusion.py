@@ -216,6 +216,8 @@ def test_fusion_resolves_relative_paths_for_titan_critic_and_5_provider_rotation
     from titan_verify import fusion
 
     reset_circuit_breaker()
+    # Exercise legacy fallback independently of the developer’s local mode file.
+    monkeypatch.setattr(fusion, "MODE_MODELS_PATH", tmp_path / "absent.json")
     for var, val in (
         ("OPENROUTER_API_KEY", "sk-or-1"),
         ("NVIDIA_API_KEY", "nvapi-1"),

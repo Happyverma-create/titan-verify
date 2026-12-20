@@ -18,14 +18,17 @@ import datetime
 import json
 import math
 import os
-import random
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import orion_runtime as runtime
 
 HOME = Path.home()
 REDTEAM_MCP = Path(__file__).resolve().parent / "orion_redteam_mcp.py"
@@ -190,28 +193,12 @@ def _safe_id(name: str) -> str:
     return s[:64] or f"hyp-{int(time.time())}"
 
 
-def _detect_tiers() -> dict:
-    pools = {}
-    if MODE_MODELS_PATH.is_file():
-        try:
-            raw = json.loads(MODE_MODELS_PATH.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                for k, v in raw.items():
-                    cnt = len(v) if isinstance(v, list) else len(v.get("models") or v.get("pool") or []) if isinstance(v, dict) else 0
-                    if cnt:
-                        pools[k] = cnt
-        except Exception:
-            pass
-    scout = next((m for m in ("titan", "titan-gpu", "intelligence", "titan-max") if pools.get(m, 0) > 0), "intelligence")
-    cmd = next((m for m in ("intelligence", "titan-max", "titan-gpu", "titan") if pools.get(m, 0) > 0), "intelligence")
-    return {"scout": scout, "commander": cmd, "pools": pools}
+def _detect_tiers() -> dict[str, Any]:
+    return runtime.routing.detect_tiers(MODE_MODELS_PATH)
 
 
-def _resolve_mode(req: str, tier: str) -> str:
-    r = str(req or "auto").strip()
-    if r and r.lower() != "auto":
-        return r
-    return _detect_tiers()[tier]
+def _resolve_mode(req: str, tier: str, width: int = 1) -> str:
+    return runtime.resolve_mode(MODE_MODELS_PATH, req, tier, width)
 
 
 def _trim(s: str, n: int) -> str:
@@ -228,10 +215,10 @@ def _extract_code(text: str, lang: str = "python") -> str:
     if not blocks:
         return ""
     blocks.sort(key=len, reverse=True)
-    return blocks[0].strip()
+    return str(blocks[0]).strip()
 
 
-def _extract_json_block(text: str):
+def _extract_json_block(text: str) -> Any:
     blocks = re.findall(r"```json\s*\n([\s\S]*?)```", str(text or ""), re.IGNORECASE)
     for b in reversed(blocks):
         try:
@@ -248,7 +235,7 @@ def _extract_json_block(text: str):
     return None
 
 
-def _extract_responding_models(raw_out: str) -> list:
+def _extract_responding_models(raw_out: str) -> list[str]:
     models = []
     for m in re.finditer(r"^### \[\d+\]\s+([^\n(]+)", str(raw_out or ""), re.M):
         name = m.group(1).strip()
@@ -278,7 +265,7 @@ def _strip_redteam_header(raw_out: str) -> str:
 
 # ---------------- MODEL SKILL BANDIT ----------------
 
-def _ensure_bandit() -> dict:
+def _ensure_bandit() -> dict[str, Any]:
     TITAN_DIR.mkdir(parents=True, exist_ok=True)
     if BANDIT_PATH.is_file():
         try:
@@ -292,14 +279,13 @@ def _ensure_bandit() -> dict:
     return d
 
 
-def record_bandit_reward(model_ids: list, reward_0_to_1: float, domain: str = "general"):
+def record_bandit_reward(model_ids: list[str], reward_0_to_1: float, domain: str = "general") -> None:
     if not model_ids:
         return
     import fcntl
     r = max(0.0, min(1.0, float(reward_0_to_1)))
     TITAN_DIR.mkdir(parents=True, exist_ok=True)
     lock_file = BANDIT_PATH.with_suffix(".lock")
-    auto_sync = False
     with open(lock_file, "a+", encoding="utf-8") as lf:
         fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
         try:
@@ -317,20 +303,9 @@ def record_bandit_reward(model_ids: list, reward_0_to_1: float, domain: str = "g
             tmp = BANDIT_PATH.with_suffix(".tmp")
             tmp.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
             os.replace(tmp, BANDIT_PATH)
-            if d["total_trials"] > 0 and d["total_trials"] % 20 == 0 and not os.environ.get("ORION_NO_AUTO_BANDIT"):
-                auto_sync = True
         finally:
             fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
-    if auto_sync:
-        try:
-            import importlib.util as _ilu
-            _ap = Path(__file__).resolve().parent / "orion_apex_v6_engine.py"
-            if _ap.is_file():
-                _sp = _ilu.spec_from_file_location("orion_apex_v6_engine", str(_ap))
-                _am = _ilu.module_from_spec(_sp); _sp.loader.exec_module(_am)
-                _am.bandit_sync_routing(dry_run=False, min_trials=3)
-        except Exception:
-            pass
+
 
 def format_bandit_report(domain: str = "", limit: int = 12) -> str:
     d = _ensure_bandit()
@@ -360,7 +335,7 @@ def format_bandit_report(domain: str = "", limit: int = 12) -> str:
 
 # ---------------- DUAL EPISODIC STRATEGY MEMORY ----------------
 
-def _ensure_strategies() -> dict:
+def _ensure_strategies() -> dict[str, Any]:
     TITAN_DIR.mkdir(parents=True, exist_ok=True)
     if STRATEGY_PATH.is_file():
         try:
@@ -374,9 +349,9 @@ def _ensure_strategies() -> dict:
     return d
 
 
-def query_strategies(query: str = "", domain: str = "", limit: int = 5) -> list:
+def query_strategies(query: str = "", domain: str = "", limit: int = 5) -> list[dict[str, Any]]:
     d = _ensure_strategies()
-    items = d.get("strategies", [])
+    items: list[dict[str, Any]] = d.get("strategies", [])
     tokens = set(re.findall(r"[a-z0-9_]+", f"{query} {domain}".lower()))
     if not tokens:
         return items[:limit]
@@ -394,9 +369,11 @@ def query_strategies(query: str = "", domain: str = "", limit: int = 5) -> list:
     return [x[1] for x in scored[:limit]] if scored else items[:min(3, limit)]
 
 
-def log_strategy(domain: str, pattern: str, when_to_use: str, mechanism: str, tags=None) -> dict:
+def log_strategy(
+    domain: str, pattern: str, when_to_use: str, mechanism: str, tags: list[str] | None = None
+) -> dict[str, Any]:
     d = _ensure_strategies()
-    items = d["strategies"]
+    items: list[dict[str, Any]] = d["strategies"]
     key = (domain.strip().lower(), pattern.strip().lower())
     for ex in items:
         if (str(ex.get("domain", "")).lower(), str(ex.get("pattern", "")).lower()) == key:
@@ -440,46 +417,20 @@ def _query_bug_traps(query: str, domain: str, limit: int = 4) -> str:
 
 # ---------------- TRANSPORT ----------------
 
-def _call_llm(prompt: str, mode: str, max_models: int = 1, system_prompt: str = THINKER_SYS, file_paths=None, timeout: int = 210, slot_offset: int = 0) -> tuple:
-    if not REDTEAM_MCP.is_file():
-        return f"[ERROR] Backend {REDTEAM_MCP} not found.", []
-    args = {"mode": mode, "max_models": max(1, min(int(max_models), 10)), "prompt": prompt}
-    if file_paths:
-        args["file_paths"] = list(file_paths)
-    payload = json.dumps({
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "run_redteam", "arguments": args},
-    }) + "\n"
-    env = dict(os.environ)
-    env["ORION_SYSTEM_PROMPT"] = system_prompt
-    if int(slot_offset) > 0:
-        env["ORION_SLOT_OFFSET"] = str(int(slot_offset))
-    else:
-        env.pop("ORION_SLOT_OFFSET", None)
-    try:
-        proc = subprocess.run([sys.executable, str(REDTEAM_MCP)], input=payload, capture_output=True, text=True, timeout=timeout, env=env)
-    except subprocess.TimeoutExpired:
-        return f"[ERROR] Backend timed out after {timeout}s", []
-    except Exception as exc:
-        return f"[ERROR] Backend invocation failed: {exc}", []
-    for ln in reversed(proc.stdout.splitlines()):
-        s = ln.strip()
-        if s.startswith("{"):
-            try:
-                obj = json.loads(s)
-                if "result" in obj:
-                    raw = str(obj["result"]["content"][0]["text"])
-                    return _strip_redteam_header(raw), _extract_responding_models(raw)
-                if "error" in obj:
-                    return f"[ERROR] {obj['error']}", []
-            except Exception:
-                continue
-    return f"[ERROR] Empty backend output: {proc.stderr.strip()[:300]}", []
+def _call_llm(
+    prompt: str,
+    mode: str,
+    max_models: int = 1,
+    system_prompt: str = THINKER_SYS,
+    file_paths: list[str] | None = None,
+    timeout: int = 210,
+    slot_offset: int = 0,
+) -> tuple[str, list[str]]:
+    raw = runtime.panel(prompt, mode, max_models, system_prompt, file_paths, timeout, slot_offset)
+    return (_strip_redteam_header(raw), runtime.models(raw))
 
 
-# ---------------- SYMBOLIC PROOF & COUNTEREXAMPLE SANDBOX ----------------
-
-def run_symbolic_probe(probe_code: str, timeout: int = 20) -> dict:
+def run_symbolic_probe(probe_code: str, timeout: int = 20) -> dict[str, Any]:
     '''Execute a Python verification / counterexample probe in an isolated temp directory.'''
     try:
         compile(probe_code, "<symbolic_probe>", "exec")
@@ -500,17 +451,20 @@ def run_symbolic_probe(probe_code: str, timeout: int = 20) -> dict:
                 if "SYMBOLIC_VERDICT:" in ln:
                     verdict = ln.split("SYMBOLIC_VERDICT:", 1)[1].strip()
                     break
-            if verdict == "INCONCLUSIVE":
-                if p.returncode == 0:
-                    verdict = "VERIFIED (exit 0)"
-                else:
-                    verdict = f"FALSIFIED_OR_ERROR (exit {p.returncode})"
+            if verdict.startswith("VERIFIED") and p.returncode != 0:
+                verdict = "ERROR"
+            elif verdict.startswith("FALSIFIED") and p.returncode != 1:
+                verdict = "INCONCLUSIVE"
+            elif not re.match(r"^(?:VERIFIED|FALSIFIED)(?:$|\s*\|)", verdict):
+                verdict = "INCONCLUSIVE" if p.returncode == 0 else "ERROR"
             return {"verdict": verdict, "exit_code": p.returncode, "stdout": out[-3000:], "stderr": err[-1500:], "duration_sec": dur}
         except subprocess.TimeoutExpired:
             return {"verdict": f"TIMEOUT(>{timeout}s)", "exit_code": 124, "stdout": "", "stderr": "Probe timed out", "duration_sec": float(timeout)}
 
 
-def symbolic_check(claim: str, context: str = "", probe_code: str = "", mode: str = "auto", timeout: int = 20) -> dict:
+def symbolic_check(
+    claim: str, context: str = "", probe_code: str = "", mode: str = "auto", timeout: int = 20
+) -> dict[str, Any]:
     if probe_code and probe_code.strip():
         res = run_symbolic_probe(probe_code.strip(), timeout=timeout)
         res["generated_code"] = probe_code.strip()
@@ -549,7 +503,7 @@ def symbolic_check(claim: str, context: str = "", probe_code: str = "", mode: st
 
 # ---------------- SELF-BOOTSTRAPPING UNIVERSAL VERIFIER ----------------
 
-def synth_verifier(name: str, task: str, target_language: str = "python", mode: str = "auto") -> dict:
+def synth_verifier(name: str, task: str, target_language: str = "python", mode: str = "auto") -> dict[str, Any]:
     VERIFIERS_DIR.mkdir(parents=True, exist_ok=True)
     vname = _safe_id(name)
     vpath = VERIFIERS_DIR / f"{vname}_eval.py"
@@ -572,7 +526,7 @@ def synth_verifier(name: str, task: str, target_language: str = "python", mode: 
     if not code:
         return {"ok": False, "path": str(vpath), "error": "Failed to extract Python verifier block", "raw": raw[:400]}
 
-    def _meta_validate(script_code: str) -> tuple:
+    def _meta_validate(script_code: str) -> tuple[bool, str]:
         try:
             compile(script_code, str(vpath), "exec")
         except SyntaxError as exc:
@@ -591,7 +545,9 @@ def synth_verifier(name: str, task: str, target_language: str = "python", mode: 
                 p = subprocess.run([sys.executable, str(vpath), str(dummy), "--cases", "2"], capture_output=True, text=True, timeout=30)
             except subprocess.TimeoutExpired:
                 return False, "Meta-validation timed out (>30s) on broken dummy target"
-            jline = next((l for l in reversed(p.stdout.splitlines()) if l.strip().startswith("ORION_EVAL_JSON:")), "")
+            jline = next(
+                (line for line in reversed(p.stdout.splitlines()) if line.strip().startswith("ORION_EVAL_JSON:")), ""
+            )
             if not jline:
                 return False, f"Missing ORION_EVAL_JSON line. stdout={p.stdout[-250:]} stderr={p.stderr[-250:]}"
             try:
@@ -624,7 +580,7 @@ def synth_verifier(name: str, task: str, target_language: str = "python", mode: 
 
 # ---------------- UCB1 MCTS THOUGHT-GRAPH REASONING ----------------
 
-def ucb1_score(node: dict, parent_visits: int, c_explore: float = 1.41) -> float:
+def ucb1_score(node: dict[str, Any], parent_visits: int, c_explore: float = 1.41) -> float:
     if node.get("pruned"):
         return -1e9
     visits = int(node.get("visits", 0))
@@ -640,7 +596,7 @@ def _tree_path(session_id: str) -> Path:
     return d / "tree.json"
 
 
-def _save_tree(tree: dict) -> Path:
+def _save_tree(tree: dict[str, Any]) -> Path:
     p = _tree_path(tree["session_id"])
     tree["updated_at"] = _utc_now()
     tmp = p.with_suffix(".tmp")
@@ -649,8 +605,8 @@ def _save_tree(tree: dict) -> Path:
     return p
 
 
-def _select_ucb_frontier(tree: dict) -> dict:
-    nodes = tree["nodes"]
+def _select_ucb_frontier(tree: dict[str, Any]) -> dict[str, Any]:
+    nodes: list[dict[str, Any]] = tree["nodes"]
     by_id = {n["id"]: n for n in nodes}
     active = [n for n in nodes if not n.get("pruned") and n.get("depth", 0) < int(tree.get("max_depth", 3))]
     if not active:
@@ -669,7 +625,7 @@ def _select_ucb_frontier(tree: dict) -> dict:
     return best_node or max(active, key=lambda x: float(x.get("prm_score", 0.0)))
 
 
-def _backpropagate(tree: dict, node_id: str, reward_0_to_1: float):
+def _backpropagate(tree: dict[str, Any], node_id: str, reward_0_to_1: float) -> None:
     by_id = {n["id"]: n for n in tree["nodes"]}
     cur = by_id.get(node_id)
     while cur is not None:
@@ -679,7 +635,9 @@ def _backpropagate(tree: dict, node_id: str, reward_0_to_1: float):
         cur = by_id.get(pid) if pid else None
 
 
-def _grade_thought_node(task: str, domain: str, node_text: str, cmd_mode: str, file_paths=None) -> dict:
+def _grade_thought_node(
+    task: str, domain: str, node_text: str, cmd_mode: str, file_paths: list[str] | None = None
+) -> dict[str, Any]:
     prompt = (
         f"PROBLEM:\n{_trim(task, 2200)}\n\n"
         f"CANDIDATE REASONING BRANCH TO GRADE:\n{_trim(node_text, 4500)}\n\n"
@@ -722,13 +680,13 @@ def mcts_reason(
     iterations: int = 2,
     branch_factor: int = 3,
     max_depth: int = 3,
-    file_paths=None,
+    file_paths: list[str] | None = None,
     scout_mode: str = "auto",
     commander_mode: str = "auto",
-) -> dict:
+) -> dict[str, Any]:
     sid = _safe_id(session_id)
     tp = _tree_path(sid)
-    s_mode = _resolve_mode(scout_mode, "scout")
+    s_mode = _resolve_mode(scout_mode, "scout", int(branch_factor))
     c_mode = _resolve_mode(commander_mode, "commander")
     t0 = time.time()
 
@@ -797,7 +755,14 @@ def mcts_reason(
         rival_ctx = f"\nRIVAL HIGH-SCORING BRANCH ({rivals[0]['id']}, score={rivals[0]['prm_score']:.1f}):\n{_trim(rivals[0]['content'], 1800)}\n" if rivals else ""
 
         # ORION_V6_LISTWISE_MCTS: Expand siblings in parallel, then grade side-by-side via List-Wise MAV
-        def _expand_only(idx_op):
+        def _expand_only(
+            idx_op: tuple[int, dict[str, str]],
+            *,
+            depth: int = depth,
+            parent: dict[str, Any] = parent,
+            rival_ctx: str = rival_ctx,
+            it: int = it,
+        ) -> dict[str, Any]:
             idx, op = idx_op
             nid = f"d{depth}_n{len(tree['nodes']) + idx}"
             use_mode = c_mode if (depth >= 2 or op["id"] in ("cross_fuse", "adversarial_invert")) else s_mode
@@ -824,21 +789,18 @@ def mcts_reason(
 
         lw_map = {}
         try:
-            import importlib.util as _ilu
-            _ap = Path(__file__).resolve().parent / "orion_apex_v6_engine.py"
-            if _ap.is_file():
-                _sp = _ilu.spec_from_file_location("orion_apex_v6_engine", str(_ap))
-                _amod = _ilu.module_from_spec(_sp); _sp.loader.exec_module(_amod)
-                _mav = _amod.listwise_mav_rank(
-                    tree["task"],
-                    [{"id": x["id"], "content": f"Operator: {x['op']['name']}\n{x['content']}"} for x in expanded],
-                    criteria="Rank side-by-side on mathematical/algorithmic rigor, asymptotic leverage, edge-case defenses, and concrete falsifiable invariants.",
-                    num_verifiers=2,
-                    mode=c_mode,
-                    file_paths=file_paths,
-                )
-                if _mav.get("parsed_verifiers", 0) > 0:
-                    lw_map = {r["id"]: r for r in _mav["ranked"]}
+            import orion_apex_v6_engine as _amod
+
+            _mav = _amod.listwise_mav_rank(
+                tree["task"],
+                [{"id": x["id"], "content": f"Operator: {x['op']['name']}\n{x['content']}"} for x in expanded],
+                criteria="Rank side-by-side on mathematical/algorithmic rigor, asymptotic leverage, edge-case defenses, and concrete falsifiable invariants.",
+                num_verifiers=2,
+                mode=c_mode,
+                file_paths=file_paths,
+            )
+            if _mav.get("parsed_verifiers", 0) > 0:
+                lw_map = {r["id"]: r for r in _mav["ranked"]}
         except Exception:
             lw_map = {}
 
@@ -849,7 +811,7 @@ def mcts_reason(
             else:
                 prm = _grade_thought_node(tree["task"], tree["domain"], x["content"], c_mode, file_paths=file_paths)
             pruned = bool(prm.get("fatal_flaw") or float(prm.get("score", 50.0)) < 35.0)
-            record_bandit_reward(x["models"], float(prm.get("score", 50.0)) / 100.0, domain=tree["domain"])
+            record_bandit_reward(x["models"], float(prm.get("score", 50.0)) / 100.0, domain="review:" + tree["domain"])
             new_children.append({
                 "id": x["id"],
                 "parent_id": parent["id"],
@@ -939,7 +901,7 @@ def hyperion_solve(
     verify_invariant: bool = True,
     build_verifier: bool = False,
     target_language: str = "python",
-    file_paths=None,
+    file_paths: list[str] | None = None,
 ) -> str:
     dom = domain.strip().lower() or _classify_problem(task)
     sid = _safe_id(session_id or f"{dom}-{int(time.time())}")
@@ -990,7 +952,7 @@ def hyperion_solve(
         "4. **Concrete Execution / Implementation Plan** (ready for direct coding or APEX-EVOLVE)."
     )
     final_txt, synth_models = _call_llm(synth_prompt, mode=cmd_mode, max_models=1, system_prompt=THINKER_SYS, file_paths=file_paths, timeout=180)
-    record_bandit_reward(synth_models, min(1.0, best["prm_score"] / 100.0), domain=dom)
+    record_bandit_reward(synth_models, min(1.0, best["prm_score"] / 100.0), domain="review:" + dom)
 
     dt = time.time() - t0
     lines = [

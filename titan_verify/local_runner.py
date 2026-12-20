@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import importlib.util
 import json
@@ -158,7 +159,7 @@ def _resolve_tool(root: Path, tool: str) -> list[str] | None:
         root / ".venv" / venv_subdir / f"{tool}{exe_suffix}",
         root / "venv" / venv_subdir / f"{tool}{exe_suffix}",
         root / "node_modules" / ".bin" / (f"{tool}.cmd" if os.name == "nt" else tool),
-        Path(sys.executable).resolve().parent / f"{tool}{exe_suffix}",
+        Path(sys.executable).parent / f"{tool}{exe_suffix}",
     ]
     for candidate in candidates:
         if candidate.is_file():
@@ -541,6 +542,93 @@ def _python_targets(root: Path, py_files: Sequence[Path]) -> tuple[list[str], li
     return mypy_targets, bandit_targets
 
 
+def python_test_files(root: Path, files: Sequence[Path]) -> tuple[list[Path], list[Path]]:
+    """Separate framework tests from executable scripts without importing user code."""
+    suites = []
+    scripts = []
+    for file in files:
+        rel = file.relative_to(root)
+        named = file.name.startswith("test_") or file.name.endswith("_test.py")
+        if file.suffix != ".py" or not (named or "tests" in rel.parts) or file.name in ("__init__.py", "conftest.py"):
+            continue
+        try:
+            tree = ast.parse(file.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeError):
+            suites.append(file)
+            continue
+        main = False
+        executable = False
+        framework = False
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if node.name.startswith(("test_", "Test")) or (
+                    isinstance(node, ast.ClassDef)
+                    and any(ast.unparse(base).endswith("TestCase") for base in node.bases)
+                ):
+                    framework = True
+            elif isinstance(node, ast.If) and "__name__" in ast.unparse(node.test):
+                main = True
+            elif isinstance(node, ast.Assert) or (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)):
+                executable = True
+        if framework or (named and not (executable or main)):
+            suites.append(file)
+        elif main or (named and executable):
+            scripts.append(file)
+    return suites, scripts
+
+
+def cpp_flags(root: Path, src: Path) -> list[str]:
+    """Read only the language standard, defines and include paths from build metadata."""
+    is_c = src.suffix == ".c"
+    flags = []
+    standard = ""
+    for db in (root / "compile_commands.json", root / "build" / "compile_commands.json"):
+        if not db.is_file():
+            continue
+        try:
+            for entry in json.loads(db.read_text(encoding="utf-8")):
+                base = root / entry.get("directory", ".")
+                if (base / entry["file"]).resolve() != src.resolve():
+                    continue
+                args = iter(entry.get("arguments") or shlex.split(entry.get("command", "")))
+                for arg in args:
+                    if re.fullmatch(r"-std=(?:gnu|c)(?:\+\+)?(?:98|03|11|14|17|18|20|23|26|2a|2b|2c)", arg):
+                        standard = arg
+                    elif arg in ("-I", "-isystem"):
+                        flags.extend([arg, str(base / next(args))])
+                    elif arg.startswith("-I") and len(arg) > 2:
+                        flags.append("-I" + str(base / arg[2:]))
+                    elif arg.startswith(("-D", "-U")) and len(arg) > 2:
+                        flags.append(arg)
+                break
+        except (ValueError, AttributeError, TypeError, KeyError, OSError, StopIteration):
+            continue
+        if standard:
+            break
+    if not is_c and not standard:
+        cmake = root / "CMakeLists.txt"
+        text = cmake.read_text(errors="replace") if cmake.is_file() else ""
+        match = re.search(
+            r"(?i)(?:C(?:MAKE_)?XX_STANDARD\s+|CMAKE_CXX_STANDARD\s+|cxx_std_)(\d+)", re.sub(r"#[^\n]*", "", text)
+        )
+        modern = re.search(
+            r"#\s*include\s*<(?:expected|print|mdspan|stacktrace|flat_map)>|std::(?:expected|print|println|to_underlying|ranges::to)\b",
+            src.read_text(errors="replace"),
+        )
+        standard = "-std=c++" + (match[1] if match else "23" if modern else "20")
+    return [
+        standard or "-std=c17",
+        *flags,
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-pedantic",
+        "-fsanitize=address,undefined",
+        "-fno-sanitize-recover=all",
+        "-fno-omit-frame-pointer",
+    ]
+
+
 def _plan_stack_commands(root: Path, detected: StackDetection) -> list[tuple[str, str, list[str] | None, list[str]]]:
     """Return list of (step_name, stack, resolved_cmd_or_None, args) for detected stacks."""
     planned: list[tuple[str, str, list[str] | None, list[str]]] = []
@@ -553,18 +641,40 @@ def _plan_stack_commands(root: Path, detected: StackDetection) -> list[tuple[str
         if bandit_targets:
             bandit_args = ["-r", *bandit_targets, "-q"]
             planned.append(("bandit", "python", _resolve_tool(root, "bandit"), bandit_args))
-        has_tests = (root / "tests").is_dir() or any(
-            p.name.startswith("test_") or p.name.endswith("_test.py") for p in detected.python_files
-        )
-        if has_tests:
-            planned.append(("pytest", "python", _resolve_tool(root, "pytest"), ["-q", "--tb=short"]))
+        suites, scripts = python_test_files(root, detected.python_files)
+        if suites:
+            pytest_cmd = _resolve_tool(root, "pytest")
+            if pytest_cmd:
+                planned.append(("pytest", "python", pytest_cmd, ["-q", "--tb=short", *(str(f) for f in suites)]))
+            else:
+                planned.append(
+                    (
+                        "unittest",
+                        "python",
+                        [_resolve_project_python(root)],
+                        ["-m", "unittest", "discover", "-s", "tests" if (root / "tests").is_dir() else "."],
+                    )
+                )
+        for script in scripts:
+            planned.append((f"script:{script.name}", "python", [_resolve_project_python(root)], [str(script)]))
 
     if "ts_js" in detected.stacks:
         has_ts = (root / "tsconfig.json").is_file() or any(
             p.suffix.lower() in {".ts", ".tsx"} for p in detected.ts_js_files
         )
         if has_ts:
-            planned.append(("tsc", "ts_js", _resolve_tool(root, "tsc"), ["--noEmit", "--strict"]))
+            ts_args = ["--noEmit", "--strict"]
+            if not (root / "tsconfig.json").exists():
+                ts_args.extend(
+                    [
+                        "--target",
+                        "es2022",
+                        "--jsx",
+                        "preserve",
+                        *(str(f) for f in detected.ts_js_files if f.suffix in (".ts", ".tsx")),
+                    ]
+                )
+            planned.append(("tsc", "ts_js", _resolve_tool(root, "tsc"), ts_args))
         pkg_json_text = ""
         if (root / "package.json").is_file():
             pkg_json_text = (root / "package.json").read_text(encoding="utf-8", errors="replace")
@@ -576,6 +686,8 @@ def _plan_stack_commands(root: Path, detected: StackDetection) -> list[tuple[str
         )
         if has_vitest:
             planned.append(("vitest", "ts_js", _resolve_tool(root, "vitest"), ["run"]))
+        elif re.search(r'"test"\s*:', pkg_json_text) and "no test specified" not in pkg_json_text:
+            planned.append(("npm_test", "ts_js", _resolve_tool(root, "npm"), ["test"]))
         elif not has_ts and detected.ts_js_files:
             node_cmd = _resolve_tool(root, "node")
             for js_file in detected.ts_js_files:
@@ -599,6 +711,14 @@ def _plan_stack_commands(root: Path, detected: StackDetection) -> list[tuple[str
             )
             planned.append(("cargo_test", "rust", cargo_cmd, ["test"]))
 
+    if "c_cpp" in detected.stacks:
+        for build in (root / "build", root):
+            if (build / "CTestTestfile.cmake").is_file():
+                planned.append(("cmake_build", "c_cpp", _resolve_tool(root, "cmake"), ["--build", str(build)]))
+                planned.append(
+                    ("ctest", "c_cpp", _resolve_tool(root, "ctest"), ["--test-dir", str(build), "--output-on-failure"])
+                )
+                break
     return planned
 
 
@@ -638,7 +758,10 @@ def _run_c_cpp_checks(
         with tempfile.TemporaryDirectory() as tmpdir:
             if has_main:
                 out_bin = Path(tmpdir) / ("a.exe" if os.name == "nt" else "a.out")
-                cmd = [*compiler, "-fsanitize=address,undefined", "-g", "-O1", "-Wall", "-Wextra", str(src), "-o", str(out_bin)]
+                cmd = [*compiler, *cpp_flags(root, src), "-g", "-O1"]
+                if sys.platform == "linux":
+                    cmd.append("-no-pie")
+                cmd.extend([str(src), "-o", str(out_bin)])
                 rc, out, timed_out, dur = _run_subprocess(
                     cmd, cwd=root, timeout=remaining_timeout(), env=env, prio_kwargs=prio_kwargs
                 )
@@ -651,6 +774,17 @@ def _run_c_cpp_checks(
                 rc2, out2, timed_out2, dur2 = _run_subprocess(
                     [str(out_bin)], cwd=root, timeout=remaining_timeout(), env=env, prio_kwargs=prio_kwargs
                 )
+                if (
+                    rc2
+                    and "LeakSanitizer does not work under ptrace" in out2
+                    and "detect_leaks=" not in env.get("ASAN_OPTIONS", "")
+                ):
+                    scoped = {**env, "ASAN_OPTIONS": (env.get("ASAN_OPTIONS", "") + ":detect_leaks=0").lstrip(":")}
+                    rc2, out2, timed_out2, retry_ms = _run_subprocess(
+                        [str(out_bin)], cwd=root, timeout=remaining_timeout(), env=scoped, prio_kwargs=prio_kwargs
+                    )
+                    dur2 += retry_ms
+                    out2 = "Leak checks unavailable under ptrace. Retried ASan/UBSan without LSan.\n" + out2
                 if timed_out2:
                     steps.append(CheckStepResult(f"asan_run:{src.name}", "c_cpp", "timeout", rc2, dur2, out2))
                     return steps, True, "local_timeout_exceeded"
@@ -665,7 +799,7 @@ def _run_c_cpp_checks(
                     )
                 )
             else:
-                cmd = [*compiler, "-fsyntax-only", "-fsanitize=address,undefined", "-Wall", "-Wextra", str(src)]
+                cmd = [*compiler, "-fsyntax-only", *cpp_flags(root, src), str(src)]
                 rc, out, timed_out, dur = _run_subprocess(
                     cmd, cwd=root, timeout=remaining_timeout(), env=env, prio_kwargs=prio_kwargs
                 )
@@ -742,6 +876,7 @@ def run_local_checks(
 
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONPATH"] = str(resolved_root) + os.pathsep + env.get("PYTHONPATH", "")
     # Ensure project .venv/bin tools and Python see the workspace first.
     py_exe = _resolve_project_python(resolved_root)
     venv_bin = str(Path(py_exe).parent)
@@ -850,6 +985,33 @@ def run_local_checks(
                 )
             )
 
+        if detected.rust_files and not (resolved_root / "Cargo.toml").is_file():
+            rust = _resolve_tool(resolved_root, "rustc")
+            if not rust:
+                steps.append(CheckStepResult("rustc", "rust", "missing_tool", 127, 0.0, "Missing rustc"))
+            else:
+                with tempfile.TemporaryDirectory() as tmp:
+                    for file in detected.rust_files:
+                        out_file = Path(tmp) / ("test.exe" if os.name == "nt" else "test")
+                        for command in (
+                            [*rust, "--edition=2021", "--test", "-Dwarnings", str(file), "-o", str(out_file)],
+                            [str(out_file)],
+                        ):
+                            rc, out, timed, dur = _run_subprocess(
+                                command, cwd=resolved_root, timeout=_step_budget(), env=env, prio_kwargs=prio_kwargs
+                            )
+                            steps.append(
+                                CheckStepResult(
+                                    f"rustc:{file.name}",
+                                    "rust",
+                                    "timeout" if timed else "failed" if rc else "passed",
+                                    rc,
+                                    dur,
+                                    out,
+                                )
+                            )
+                            if timed or rc:
+                                break
         if detected.c_cpp_files:
             c_steps, need_burst, reason = _run_c_cpp_checks(
                 detected.c_cpp_files,

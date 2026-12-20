@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-'''Orion Intelligence 6.0 (V14 — OMNI-APEX: TEX x Z3-CEGIS x Rubric-MAV x HYPERION x APEX-EVOLVE) — Fable 5.2 x Astra 6.3 Hyper-Reasoning MCP Server.
+"""Orion Intelligence 12.0 — Adaptive search and verification MCP server.
 
 Architecture:
 - Tiered Model Router (Scout pool for wide parallel recon/candidates vs Commander pool for synthesis/judging)
-- Parallel ThreadPool fan-out over the untouched orion_redteam_mcp.py transport engine
+- Parallel ThreadPool fan-out over the shared panel transport
 - Persistent Mission Spine (~/.titan-verify/missions/) with assumption-challenging & anti-loop memory
 - Machine-Checkable DAG Decomposition (Fable 5.2 pattern)
 - Execution-Guided Best-of-N Candidate Tournament (Astra 6.3 + inference-time compute pattern)
 - Live Local Verification Receipts (verify_sandbox_gate) + Epistemic Honesty Gate (epistemic_audit)
 - 2-Round Signal-First Adversarial Debate Audit + Anti-Tunnel-Vision Root-Cause Council + Bug Ledger
-'''
+"""
 import concurrent.futures
 import datetime
 import json
@@ -19,7 +19,15 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import orion_adaptive as adaptive
+import orion_runtime as runtime
+import orion_v11 as v11
 
 HOME = Path.home()
 REDTEAM_MCP = Path(__file__).resolve().parent / "orion_redteam_mcp.py"
@@ -109,38 +117,19 @@ def _utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
-def _detect_router_tiers() -> dict:
-    pools = {}
-    if MODE_MODELS_PATH.is_file():
-        try:
-            raw = json.loads(MODE_MODELS_PATH.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                for k, v in raw.items():
-                    if isinstance(v, list) and v:
-                        pools[k] = len(v)
-                    elif isinstance(v, dict):
-                        cnt = len(v.get("models") or v.get("pool") or [])
-                        if cnt:
-                            pools[k] = cnt
-        except Exception:
-            pass
-    scout = next((m for m in ("titan", "titan-gpu", "intelligence", "titan-max") if pools.get(m, 0) > 0), "intelligence")
-    commander = next((m for m in ("intelligence", "titan-max", "titan-gpu", "titan") if pools.get(m, 0) > 0), "intelligence")
-    return {"scout_mode": scout, "commander_mode": commander, "pools": pools}
+def _detect_router_tiers() -> dict[str, Any]:
+    tiers = runtime.routing.detect_tiers(MODE_MODELS_PATH)
+    return {"scout_mode": tiers["scout"], "commander_mode": tiers["commander"], "pools": tiers["pools"]}
 
 
-def _resolve_tier_mode(requested: str, tier: str) -> str:
-    req = str(requested or "auto").strip()
-    if req and req.lower() != "auto":
-        return req
-    tiers = _detect_router_tiers()
-    return tiers["scout_mode"] if tier == "scout" else tiers["commander_mode"]
+def _resolve_tier_mode(req: str | None, tier: str, width: int = 1) -> str:
+    return runtime.resolve_mode(MODE_MODELS_PATH, req, tier, width)
 
 
-def _ensure_ledger() -> dict:
+def _ensure_ledger() -> dict[str, Any]:
     TITAN_DIR.mkdir(parents=True, exist_ok=True)
     if not LEDGER_PATH.is_file():
-        data = {"version": 3, "lessons": list(DEFAULT_LESSONS)}
+        data: dict[str, Any] = {"version": 3, "lessons": list(DEFAULT_LESSONS)}
         LEDGER_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return data
     try:
@@ -163,9 +152,9 @@ def _ensure_ledger() -> dict:
         return data
 
 
-def _query_ledger(query: str = "", domain: str = "", limit: int = 6) -> list:
+def _query_ledger(query: str = "", domain: str = "", limit: int = 6) -> list[dict[str, Any]]:
     data = _ensure_ledger()
-    lessons = data.get("lessons", [])
+    lessons: list[dict[str, Any]] = data.get("lessons", [])
     tokens = set(re.findall(r"[a-z0-9_]+", f"{query} {domain}".lower()))
     if not tokens:
         return lessons[-limit:]
@@ -185,7 +174,7 @@ def _query_ledger(query: str = "", domain: str = "", limit: int = 6) -> list:
     return [x[1] for x in scored[:limit]] if scored else lessons[:min(4, limit)]
 
 
-def _format_ledger_context(lessons: list) -> str:
+def _format_ledger_context(lessons: list[dict[str, Any]]) -> str:
     if not lessons:
         return "None recorded."
     return "\n".join(
@@ -195,9 +184,11 @@ def _format_ledger_context(lessons: list) -> str:
     )
 
 
-def _log_lesson(domain: str, bug_class: str, root_cause: str, prevention: str, tags=None) -> dict:
+def _log_lesson(
+    domain: str, bug_class: str, root_cause: str, prevention: str, tags: list[str] | None = None
+) -> dict[str, Any]:
     data = _ensure_ledger()
-    lessons = data["lessons"]
+    lessons: list[dict[str, Any]] = data["lessons"]
     norm_key = (domain.strip().lower(), bug_class.strip().lower())
     for existing in lessons:
         if (str(existing.get("domain", "")).lower(), str(existing.get("bug_class", "")).lower()) == norm_key:
@@ -230,19 +221,20 @@ def _mission_path(mission_id: str) -> Path:
     return MISSIONS_DIR / f"{_safe_id(mission_id)}.json"
 
 
-def _load_mission(mission_id: str):
+def _load_mission(mission_id: str) -> dict[str, Any] | None:
     if not mission_id:
         return None
     p = _mission_path(mission_id)
     if not p.is_file():
         return None
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
     except Exception:
         return None
 
 
-def _save_mission(mission: dict) -> Path:
+def _save_mission(mission: dict[str, Any]) -> Path:
     p = _mission_path(mission["mission_id"])
     mission["updated_at"] = _utc_now()
     tmp = p.with_suffix(".tmp")
@@ -251,7 +243,7 @@ def _save_mission(mission: dict) -> Path:
     return p
 
 
-def _format_mission_brief(mission: dict) -> str:
+def _format_mission_brief(mission: dict[str, Any] | None) -> str:
     if not mission:
         return ""
     lines = [
@@ -278,54 +270,21 @@ REASONING_SYSTEM_PROMPT = (
 )
 
 
-def _call_redteam(prompt: str, mode: str = "intelligence", max_models: int = 5, file_paths=None, timeout: int = 210, system_prompt: str = "", slot_offset: int = 0) -> str:
-    if not REDTEAM_MCP.is_file():
-        return f"[ERROR] Backend {REDTEAM_MCP} not found."
-    args = {"mode": mode, "max_models": max(1, min(int(max_models), 10)), "prompt": prompt}
-    if file_paths:
-        args["file_paths"] = list(file_paths)
-    payload = json.dumps({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {"name": "run_redteam", "arguments": args},
-    }) + "\n"
-    sub_env = dict(os.environ)
-    eff_sys = system_prompt.strip()
-    if not eff_sys and "NO_CRITICAL_BUGS" not in prompt:
-        eff_sys = REASONING_SYSTEM_PROMPT
-    if eff_sys:
-        sub_env["ORION_SYSTEM_PROMPT"] = eff_sys
-    else:
-        sub_env.pop("ORION_SYSTEM_PROMPT", None)
-    if int(slot_offset) > 0:
-        sub_env["ORION_SLOT_OFFSET"] = str(int(slot_offset))
-    else:
-        sub_env.pop("ORION_SLOT_OFFSET", None)
-    try:
-        proc = subprocess.run([sys.executable, str(REDTEAM_MCP)], input=payload, capture_output=True, text=True, timeout=timeout, env=sub_env)
-    except subprocess.TimeoutExpired:
-        return f"[ERROR] Red-Team backend timed out after {timeout}s."
-    except Exception as exc:
-        return f"[ERROR] Failed invoking Red-Team backend: {exc}"
-    for line in reversed(proc.stdout.splitlines()):
-        s = line.strip()
-        if not s.startswith("{"):
-            continue
-        try:
-            obj = json.loads(s)
-            if "result" in obj:
-                content = obj["result"].get("content", [])
-                if content and isinstance(content[0], dict):
-                    return str(content[0].get("text", ""))
-            if "error" in obj:
-                return f"[ERROR] Backend error: {obj['error']}"
-        except Exception:
-            continue
-    return f"[ERROR] Empty/unparseable backend response. stderr={proc.stderr.strip()[:400]}"
+def _call_redteam(
+    prompt: str,
+    mode: str = "intelligence",
+    max_models: int = 5,
+    file_paths: list[str] | None = None,
+    timeout: int = 210,
+    system_prompt: str = "",
+    slot_offset: int = 0,
+) -> str:
+    role = system_prompt.strip() or ("" if "NO_CRITICAL_BUGS" in prompt else REASONING_SYSTEM_PROMPT)
+    return runtime.panel(prompt, mode, max_models, role, file_paths, timeout, slot_offset)
 
-def _call_redteam_parallel(jobs: list, max_workers: int = 4) -> list:
-    results = [None] * len(jobs)
+
+def _call_redteam_parallel(jobs: list[dict[str, Any]], max_workers: int = 4) -> list[str]:
+    results = [""] * len(jobs)
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, max(1, len(jobs)))) as ex:
         fut_map = {ex.submit(_call_redteam, **job): idx for idx, job in enumerate(jobs)}
         for fut in concurrent.futures.as_completed(fut_map):
@@ -338,31 +297,23 @@ def _call_redteam_parallel(jobs: list, max_workers: int = 4) -> list:
 
 
 def _call_redteam_status() -> str:
-    if not REDTEAM_MCP.is_file():
-        return "missing"
-    payload = json.dumps({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {"name": "redteam_status", "arguments": {}},
-    }) + "\n"
-    try:
-        proc = subprocess.run([sys.executable, str(REDTEAM_MCP)], input=payload, capture_output=True, text=True, timeout=20)
-        for line in reversed(proc.stdout.splitlines()):
-            if line.strip().startswith("{"):
-                return json.loads(line)["result"]["content"][0]["text"]
-    except Exception as exc:
-        return f"error: {exc}"
-    return "unavailable"
+    import orion_redteam_mcp
+
+    return orion_redteam_mcp.redteam_status_text()
 
 
-def _smart_slice_files(file_paths, focus_keywords=None, chunk_lines: int = 850, max_slices: int = 4) -> list:
+def _smart_slice_files(
+    file_paths: str | list[str] | None,
+    focus_keywords: list[str] | None = None,
+    chunk_lines: int = 850,
+    max_slices: int = 4,
+) -> list[str]:
     if not file_paths:
         return []
     if isinstance(file_paths, str):
         file_paths = [file_paths]
     kw = [str(k).strip().lower() for k in (focus_keywords or []) if str(k).strip()]
-    slices = []
+    slices: list[str] = []
     for raw in file_paths:
         s = str(raw).strip()
         if re.match(r"^.*:\d+-\d+$", s):
@@ -379,7 +330,7 @@ def _smart_slice_files(file_paths, focus_keywords=None, chunk_lines: int = 850, 
         total = len(lines)
         if kw:
             hits = [i + 1 for i, ln in enumerate(lines) if any(k in ln.lower() for k in kw)]
-            windows = []
+            windows: list[tuple[int, int]] = []
             for h in hits:
                 lo = max(1, h - 80)
                 hi = min(total, h + chunk_lines - 80)
@@ -416,12 +367,13 @@ def _extract_python_block(text: str) -> str:
     if not blocks:
         return ""
     blocks.sort(key=len, reverse=True)
-    return blocks[0].strip()
+    return str(blocks[0]).strip()
 
 
 # ---------------- TOOL IMPLEMENTATIONS ----------------
 
-def tool_intelligence_status(_args: dict) -> str:
+
+def tool_intelligence_status(_args: dict[str, Any]) -> str:
     data = _ensure_ledger()
     tiers = _detect_router_tiers()
     rt_stat = _call_redteam_status()
@@ -435,7 +387,7 @@ def tool_intelligence_status(_args: dict) -> str:
         except Exception:
             pass
     return (
-        "Orion Intelligence 6.0 (V14 — OMNI-APEX: TEX x Z3-CEGIS x Rubric-MAV x HYPERION x APEX-EVOLVE) — READY\n"
+        "Orion Intelligence 12.0 — READY\n"
         f"- Backend: {REDTEAM_MCP} ({'present' if REDTEAM_MCP.is_file() else 'MISSING'})\n"
         f"- Red-Team transport: {rt_head}\n"
         f"- Tiered Router: scout_mode={tiers['scout_mode']} | commander_mode={tiers['commander_mode']} | pools={tiers['pools']}\n"
@@ -445,7 +397,7 @@ def tool_intelligence_status(_args: dict) -> str:
     )
 
 
-def tool_persistent_mission(args: dict) -> str:
+def tool_persistent_mission(args: dict[str, Any]) -> str:
     action = str(args.get("action", "status")).strip().lower()
     mid = _safe_id(args.get("mission_id") or "")
     if action == "list":
@@ -470,7 +422,7 @@ def tool_persistent_mission(args: dict) -> str:
         predicate = str(args.get("outcome_predicate", "")).strip()
         if not goal or not predicate:
             return "[ERROR] action='start' requires 'goal' and an executable 'outcome_predicate'."
-        mission = {
+        started: dict[str, Any] = {
             "mission_id": mid,
             "status": "active",
             "created_at": _utc_now(),
@@ -485,8 +437,8 @@ def tool_persistent_mission(args: dict) -> str:
             "failed_attempts": [],
             "verification_receipts": [],
         }
-        p = _save_mission(mission)
-        return f"[OK] Started Persistent Mission '{mid}' -> {p}\n" + _format_mission_brief(mission)
+        p = _save_mission(started)
+        return f"[OK] Started Persistent Mission '{mid}' -> {p}\n" + _format_mission_brief(started)
 
     mission = _load_mission(mid)
     if not mission:
@@ -553,12 +505,12 @@ def tool_persistent_mission(args: dict) -> str:
     return f"[ERROR] Unknown persistent_mission action: {action}"
 
 
-def tool_scout_swarm_recon(args: dict) -> str:
+def tool_scout_swarm_recon(args: dict[str, Any]) -> str:
     file_paths = args.get("file_paths") or []
     if not file_paths:
         return "[ERROR] 'file_paths' is required for scout_swarm_recon."
     question = str(args.get("question", "Map architecture, critical invariants, hidden coupling, and high-risk bug surfaces.")).strip()
-    scout_mode = _resolve_tier_mode(args.get("scout_mode", "auto"), "scout")
+    scout_mode = _resolve_tier_mode(args.get("scout_mode", "auto"), "scout", 6)
     cmd_mode = _resolve_tier_mode(args.get("commander_mode", "auto"), "commander")
     slices = _smart_slice_files(file_paths, focus_keywords=args.get("focus_keywords"), max_slices=int(args.get("max_slices", 4)))
     t0 = time.time()
@@ -568,7 +520,7 @@ def tool_scout_swarm_recon(args: dict) -> str:
         ("Scout-2: State, Memory & Concurrency", "Find mutable shared state, caches, locks, rollback paths, resource leaks, and complexity hotspots. Cite exact file:line."),
         ("Scout-3: Boundaries, Contracts & Traps", "Locate implicit assumptions, unchecked inputs, ABI/type boundaries, silent fallbacks, and untested error branches. Cite exact file:line."),
     ]
-    jobs = []
+    jobs: list[dict[str, Any]] = []
     for l_idx, (lens_name, lens_inst) in enumerate(lenses):
         prompt = (
             f"ROLE: Fable-5.2 Fast Recon Scout ({lens_name}).\n"
@@ -600,7 +552,7 @@ def tool_scout_swarm_recon(args: dict) -> str:
     )
 
 
-def tool_decompose_verifiable_graph(args: dict) -> str:
+def tool_decompose_verifiable_graph(args: dict[str, Any]) -> str:
     task = str(args.get("task", "")).strip()
     if not task:
         return "[ERROR] 'task' is required."
@@ -643,15 +595,28 @@ def tool_decompose_verifiable_graph(args: dict) -> str:
     return f"=== ORION INTELLIGENCE 3.0: VERIFIABLE DAG DECOMPOSITION ({dt:.1f}s, mode={cmd_mode}) ===\n{out}"
 
 
-def tool_deep_architect(args: dict) -> str:
+def _context(args: dict[str, Any]) -> tuple[list[str], str]:
+    from orion_system_forge import repo_context
+
+    raw_paths = args.get("file_paths") or []
+    paths = [raw_paths] if isinstance(raw_paths, str) else list(raw_paths)
+    base = args.get("repo_path", "")
+    if base:
+        base = str(Path(base).expanduser().resolve())
+        paths = [str(Path(base).expanduser() / path) for path in paths]
+    return paths, repo_context(base, paths)
+
+
+def tool_deep_architect(args: dict[str, Any]) -> str:
     task = str(args.get("task", "")).strip()
     if not task:
         return "[ERROR] 'task' is required."
     domain = str(args.get("domain", "")).strip()
     constraints = str(args.get("constraints", "")).strip()
-    scout_mode = _resolve_tier_mode(args.get("mode", "auto"), "scout")
+    scout_mode = _resolve_tier_mode(args.get("mode", "auto"), "scout", 8)
     cmd_mode = _resolve_tier_mode(args.get("judge_mode", "auto"), "commander")
-    file_paths = _smart_slice_files(args.get("file_paths") or [], max_slices=2)
+    file_paths, grounding = _context(args)
+    task += "\n" + grounding
     mission = _load_mission(args.get("mission_id", ""))
     mission_ctx = _format_mission_brief(mission)
 
@@ -681,7 +646,7 @@ def tool_deep_architect(args: dict) -> str:
     arch_out, break_out = _call_redteam_parallel(
         [
             {"prompt": p_arch, "mode": scout_mode, "max_models": 4, "file_paths": file_paths},
-            {"prompt": p_break, "mode": scout_mode, "max_models": 4, "file_paths": file_paths},
+            {"prompt": p_break, "mode": scout_mode, "slot_offset": 4, "max_models": 4, "file_paths": file_paths},
         ],
         max_workers=2,
     )
@@ -707,16 +672,17 @@ def tool_deep_architect(args: dict) -> str:
     )
 
 
-def tool_best_of_n_tournament(args: dict) -> str:
+def tool_best_of_n_tournament(args: dict[str, Any]) -> str:
     task = str(args.get("task", "")).strip()
     if not task:
         return "[ERROR] 'task' is required for best_of_n_tournament."
     n_cand = max(2, min(int(args.get("num_candidates", 3)), 4))
     language = str(args.get("language", "python")).strip().lower()
     test_code = str(args.get("test_code", "")).strip()
-    scout_mode = _resolve_tier_mode(args.get("scout_mode", "auto"), "scout")
+    scout_mode = _resolve_tier_mode(args.get("scout_mode", "auto"), "scout", n_cand)
     cmd_mode = _resolve_tier_mode(args.get("commander_mode", "auto"), "commander")
-    file_paths = _smart_slice_files(args.get("file_paths") or [], max_slices=2)
+    file_paths, grounding = _context(args)
+    task += "\n" + grounding
     t0 = time.time()
 
     strategies = [
@@ -726,7 +692,7 @@ def tool_best_of_n_tournament(args: dict) -> str:
         ("Candidate D — Alternative Paradigm", "Use a genuinely different data structure or control-flow paradigm than the obvious textbook approach."),
     ][:n_cand]
 
-    jobs = []
+    jobs: list[dict[str, Any]] = []
     for s_idx, (label, strat) in enumerate(strategies):
         prompt = (
             f"ROLE: Elite Engineer ({label}).\n"
@@ -770,52 +736,64 @@ def tool_best_of_n_tournament(args: dict) -> str:
                 except Exception as exc:
                     exec_scores.append(f"{label}: ERROR({exc})")
 
-    # Build compact Judge payload: only clean extracted code for passing/viable candidates
+    if exec_scores:
+        if not passed_candidates:
+            return "No candidate passed the supplied tests.\n" + "\n".join(exec_scores)
+        # Let a judge choose a tested ID only. It cannot append a new untested implementation.
+        by_index = {str(i): code for _, i, _, code in passed_candidates}
+        chosen = next(iter(by_index))
+        if len(by_index) > 1:
+            from orion_apex_v6_engine import _extract_json
+
+            prompt = (
+                f"Task: {task}\nSelect among passing IDs by simplicity and complexity. Return JSON with a single id.\n"
+            )
+            result = _extract_json(
+                _call_redteam(prompt + json.dumps({i: s[:4500] for i, s in by_index.items()}), cmd_mode, 1)
+            )
+            if isinstance(result, dict) and str(result.get("id")) in by_index:
+                chosen = str(result["id"])
+        return (
+            "\n".join(exec_scores)
+            + f"\nPassed supplied tests (ID {chosen})\n"
+            + chr(96) * 3
+            + language
+            + "\n"
+            + by_index[chosen]
+            + "\n"
+            + chr(96) * 3
+        )
+
+    # Without a test harness the result remains an unverified recommendation.
     judge_entries = []
-    passed_idxs = {idx for _, idx, _, _ in passed_candidates}
     for idx, (label, _) in enumerate(strategies):
-        if exec_scores and idx not in passed_idxs and passed_candidates:
-            judge_entries.append(f"=== {label} (ELIMINATED BY LIVE TEST) ===\n{exec_scores[idx]}")
-        elif extracted_codes[idx]:
+        if extracted_codes[idx]:
             judge_entries.append(f"=== {label} ===\n```{language}\n{_trim(extracted_codes[idx], 3200)}\n```")
         else:
             judge_entries.append(f"=== {label} ===\n{_trim(cand_outs[idx], 2600)}")
 
-    score_blob = "\n".join(exec_scores) if exec_scores else "No executable test_code harness supplied; judge strictly on correctness, invariants, and complexity."
+    score_blob = "Unverified. No executable test harness ran."
     judge_prompt = (
         "ROLE: Best-of-N Tournament Commander Judge.\n"
         f"TASK:\n{task}\n\n"
         f"LIVE EXECUTION SCOREBOARD:\n{score_blob}\n\n"
         "Compare the surviving candidates below:\n"
-        "1. Pick the PROVEN WINNER (or fuse the strongest verified parts into one clean final implementation).\n"
+        "1. Recommend one candidate. Label it unverified.\n"
         "2. State briefly why it beats the runner-up (Big-O, edge cases, clarity).\n"
-        "3. Output ONE clean final ```" + language + " code block.\n\n"
-        + "\n\n".join(judge_entries)
+        "3. Output ONE clean final ```" + language + " code block.\n\n" + "\n\n".join(judge_entries)
     )
 
-    # Brief pause to let free-tier rate-limit buckets recover before Commander Judge fires
-    time.sleep(1.5)
-    verdict = _call_redteam(judge_prompt, mode=cmd_mode, max_models=2, file_paths=file_paths, timeout=210)
-
-    # Graceful fallback: never discard live-verified passing code if the Judge times out
-    if verdict.startswith("[ERROR]") and passed_candidates:
-        passed_candidates.sort(key=lambda x: x[0])
-        best_dur, _, best_label, best_code = passed_candidates[0]
-        verdict = (
-            f"[FALLBACK — Judge unavailable: {verdict}]\n"
-            f"Auto-selected fastest live-verified PASS candidate: **{best_label}** ({best_dur:.3f}s)\n\n"
-            f"```{language}\n{best_code}\n```"
-        )
+    verdict = _call_redteam(judge_prompt, mode=cmd_mode, max_models=2, file_paths=file_paths, timeout=75)
 
     dt = time.time() - t0
     return (
         f"=== ORION INTELLIGENCE 3.0: BEST-OF-{n_cand} TOURNAMENT ({dt:.1f}s) ===\n"
         f"Parallel Candidates ({scout_mode}, 1 model/slot) -> Commander Judge ({cmd_mode}, 2 models)\n"
-        + (f"\n## LIVE EXECUTION SCOREBOARD\n{score_blob}\n" if exec_scores else "")
+        + f"\n{score_blob}\n"
         + f"\n## COMMANDER TOURNAMENT VERDICT\n{verdict}"
     )
 
-def tool_verify_sandbox_gate(args: dict) -> str:
+def tool_verify_sandbox_gate(args: dict[str, Any]) -> str:
     cmd = str(args.get("command", "")).strip()
     if not cmd:
         return "[ERROR] 'command' is required for verify_sandbox_gate."
@@ -824,7 +802,9 @@ def tool_verify_sandbox_gate(args: dict) -> str:
     label = str(args.get("label", "verification")).strip()
     t0 = time.time()
     try:
-        proc = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        from orion_commands import arguments
+
+        proc = subprocess.run(arguments(cmd), cwd=cwd, capture_output=True, text=True, timeout=timeout)
         dur = round(time.time() - t0, 3)
         rc = proc.returncode
         out_tail = proc.stdout[-6000:]
@@ -872,70 +852,123 @@ def tool_verify_sandbox_gate(args: dict) -> str:
     )
 
 
-def tool_deep_debate_audit(args: dict) -> str:
-    file_paths = args.get("file_paths") or []
-    if not file_paths:
-        return "[ERROR] 'file_paths' is required for deep_debate_audit."
-    goal = str(args.get("goal", "Find merge-blocking bugs, logic flaws, ABI/memory/state corruption, and complexity leaks.")).strip()
-    domain = str(args.get("domain", "")).strip()
-    focus_keywords = args.get("focus_keywords") or []
-    scout_mode = _resolve_tier_mode(args.get("mode", "auto"), "scout")
-    cmd_mode = _resolve_tier_mode(args.get("judge_mode", "auto"), "commander")
-    models_per_wave = int(args.get("models_per_wave", 5))
-    max_slices = int(args.get("max_slices", 3))
+def tool_deep_debate_audit(args: dict[str, Any]) -> str:
+    """Input-only reproduction. Neither model-written commands nor expected outputs are executed."""
+    from orion_apex_v6_engine import _extract_json
+    from orion_evidence import generated_cases, replay
 
-    slices = _smart_slice_files(file_paths, focus_keywords=focus_keywords, max_slices=max_slices)
-    lessons = _query_ledger(f"{goal} {' '.join(map(str, file_paths))}", domain, limit=6)
-    ledger_txt = _format_ledger_context(lessons)
-    t0 = time.time()
-
-    jobs, meta = [], []
-    for idx, slc in enumerate(slices, 1):
-        p_logic = (
-            f"ROLE: Astra-Style Bug Hunter — Wave A (Correctness, Invariants, Edge Cases). Slice {idx}/{len(slices)}: {slc}\n"
-            f"AUDIT GOAL: {goal}\nKNOWN TRAPS:\n{ledger_txt}\n\n"
-            "STRICT PRECISION RULES:\n"
-            "- Open immediately with what could break. ZERO style nitpicks or duplicate comments.\n"
-            "- Cite exact `file:line` from attached source ONLY.\n"
-            "- Every finding MUST include: Severity, Line(s), Concrete trigger input, Wrong vs Expected behavior.\n"
-            "- If clean, output `NO_CRITICAL_BUGS`."
-        )
-        p_state = (
-            f"ROLE: Astra-Style Bug Hunter — Wave B (State, Rollback, Memory, ABI, Concurrency, Complexity). Slice {idx}/{len(slices)}: {slc}\n"
-            f"AUDIT GOAL: {goal}\nKNOWN TRAPS:\n{ledger_txt}\n\n"
-            "STRICT PRECISION RULES:\n"
-            "- Focus strictly on hidden state corruption, silent fallbacks, leaks, O(N^2) blowups, rollback bugs, stack/ABI errors, and security flaws.\n"
-            "- Cite exact `file:line` ONLY with a concrete breaking scenario, or output `NO_CRITICAL_BUGS`."
-        )
-        jobs.append({"prompt": p_logic, "mode": scout_mode, "max_models": models_per_wave, "file_paths": [slc]})
-        meta.append((slc, "Wave A (Logic/Edge)"))
-        jobs.append({"prompt": p_state, "mode": scout_mode, "max_models": models_per_wave, "file_paths": [slc]})
-        meta.append((slc, "Wave B (State/ABI/Perf)"))
-
-    raw_outs = _call_redteam_parallel(jobs, max_workers=min(4, len(jobs)))
-    r1_parts = [f"### {meta[i][0]} — {meta[i][1]}\n{_trim(raw_outs[i], 5500)}" for i in range(len(jobs))]
-
-    p_judge = (
-        "ROLE: Ruthless Adversarial Commander Judge (Round 2 Cross-Examination & Hallucination Filter).\n"
-        f"AUDIT GOAL: {goal}\n"
-        "Verify every Round-1 claim directly against the attached source lines.\n"
-        "REJECT any hallucination, misread guard, or style nitpick. DEDUPLICATE overlaps.\n"
-        "OUTPUT:\n"
-        "1. **CONFIRMED MERGE-BLOCKING BUGS (Ranked)** — `file:line`, root cause, minimal reproducer, surgical fix.\n"
-        "2. **REJECTED FALSE POSITIVES** — 1-line reason each.\n"
-        "3. **NEW BUG-LEDGER CANDIDATES** — non-obvious bug classes worth remembering permanently.\n\n"
-        f"=== ROUND 1 PARALLEL FINDINGS ===\n{_trim(chr(10).join(r1_parts), 18500)}"
+    files, grounding = _context(args)
+    if not files:
+        raise ValueError("file_paths is required")
+    _, cases = generated_cases(args.get("fuzz") or {})
+    for key, value in (args.get("expected_outputs") or {}).items():
+        if key in cases and cases[key] != str(value).strip():
+            raise ValueError("Conflicting expected outputs")
+        cases[key] = str(value).strip()
+    if len(cases) > 512 or any(len(k) > 10000 for k in cases):
+        raise ValueError("Too many cases or oversized input")
+    goal = str(args.get("goal", "Find counterexamples to correctness and memory safety."))
+    domain = args.get("domain") or runtime.routing.usage_domain(goal + " " + " ".join(files))
+    cmd = _resolve_tier_mode(args.get("judge_mode"), "commander")
+    count = max(1, min(10, int(args.get("models_per_wave", 3))))
+    mode = _resolve_tier_mode(args.get("mode"), "scout", count * 2)
+    slices = _smart_slice_files(
+        files, args.get("focus_keywords"), max_slices=max(1, min(6, int(args.get("max_slices", 3))))
     )
-    judge_out = _call_redteam(p_judge, mode=cmd_mode, max_models=3, file_paths=slices[:2])
-    dt = time.time() - t0
-    return (
-        f"=== ORION INTELLIGENCE 3.0: PARALLEL 2-ROUND DEBATE AUDIT ({dt:.1f}s) ===\n"
-        f"Slices ({len(slices)}): {', '.join(slices)} | Waves ({scout_mode}) -> Commander Judge ({cmd_mode})\n\n"
-        f"## ROUND 2: VERIFIED COMMANDER VERDICT\n{judge_out}"
+    jobs: list[dict[str, Any]] = []
+    for slc in slices:
+        for index, lens in enumerate(("edge cases and invariants", "state changes, complexity and memory")):
+            prompt = (
+                f"{goal}\nFocus on {lens}. Inspect the attached file. {grounding[:6000]}\n"
+                f"Available stdin cases: {json.dumps(list(cases))[:8000]}\n"
+                'Return only JSON {"claims":[{"line":1,"stdin":"exact input","claim":"specific discrepancy"}]}. '
+                "Only use provided inputs when available. Empty claims if none. Never propose commands."
+            )
+            jobs.append(
+                {
+                    "prompt": prompt,
+                    "mode": mode,
+                    "max_models": count,
+                    "file_paths": [slc],
+                    "slot_offset": index * count,
+                    "system_prompt": "Report only concrete testable hypotheses in the requested JSON format.",
+                }
+            )
+    responses = _call_redteam_parallel(jobs)
+    confirmed: dict[tuple[str, str], dict[str, Any]] = {}
+    replay_cache: dict[tuple[str, str, str], subprocess.CompletedProcess[str]] = {}
+    suggestions: list[dict[str, Any]] = []
+    rejected = 0
+    errors = []
+    for job, raw in zip(jobs, responses, strict=True):
+        slc = job["file_paths"][0]
+        path = Path(re.sub(r":\d+-\d+$", "", slc)).expanduser()
+        if not path.is_file():
+            errors.append("Source file unavailable")
+            continue
+        sections = re.split(r"(?m)^### \[\d+\] ([^\n]+)\n", raw)
+        if len(sections) < 3:
+            errors.append("No critic replied")
+        for header, body in zip(sections[1::2], sections[2::2], strict=True):
+            obj = _extract_json(body)
+            if not isinstance(obj, dict) or not isinstance(obj.get("claims"), list):
+                errors.append("Malformed critic output")
+                continue
+            claims = obj["claims"][:8]
+            if not claims:
+                continue
+            if not cases:
+                suggestions.extend(
+                    {
+                        "file": str(path),
+                        "line": c.get("line"),
+                        "claim": str(c.get("claim", ""))[:240],
+                        "stdin": str(c.get("stdin", ""))[:400],
+                    }
+                    for c in claims
+                    if isinstance(c, dict)
+                )
+                continue
+            outcome = replay(path, claims, cases, replay_cache)
+            rejected += len(outcome["rejected"])
+            if "error" in outcome:
+                errors.append(outcome["error"])
+                continue
+            mid = header.removesuffix(" (failover)").strip()
+            import orion_hyperion_engine as hyp
+
+            hyp.record_bandit_reward([mid], len(outcome["confirmed"]) / len(claims), domain)
+            for finding in outcome["confirmed"]:
+                key = (finding["file"], finding["stdin"])
+                confirmed.setdefault(key, finding)
+    ranked = list(confirmed.values())
+    if len(ranked) > 1:
+        verdict = _call_redteam(
+            "Rank observed failures by impact. Return only JSON with an order array of zero-based indices.\n"
+            + json.dumps(ranked)[:18000],
+            cmd,
+            1,
+            system_prompt="Rank only the supplied evidence.",
+        )
+        order = _extract_json(verdict)
+        ids = order.get("order") if isinstance(order, dict) else None
+        if isinstance(ids, list) and all(type(i) is int for i in ids) and sorted(ids) == list(range(len(ranked))):
+            ranked = [ranked[i] for i in ids]
+    return json.dumps(
+        {
+            "reproduced_failures": ranked,
+            "rejected": rejected,
+            "unverified": suggestions[:12],
+            "errors": errors,
+            "note": "Only exit status and output differences are measured. Line and root cause are hypotheses."
+            if cases
+            else "Supply expected_outputs or an oracle-backed fuzz contract to authorize replay.",
+        },
+        indent=2,
     )
 
 
-def tool_epistemic_audit(args: dict) -> str:
+def tool_epistemic_audit(args: dict[str, Any]) -> str:
     claims = str(args.get("claims", "")).strip()
     if not claims:
         return "[ERROR] 'claims' (draft final answer / engineering summary) is required."
@@ -962,7 +995,7 @@ def tool_epistemic_audit(args: dict) -> str:
     return f"=== ORION INTELLIGENCE 3.0: EPISTEMIC HONESTY AUDIT ({dt:.1f}s, mode={cmd_mode}) ===\n{out}"
 
 
-def tool_generate_falsifiers(args: dict) -> str:
+def tool_generate_falsifiers(args: dict[str, Any]) -> str:
     spec = str(args.get("spec", "")).strip()
     file_paths = _smart_slice_files(args.get("file_paths") or [], focus_keywords=args.get("focus_keywords"), max_slices=2)
     if not spec and not file_paths:
@@ -984,7 +1017,7 @@ def tool_generate_falsifiers(args: dict) -> str:
     return f"=== ORION INTELLIGENCE 3.0: ADVERSARIAL FALSIFICATION BLUEPRINT ({dt:.1f}s) ===\n{out}"
 
 
-def tool_root_cause_council(args: dict) -> str:
+def tool_root_cause_council(args: dict[str, Any]) -> str:
     symptom = str(args.get("symptom", "")).strip()
     if not symptom:
         return "[ERROR] 'symptom' is required."
@@ -1011,7 +1044,7 @@ def tool_root_cause_council(args: dict) -> str:
     return f"=== ORION INTELLIGENCE 3.0: ROOT-CAUSE COUNCIL ({dt:.1f}s) ===\n{out}"
 
 
-def tool_bug_ledger(args: dict) -> str:
+def tool_bug_ledger(args: dict[str, Any]) -> str:
     action = str(args.get("action", "query")).strip().lower()
     if action == "log":
         bug_class = str(args.get("bug_class", "")).strip()
@@ -1029,23 +1062,20 @@ def tool_bug_ledger(args: dict) -> str:
 
 
 
-def _load_evolve_mod():
-    import importlib.util
-    ep = Path(__file__).resolve().parent / "orion_evolve_engine.py"
-    spec = importlib.util.spec_from_file_location("orion_evolve_engine", str(ep))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+def tool_evolve_init(args: dict[str, Any]) -> str:
+    import orion_evolve_engine as ev
 
-
-def tool_evolve_init(args: dict) -> str:
-    ev = _load_evolve_mod()
     arc = ev.init_run(
         run_id=str(args.get("run_id") or f"run-{int(time.time())}"),
         task=str(args.get("task", "")),
         eval_cmd=str(args.get("eval_cmd", "")),
         language=str(args.get("language", "cpp")),
         fast_eval_cmd=str(args.get("fast_eval_cmd", "")),
+        holdout_eval_cmd=str(args.get("holdout_eval_cmd", "")),
+        parity_cmd=str(args.get("parity_cmd", "")),
+        profile_cmd=str(args.get("profile_cmd", "")),
+        min_median_gain=float(args.get("min_median_gain", 0)),
+        paired=bool(args.get("paired", True)),
         workdir=str(args.get("workdir", "")),
         islands=args.get("islands"),
         seed_code=str(args.get("seed_code", "")),
@@ -1053,8 +1083,9 @@ def tool_evolve_init(args: dict) -> str:
     return "[OK] Initialized APEX-EVOLVE run.\n" + ev.format_status(arc["run_id"])
 
 
-def tool_evolve_step(args: dict) -> str:
-    ev = _load_evolve_mod()
+def tool_evolve_step(args: dict[str, Any]) -> str:
+    import orion_evolve_engine as ev
+
     res = ev.step_evolution(
         run_id=str(args.get("run_id", "")),
         generations=int(args.get("generations", 1)),
@@ -1065,8 +1096,9 @@ def tool_evolve_step(args: dict) -> str:
     return json.dumps(res, indent=2) + "\n\n" + ev.format_status(str(args.get("run_id", "")))
 
 
-def tool_evolve_crossover(args: dict) -> str:
-    ev = _load_evolve_mod()
+def tool_evolve_crossover(args: dict[str, Any]) -> str:
+    import orion_evolve_engine as ev
+
     res = ev.crossover_elites(
         run_id=str(args.get("run_id", "")),
         node_a=str(args.get("node_a", "")),
@@ -1077,24 +1109,16 @@ def tool_evolve_crossover(args: dict) -> str:
     return json.dumps(res, indent=2)
 
 
-def tool_evolve_status(args: dict) -> str:
-    ev = _load_evolve_mod()
+def tool_evolve_status(args: dict[str, Any]) -> str:
+    import orion_evolve_engine as ev
+
     return ev.format_status(str(args.get("run_id", "")))
 
 
-
 # ORION_HYPERION_V5_FUNCS_START
-def _load_hyperion_mod():
-    import importlib.util
-    hp = Path(__file__).resolve().parent / "orion_hyperion_engine.py"
-    spec = importlib.util.spec_from_file_location("orion_hyperion_engine", str(hp))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+def tool_hyperion_solve(args: dict[str, Any]) -> str:
+    import orion_hyperion_engine as hyp
 
-
-def tool_hyperion_solve(args: dict) -> str:
-    hyp = _load_hyperion_mod()
     return hyp.hyperion_solve(
         task=str(args.get("task", "")),
         session_id=str(args.get("session_id", "")),
@@ -1108,8 +1132,9 @@ def tool_hyperion_solve(args: dict) -> str:
     )
 
 
-def tool_mcts_reason(args: dict) -> str:
-    hyp = _load_hyperion_mod()
+def tool_mcts_reason(args: dict[str, Any]) -> str:
+    import orion_hyperion_engine as hyp
+
     res = hyp.mcts_reason(
         session_id=str(args.get("session_id") or f"mcts-{int(time.time())}"),
         task=str(args.get("task", "")),
@@ -1124,8 +1149,9 @@ def tool_mcts_reason(args: dict) -> str:
     return json.dumps(res, indent=2)
 
 
-def tool_symbolic_check(args: dict) -> str:
-    hyp = _load_hyperion_mod()
+def tool_symbolic_check(args: dict[str, Any]) -> str:
+    import orion_hyperion_engine as hyp
+
     res = hyp.symbolic_check(
         claim=str(args.get("claim", "")),
         context=str(args.get("context", "")),
@@ -1136,8 +1162,9 @@ def tool_symbolic_check(args: dict) -> str:
     return json.dumps(res, indent=2)
 
 
-def tool_synth_verifier(args: dict) -> str:
-    hyp = _load_hyperion_mod()
+def tool_synth_verifier(args: dict[str, Any]) -> str:
+    import orion_hyperion_engine as hyp
+
     res = hyp.synth_verifier(
         name=str(args.get("name") or f"ver-{int(time.time())}"),
         task=str(args.get("task", "")),
@@ -1147,8 +1174,9 @@ def tool_synth_verifier(args: dict) -> str:
     return json.dumps(res, indent=2)
 
 
-def tool_strategy_memory(args: dict) -> str:
-    hyp = _load_hyperion_mod()
+def tool_strategy_memory(args: dict[str, Any]) -> str:
+    import orion_hyperion_engine as hyp
+
     action = str(args.get("action", "query")).strip().lower()
     if action == "log":
         entry = hyp.log_strategy(
@@ -1165,38 +1193,35 @@ def tool_strategy_memory(args: dict) -> str:
     )
 
 
-def tool_model_bandit(args: dict) -> str:
-    hyp = _load_hyperion_mod()
+def tool_model_bandit(args: dict[str, Any]) -> str:
+    import orion_hyperion_engine as hyp
+
     return hyp.format_bandit_report(domain=str(args.get("domain", "")), limit=int(args.get("limit", 12)))
+
+
 # ORION_HYPERION_V5_FUNCS_END
 
 
 # ORION_APEX_V6_FUNCS_START
-def _load_apex_v6_mod():
-    import importlib.util
-    ap = Path(__file__).resolve().parent / "orion_apex_v6_engine.py"
-    spec = importlib.util.spec_from_file_location("orion_apex_v6_engine", str(ap))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+def tool_tex_cross_eval(args: dict[str, Any]) -> str:
+    import orion_apex_v6_engine as ap
 
-
-def tool_tex_cross_eval(args: dict) -> str:
-    ap = _load_apex_v6_mod()
+    files, grounding = _context(args)
     return ap.tex_cross_eval(
-        task=str(args.get("task", "")),
+        task=str(args.get("task", "")) + "\n" + grounding,
         language=str(args.get("language", "python")),
         num_candidates=int(args.get("num_candidates", 3)),
         num_test_suites=int(args.get("num_test_suites", 3)),
         rounds=int(args.get("rounds", 2)),
-        file_paths=args.get("file_paths") or [],
+        file_paths=files,
         scout_mode=str(args.get("scout_mode", "auto")),
         commander_mode=str(args.get("commander_mode", "auto")),
     )
 
 
-def tool_formal_cegis_prove(args: dict) -> str:
-    ap = _load_apex_v6_mod()
+def tool_formal_cegis_prove(args: dict[str, Any]) -> str:
+    import orion_apex_v6_engine as ap
+
     res = ap.formal_cegis_prove(
         claim=str(args.get("claim", "")),
         goal_type=str(args.get("goal_type", "verify_claim")),
@@ -1209,8 +1234,9 @@ def tool_formal_cegis_prove(args: dict) -> str:
     return json.dumps(res, indent=2)
 
 
-def tool_rubric_forge_solve(args: dict) -> str:
-    ap = _load_apex_v6_mod()
+def tool_rubric_forge_solve(args: dict[str, Any]) -> str:
+    import orion_apex_v6_engine as ap
+
     return ap.rubric_forge_solve(
         prompt=str(args.get("prompt", "")),
         context=str(args.get("context", "")),
@@ -1220,15 +1246,17 @@ def tool_rubric_forge_solve(args: dict) -> str:
     )
 
 
-def tool_bandit_sync_routing(args: dict) -> str:
-    ap = _load_apex_v6_mod()
+def tool_bandit_sync_routing(args: dict[str, Any]) -> str:
+    import orion_apex_v6_engine as ap
+
     return ap.bandit_sync_routing(
         dry_run=bool(args.get("dry_run", False)),
-        min_trials=int(args.get("min_trials", 2)),
+        min_trials=int(args.get("min_trials", 3)),
+        domain=str(args.get("domain", "systems")),
     )
 # ORION_APEX_V6_FUNCS_END
 
-TOOLS = [
+TOOLS: list[dict[str, Any]] = [
     {
         "name": "intelligence_status",
         "description": "Inspect Orion Intelligence 3.0 status, Scout/Commander tiered model routing, active Persistent Missions, Red-Team backend health, and Bug Ledger count.",
@@ -1240,10 +1268,16 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["start", "checkpoint", "challenge_assumptions", "status", "list", "complete"]},
+                "action": {
+                    "type": "string",
+                    "enum": ["start", "checkpoint", "challenge_assumptions", "status", "list", "complete"],
+                },
                 "mission_id": {"type": "string"},
                 "goal": {"type": "string"},
-                "outcome_predicate": {"type": "string", "description": "Executable condition that defines true completion."},
+                "outcome_predicate": {
+                    "type": "string",
+                    "description": "Executable condition that defines true completion.",
+                },
                 "domain": {"type": "string"},
                 "assumptions": {"type": "array", "items": {"type": "string"}},
                 "note": {"type": "string"},
@@ -1313,7 +1347,10 @@ TOOLS = [
                 "task": {"type": "string"},
                 "num_candidates": {"type": "integer", "default": 3},
                 "language": {"type": "string", "default": "python"},
-                "test_code": {"type": "string", "description": "Optional Python test script importing `candidate` to execute live against every candidate."},
+                "test_code": {
+                    "type": "string",
+                    "description": "Optional Python test script importing `candidate` to execute live against every candidate.",
+                },
                 "file_paths": {"type": "array", "items": {"type": "string"}},
                 "scout_mode": {"type": "string", "default": "auto"},
                 "commander_mode": {"type": "string", "default": "auto"},
@@ -1323,7 +1360,7 @@ TOOLS = [
     },
     {
         "name": "verify_sandbox_gate",
-        "description": "Execute real verification commands (pytest, gcc, fuzzers, benchmarks) locally, capture exit code/timing/output, and log proof receipts to a persistent mission.",
+        "description": "Run one trusted executable with arguments (pytest, gcc, fuzzers, benchmarks) locally, capture exit code/timing/output, and log proof receipts to a persistent mission.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1421,12 +1458,21 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "run_id": {"type": "string"},
-                "task": {"type": "string", "description": "Full problem specification, constraints, and scoring formula."},
-                "eval_cmd": {"type": "string", "description": "Shell command using {bin} or {src} that outputs ORION_EVAL_JSON:{score, valid, ...}."},
+                "task": {
+                    "type": "string",
+                    "description": "Full problem specification, constraints, and scoring formula.",
+                },
+                "eval_cmd": {
+                    "type": "string",
+                    "description": "Shell command using {bin} or {src} that outputs ORION_EVAL_JSON:{score, valid, ...}.",
+                },
                 "fast_eval_cmd": {"type": "string", "description": "Optional fast Stage-1 cascade screening command."},
                 "language": {"type": "string", "default": "cpp", "enum": ["cpp", "python", "rust"]},
                 "workdir": {"type": "string"},
-                "seed_code": {"type": "string", "description": "Optional initial baseline source code to score at Gen 0."},
+                "seed_code": {
+                    "type": "string",
+                    "description": "Optional initial baseline source code to score at Gen 0.",
+                },
                 "islands": {"type": "array", "items": {"type": "object"}},
             },
             "required": ["run_id", "task", "eval_cmd"],
@@ -1517,7 +1563,10 @@ TOOLS = [
             "properties": {
                 "claim": {"type": "string"},
                 "context": {"type": "string"},
-                "probe_code": {"type": "string", "description": "Optional direct Python probe script to run in the sandbox."},
+                "probe_code": {
+                    "type": "string",
+                    "description": "Optional direct Python probe script to run in the sandbox.",
+                },
                 "mode": {"type": "string", "default": "auto"},
                 "timeout": {"type": "integer", "default": 20},
             },
@@ -1592,9 +1641,16 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "claim": {"type": "string"},
-                "goal_type": {"type": "string", "default": "verify_claim", "enum": ["verify_claim", "prove_theorem", "synthesize_invariant"]},
+                "goal_type": {
+                    "type": "string",
+                    "default": "verify_claim",
+                    "enum": ["verify_claim", "prove_theorem", "synthesize_invariant"],
+                },
                 "context": {"type": "string"},
-                "probe_code": {"type": "string", "description": "Optional direct Z3/SymPy Python script to run inside the formal sandbox."},
+                "probe_code": {
+                    "type": "string",
+                    "description": "Optional direct Z3/SymPy Python script to run inside the formal sandbox.",
+                },
                 "max_iters": {"type": "integer", "default": 4},
                 "mode": {"type": "string", "default": "auto"},
                 "timeout": {"type": "integer", "default": 25},
@@ -1618,7 +1674,7 @@ TOOLS = [
     },
     {
         "name": "bandit_sync_routing",
-        "description": "Close the model_bandit.json feedback loop: safely reorder ~/.titan-verify/mode_models.json using empirical UCB scores (keeping backup & exploration slots).",
+        "description": "Preview empirical per-request routing without changing the saved configuration.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1635,10 +1691,10 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "repo_path": {"type": "string", "description": "Root directory of the codebase."},
-                "max_files": {"type": "integer", "default": 160}
+                "max_files": {"type": "integer", "default": 160},
             },
-            "required": ["repo_path"]
-        }
+            "required": ["repo_path"],
+        },
     },
     {
         "name": "forge_apply_and_verify",
@@ -1650,10 +1706,10 @@ TOOLS = [
                 "patch_text": {"type": "string"},
                 "verify_cmd": {"type": "string"},
                 "timeout": {"type": "integer", "default": 180},
-                "commit_on_pass": {"type": "boolean", "default": True}
+                "commit_on_pass": {"type": "boolean", "default": True},
             },
-            "required": ["repo_path", "patch_text", "verify_cmd"]
-        }
+            "required": ["repo_path", "patch_text", "verify_cmd"],
+        },
     },
     {
         "name": "evolve_forget_epoch",
@@ -1662,73 +1718,115 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "run_id": {"type": "string"},
-                "reason": {"type": "string", "default": "manual_break_plateau"}
+                "reason": {"type": "string", "default": "manual_break_plateau"},
             },
-            "required": ["run_id"]
-        }
-    }
+            "required": ["run_id"],
+        },
+    },
 ]
 
 # === ORION V9.0 METACOG-PRIME / V8.0 FORGE HANDLERS ===
-import json as _orion_json, sys as _orion_sys
-from pathlib import Path as _OrionPath
 
-def _orion_v9_ensure_path():
-    _d = str(_OrionPath(__file__).resolve().parent)
-    if _d not in _orion_sys.path:
-        _orion_sys.path.insert(0, _d)
+def _orion_v9_ensure_path() -> None:
+    _d = str(Path(__file__).resolve().parent)
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
 
-def _orion_h_metacog_plan(a):
+
+def _orion_h_metacog_plan(a: dict[str, Any]) -> str:
     _orion_v9_ensure_path()
     import orion_metacog_engine as _mc
-    return _orion_json.dumps(_mc.assess_and_plan_thinking(a['task'], a.get('context_summary', '')), indent=2)
 
-def _orion_h_metacog_verify_sandbox(a):
+    return json.dumps(_mc.assess_and_plan_thinking(a["task"], a.get("context_summary", "")), indent=2)
+
+
+def _orion_h_metacog_verify_sandbox(a: dict[str, Any]) -> str:
+    _orion_v9_ensure_path()
+    from orion_evidence import verify
+
+    return json.dumps(
+        verify(
+            a["code"],
+            language=a.get("language", "python"),
+            test_harness=a.get("test_harness", ""),
+            reference_code=a.get("reference_code", ""),
+            fuzz=a.get("fuzz"),
+            expected_outputs=a.get("expected_outputs"),
+            diff_inputs=a.get("diff_inputs") or [],
+            sanitize=bool(a.get("sanitize", True)),
+        ),
+        indent=2,
+    )
+
+
+def _orion_h_metacog_dialectic_solve(a: dict[str, Any]) -> str:
     _orion_v9_ensure_path()
     import orion_metacog_engine as _mc
-    return _orion_json.dumps(_mc.adversarial_verify_artifact(
-        a['code'], language=a.get('language', 'python'),
-        test_harness=a.get('test_harness', ''), reference_code=a.get('reference_code', ''),
-        diff_inputs=a.get('diff_inputs') or [], sanitize=bool(a.get('sanitize', True)),
-    ), indent=2)
 
-def _orion_h_metacog_dialectic_solve(a):
+    return json.dumps(
+        _mc.dialectic_self_interrogate(
+            a["task"],
+            draft_code=a.get("draft_code", ""),
+            language=a.get("language", "python"),
+            test_harness=a.get("test_harness", ""),
+            reference_code=a.get("reference_code", ""),
+            fuzz=a.get("fuzz"),
+            expected_outputs=a.get("expected_outputs"),
+            diff_inputs=a.get("diff_inputs") or [],
+            max_rounds=int(a.get("max_rounds", 3)),
+            mode=a.get("mode", "auto"),
+            budget_seconds=a.get("budget_seconds", 150),
+        ),
+        indent=2,
+    )
+
+
+def _orion_h_metacog_discipline_memory(a: dict[str, Any]) -> str:
     _orion_v9_ensure_path()
     import orion_metacog_engine as _mc
-    return _orion_json.dumps(_mc.dialectic_self_interrogate(
-        a['task'], draft_code=a.get('draft_code', ''), language=a.get('language', 'python'),
-        test_harness=a.get('test_harness', ''), reference_code=a.get('reference_code', ''),
-        diff_inputs=a.get('diff_inputs') or [], max_rounds=int(a.get('max_rounds', 3)),
-        mode=a.get('mode', 'auto'),
-    ), indent=2)
 
-def _orion_h_metacog_discipline_memory(a):
-    _orion_v9_ensure_path()
-    import orion_metacog_engine as _mc
-    if a.get('action') == 'record':
-        return _orion_json.dumps(_mc.record_discipline_lesson(
-            a.get('domain', 'general'), a.get('bug_class', 'invariant'),
-            a.get('invariant_rule', ''), a.get('pattern_used', ''), bool(a.get('passed', True)),
-        ), indent=2)
-    return _orion_json.dumps(_mc.query_discipline_memory(a.get('domain', 'general'), a.get('task', '')), indent=2)
+    if a.get("action") == "record":
+        return json.dumps(
+            _mc.record_discipline_lesson(
+                a.get("domain", "general"),
+                a.get("bug_class", "invariant"),
+                a.get("invariant_rule", ""),
+                a.get("pattern_used", ""),
+                bool(a.get("passed", True)),
+            ),
+            indent=2,
+        )
+    return json.dumps(_mc.query_discipline_memory(a.get("domain", "general"), a.get("task", "")), indent=2)
 
-def _orion_h_forge_index_repo(a):
+
+def _orion_h_forge_index_repo(a: dict[str, Any]) -> str:
     _orion_v9_ensure_path()
     import orion_system_forge as _sf
-    return _sf.format_repo_map(_sf.index_repository(a['repo_path'], max_files=int(a.get('max_files', 160))))
 
-def _orion_h_forge_apply_and_verify(a):
+    return _sf.format_repo_map(_sf.index_repository(a["repo_path"], max_files=int(a.get("max_files", 160))))
+
+
+def _orion_h_forge_apply_and_verify(a: dict[str, Any]) -> str:
     _orion_v9_ensure_path()
     import orion_system_forge as _sf
-    return _orion_json.dumps(_sf.transactional_apply_and_verify(
-        a['repo_path'], a['patch_text'], a['verify_cmd'],
-        timeout=int(a.get('timeout', 180)), commit_on_pass=bool(a.get('commit_on_pass', True)),
-    ), indent=2)
 
-def _orion_h_evolve_forget_epoch(a):
+    return json.dumps(
+        _sf.transactional_apply_and_verify(
+            a["repo_path"],
+            a["patch_text"],
+            a["verify_cmd"],
+            timeout=int(a.get("timeout", 180)),
+            commit_on_pass=bool(a.get("commit_on_pass", True)),
+        ),
+        indent=2,
+    )
+
+def _orion_h_evolve_forget_epoch(a: dict[str, Any]) -> str:
     _orion_v9_ensure_path()
     import orion_evolve_engine as _ev
-    return _orion_json.dumps(_ev.forget_epoch(a['run_id'], reason=str(a.get('reason', 'manual_break_plateau'))), indent=2)
+
+    return json.dumps(_ev.forget_epoch(a["run_id"], reason=str(a.get("reason", "manual_break_plateau"))), indent=2)
+
 
 TOOLS.extend([{'name': 'metacog_plan',
   'description': 'Adaptive Thinking Depth & Discipline Planner (Tiers 0-3): classifies task complexity/domain, selects '
@@ -1773,7 +1871,10 @@ TOOLS.extend([{'name': 'metacog_plan',
                                  'passed': {'type': 'boolean', 'default': True}},
                   'required': ['action']}}])
 
-DISPATCH = {
+DISPATCH: dict[str, Callable[[dict[str, Any]], str]] = {
+    "forge_index_repo": _orion_h_forge_index_repo,
+    "forge_apply_and_verify": _orion_h_forge_apply_and_verify,
+    "evolve_forget_epoch": _orion_h_evolve_forget_epoch,
     "intelligence_status": tool_intelligence_status,
     "persistent_mission": tool_persistent_mission,
     "scout_swarm_recon": tool_scout_swarm_recon,
@@ -1808,12 +1909,213 @@ DISPATCH = {
 DISPATCH.update({"metacog_plan": _orion_h_metacog_plan, "metacog_verify_sandbox": _orion_h_metacog_verify_sandbox, "metacog_dialectic_solve": _orion_h_metacog_dialectic_solve, "metacog_discipline_memory": _orion_h_metacog_discipline_memory})
 
 
-def _send(obj: dict):
+def tool_adaptive_solve(args: dict[str, Any]) -> str:
+    import orion_metacog_engine as engine
+    from orion_context import files
+
+    paths, summary = _context(args)
+    opts = {
+        k: v
+        for k, v in args.items()
+        if k
+        in {
+            "language",
+            "test_harness",
+            "reference_code",
+            "diff_inputs",
+            "draft_code",
+            "mode",
+            "max_rounds",
+            "fuzz",
+            "expected_outputs",
+            "budget_seconds",
+            "holdout_outputs",
+            "challengers",
+            *v11.OPTIONS,
+            *adaptive.OPTIONS,
+        }
+    }
+    context = "\n".join([str(args.get("context", "")), summary, files(paths)]).strip()
+    answer=engine.adaptive_solve(str(args["task"]),kind=args.get("kind","auto"),context=context,**opts)
+    return json.dumps(answer,ensure_ascii=False,separators=(",",":"))
+
+
+def tool_compare_solutions(args: dict[str, Any]) -> str:
+    from orion_evidence import compare
+
+    return json.dumps(
+        compare(args["candidate"], args["holdout_outputs"], args.get("challengers"), args.get("timeout", 90))
+    )
+
+
+def _install_search_tools() -> None:
+    tools = {t["name"]: t for t in TOOLS}
+    definitions = {k: v["inputSchema"]["properties"] for k, v in tools.items()}
+    checks = {
+        "expected_outputs": {
+            "type": "object",
+            "additionalProperties": {"type": "string"},
+            "description": "Trusted mapping from exact stdin to expected stdout. Only these cases can authorize replay.",
+        },
+        "fuzz": {
+            "type": "object",
+            "description": "Seeded generator. rectangle and array_sum include built-in exact oracles.",
+            "properties": {
+                "kind": {"type": "string", "enum": ["integer", "int_array", "points", "array_sum", "rectangle"]},
+                "count": {"type": "integer", "minimum": 1, "maximum": 512},
+                "seed": {"type": "integer"},
+                "size": {"type": "integer", "minimum": 1, "maximum": 256},
+                "min": {"type": "integer"},
+                "max": {"type": "integer"},
+            },
+            "required": ["kind"],
+        },
+    }
+    for name in ("metacog_verify_sandbox", "metacog_dialectic_solve", "deep_debate_audit"):
+        definitions[name].update(checks)
+    tools["metacog_verify_sandbox"]["description"] = (
+        "Run local trusted Python, Rust, Go or C++ artifacts. Distinguishes smoke tests from externally checked results."
+    )
+    tools["metacog_dialectic_solve"]["description"] = (
+        "Test a draft, repair using a counterexample or switch strategy. Returns evidence for the exact selected artifact."
+    )
+    tools["deep_debate_audit"]["description"] = (
+        "Rank only reproduced differences on authorized inputs. Unchecked claims remain separate."
+    )
+    definitions["metacog_dialectic_solve"]["budget_seconds"] = {"type": "integer", "minimum": 1, "maximum": 600}
+    definitions["adaptive_solve"] = {
+        **definitions["metacog_dialectic_solve"],
+        "kind": {"type": "string", "enum": ["auto", "analysis", "code"], "default": "auto"},
+        "context": {"type": "string"},
+        "file_paths": {"type": "array", "items": {"type": "string"}},
+    }
+    entry_schema = {
+        "type": "object",
+        "properties": {
+            "code": {"type": "string"},
+            "language": {"type": "string", "default": "python"},
+            "outputs": {"type": "object", "additionalProperties": {"type": "string"}},
+        },
+        "oneOf": [{"required": ["code"]}, {"required": ["outputs"]}],
+    }
+    blind = {
+        "holdout_outputs": {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 512,
+            "additionalProperties": {"type": "string"},
+            "description": "Trusted final test cases, disjoint from search inputs. Used locally after selection.",
+        },
+        "challengers": {
+            "type": "object",
+            "maxProperties": 4,
+            "additionalProperties": entry_schema,
+            "description": "Named trusted programs or saved outputs. Requires holdout_outputs.",
+        },
+    }
+    definitions["adaptive_solve"].update(blind)
+    definitions["compare_solutions"] = {
+        **blind,
+        "candidate": entry_schema,
+        "timeout": {"type": "number", "default": 90, "minimum": 1, "maximum": 180},
+    }
+    TOOLS.extend(
+        [
+            runtime.STATUS_TOOL,
+            {
+                "name": "compare_solutions",
+                "description": "Local paired comparison of trusted programs or recorded outputs over identical frozen test cases. No provider calls.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": definitions["compare_solutions"],
+                    "required": ["candidate", "holdout_outputs"],
+                },
+            },
+            {
+                "name": "adaptive_solve",
+                "description": "Select analysis, evidence retrieval or verified code search. Use local_only for zero model calls. Challenge suites include independent native checks and a disjoint holdout.",
+                "inputSchema": {"type": "object", "properties": definitions["adaptive_solve"], "required": ["task"]},
+            },
+        ]
+    )
+    for name in ("adaptive_solve", "tex_cross_eval", "deep_architect", "best_of_n_tournament", "deep_debate_audit"):
+        definitions[name]["repo_path"] = {
+            "type": "string",
+            "description": "Optional root to include symbol map and coverage.json summary.",
+        }
+    definitions["evolve_init"].update(
+        {
+            "parity_cmd": {
+                "type": "string",
+                "description": "Fixed-iteration command returning a deterministic stdout fingerprint for {bin}.",
+            },
+            "profile_cmd": {"type": "string", "description": "Optional trusted profiler command for {bin} or {src}."},
+            "holdout_eval_cmd": {"type": "string"},
+            "min_median_gain": {"type": "number", "minimum": 0},
+            "paired": {"type": "boolean", "default": True},
+        }
+    )
+    definitions["bandit_sync_routing"].update(
+        {"domain": {"type": "string", "default": "systems"}, "min_trials": {"type": "integer", "default": 3}}
+    )
+    tools["bandit_sync_routing"]["description"] = (
+        "Inspect per-request empirical rankings. Saved models and routes remain unchanged."
+    )
+    definitions["adaptive_solve"].update(adaptive.OPTIONS)
+    extensions = v11.definitions(definitions["adaptive_solve"])
+    extensions.append(adaptive.USAGE_TOOL)
+    DISPATCH["orion_usage"]=adaptive.usage
+    TOOLS.extend(extensions)
+    definitions.update({t["name"]: t["inputSchema"]["properties"] for t in extensions})
+    DISPATCH.update(v11.HANDLERS)
+    for name in BACKGROUND_TOOLS:
+        definitions[name]["background"] = {**runtime.BACKGROUND, "default": name in ASYNC_DEFAULT}
+    DISPATCH.update(
+        {
+            "orion_job_status": runtime.status,
+            "adaptive_solve": tool_adaptive_solve,
+            "compare_solutions": tool_compare_solutions,
+        }
+    )
+    if {t["name"] for t in TOOLS} != set(DISPATCH) or len(TOOLS) != len(DISPATCH):
+        raise RuntimeError("Tool schema and handler registry mismatch")
+
+
+ASYNC_DEFAULT = {
+    *v11.ASYNC,
+    "compare_solutions",
+    "tex_cross_eval",
+    "hyperion_solve",
+    "evolve_step",
+    "adaptive_solve",
+    "deep_debate_audit",
+}
+BACKGROUND_TOOLS = ASYNC_DEFAULT | {
+    "evolve_crossover",
+    "evolve_init",
+    "deep_architect",
+    "best_of_n_tournament",
+    "metacog_dialectic_solve",
+    "metacog_verify_sandbox",
+    "formal_cegis_prove",
+    "mcts_reason",
+}
+_install_search_tools()
+
+
+def invoke(name: str, args: dict[str, Any]) -> str:
+    fn = DISPATCH[name]
+    if name in BACKGROUND_TOOLS and args.get("background", name in ASYNC_DEFAULT):
+        return json.dumps(runtime.JOBS.start(lambda: fn(args)))
+    return fn(args)
+
+
+def _send(obj: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(obj) + "\n")
     sys.stdout.flush()
 
 
-def main():
+def main() -> None:
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
@@ -1828,15 +2130,18 @@ def main():
         if req_id is None:
             continue
         if method == "initialize":
-            _send({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "protocolVersion": params.get("protocolVersion") or "2024-11-05",
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "orion-intelligence", "version": "9.0.0"},
-                },
-            })
+            _send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": params.get("protocolVersion") or "2024-11-05",
+                        "capabilities": {"tools": {}},
+                        "instructions": "Start with adaptive_solve for new tasks. Use efficiency=economy to conserve requests, balanced by default, or deep for parallel alternatives. Check usage.requests for actual provider attempts and orion_usage for session totals. Poll job_id responses with orion_job_status on this server. For code, supply trusted test inputs, expected outputs or a reference. Treat analysis and smoke tests as unverified. For local work use synthesize_program, repair_program, research_evidence, solve_constraints or challenge_cases.",
+                        "serverInfo": {"name": "orion-intelligence", "version": "12.0.0"},
+                    },
+                }
+            )
         elif method == "ping":
             _send({"jsonrpc": "2.0", "id": req_id, "result": {}})
         elif method == "tools/list":
@@ -1849,7 +2154,7 @@ def main():
                 _send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown tool: {name}"}})
                 continue
             try:
-                text = fn(args)
+                text = invoke(name, args)
                 _send({"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": str(text)}]}})
             except Exception as exc:
                 _send({"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": f"[ERROR] {name} crashed: {exc}"}], "isError": True}})

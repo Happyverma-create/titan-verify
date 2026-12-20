@@ -1,0 +1,65 @@
+name: Windows release checks
+on:
+  push:
+    branches: [main, "release/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      PYTHONUTF8: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Extract a clean, versioned ZIP in a path with spaces
+        shell: pwsh
+        run: |
+          git archive --format=zip --prefix=titan-verify-12.0.0/ -o "$env:RUNNER_TEMP\Orion.zip" HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP\Orion.zip" -DestinationPath "$env:RUNNER_TEMP\Orion Test"
+          "ORION_ROOT=$env:RUNNER_TEMP\Orion Test\titan-verify-12.0.0" >> $env:GITHUB_ENV
+      - name: Exercise the Windows launcher, MCP registration and plugin installation
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ORION_ROOT
+          .\Orion.cmd check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $config = "$env:RUNNER_TEMP\Orion Test\mcp_config.json"
+          .\Orion.cmd register --config "$config" --media
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $servers = (Get-Content $config -Raw | ConvertFrom-Json).mcpServers
+          if (!$servers.'orion-intelligence' -or !$servers.'orion-redteam' -or !$servers.'extra-media') { throw "MCP config" }
+          .\Orion.cmd plugin --destination "$env:RUNNER_TEMP\BetterGravity Test"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --check "$env:RUNNER_TEMP\BetterGravity Test\plugins\titan-mode-switcher\index.js"
+      - name: Install the CLI from the extracted release
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ORION_ROOT
+          python -m pip install . pytest hypothesis
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          titan-check . --no-cloud --cmd "python -B scripts/setup_orion.py check"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          titan-install --dry-run --home "$env:RUNNER_TEMP\Dummy Profile"
+      - name: Test the local servers, model budgets, C++ and Rust verifiers
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ORION_ROOT
+          g++ --version
+          rustc --version
+          python -m pytest -q --tb=short tests/test_release_setup.py tests/test_cross_platform.py tests/test_orion_v10.py tests/test_orion_v11.py tests/test_orion_v12.py -k "not test_cpp_sanitizer_and_oracle"
+      - name: Exercise the stdio API against a loopback fixture
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ORION_ROOT
+          python -B scripts/check_orion_mcp.py

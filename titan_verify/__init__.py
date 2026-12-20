@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.8.1"
+__version__ = "12.0.0"
 
 _EXPORTS: dict[str, tuple[str, str]] = {
     "CorpusRecord": ("titan_verify.corpus", "CorpusRecord"),

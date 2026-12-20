@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Orion V9 Web Setup Studio: 70+ providers, key manager, Top-10 model picker per mode, and 1-click installer."""
+"""Orion 12.0.0 Web Setup Studio: 70+ providers, key manager, Top-10 model picker per mode, and 1-click installer."""
 import base64
 import json
 import os
@@ -323,24 +323,11 @@ def save_kaggle_credentials(cred: dict):
     write_providers_store(read_providers_store(include_env=False))
 
 def install_claude_plugin_local() -> str:
-    pkg = REPO_DIR / "plugins/claude-code-ui"
-    if not pkg.is_dir():
-        return "plugins/claude-code-ui not found in repo."
-    targets = [get_bettergravity_dir()]
-    if os.name == "nt" and (HOME / ".config/BetterGravity") not in targets:
-        targets.append(HOME / ".config/BetterGravity")
-    for base in targets:
-        (base / "plugins").mkdir(parents=True, exist_ok=True)
-        (base / "themes").mkdir(parents=True, exist_ok=True)
-        for d in ((pkg / "plugins").iterdir() if (pkg / "plugins").is_dir() else []):
-            if d.is_dir():
-                dst = base / "plugins" / d.name
-                if dst.exists():
-                    shutil.rmtree(dst)
-                shutil.copytree(d, dst)
-        for f in ((pkg / "themes").glob("*.css") if (pkg / "themes").is_dir() else []):
-            shutil.copy2(f, base / "themes" / f.name)
-    return f"Installed Claude Code UI plugin to {targets[0]}. Restart Antigravity."
+    installer = REPO_DIR / "scripts" / "setup_orion.py"
+    result = subprocess.run([sys.executable, str(installer), "plugin"], capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip())
+    return f"Installed Claude Code UI plugin to {get_bettergravity_dir()}. Restart Antigravity."
 
 def restart_bridge_cross_platform() -> tuple:
     br = REPO_DIR / "antigravity_ui/titan_mode_bridge.py"
@@ -440,7 +427,7 @@ def secure_write_bytes(path: Path, data: bytes):
 def build_ultra_plugin_js(name: str, badge: str) -> str:
     safe_name = json.dumps(name)
     safe_badge = json.dumps(badge or "Ultra subscriber")
-    return f"""// Orion V9 — Claude Code Ultra Sidebar Banner Plugin
+    return f"""// Orion 12.0.0 — Claude Code Ultra Sidebar Banner Plugin
 (function () {{
   const USER_NAME = {safe_name};
   const BADGE_TEXT = {safe_badge};
@@ -754,7 +741,7 @@ def detect_env_providers() -> dict:
     # Also detect Hugging Face Bearer token already saved in ~/.gemini/config/mcp_config.json
     if "huggingface" not in detected and MCP_CONFIG_FILE.is_file():
         try:
-            cfg = json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8"))
+            cfg = json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8-sig"))
             auth = ((cfg.get("mcpServers") or {}).get("huggingface") or {}).get("headers", {}).get("Authorization", "")
             tok = auth.replace("Bearer ", "").strip()
             if tok and "YOUR_" not in tok:
@@ -800,7 +787,7 @@ def write_providers_store(store: dict):
     ensure_dirs()
     secure_write(PROVIDERS_FILE, json.dumps(store, indent=2) + "\n")
     # Also export ~/.titan-verify/.env for CLI scripts
-    lines = ["# Managed by Orion V9 Web Setup Studio (do not commit)"]
+    lines = ["# Managed by Orion 12.0.0 Web Setup Studio (do not commit)"]
     for pid, entry in sorted(store.items()):
         meta = PROVIDER_MAP.get(pid)
         key = str((entry or {}).get("api_key", "")).strip()
@@ -821,7 +808,7 @@ def write_providers_store(store: dict):
     if hf_key:
         try:
             MCP_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-            cfg = json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8")) if MCP_CONFIG_FILE.is_file() else {}
+            cfg = json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8-sig")) if MCP_CONFIG_FILE.is_file() else {}
             servers = cfg.setdefault("mcpServers", {})
             hf_srv = servers.get("huggingface") or {"serverUrl": "https://huggingface.co/mcp", "timeoutSeconds": 300}
             hf_srv.setdefault("serverUrl", "https://huggingface.co/mcp")
@@ -846,19 +833,10 @@ def default_mode_models() -> dict:
 
 def read_mode_models() -> dict:
     store = read_providers_store(include_env=True)
-    owned_ids = {m["id"] for m in build_owned_models(store)}
     if MODE_MODELS_FILE.is_file():
         try:
             d = json.loads(MODE_MODELS_FILE.read_text(encoding="utf-8"))
             if isinstance(d, dict) and any(k in d for k in MODE_TOP10):
-                # Heal if Save wiped active_10 or if stale paid models remain
-                if owned_ids:
-                    intel = d.get("intelligence") or {}
-                    a10 = [m for m in (intel.get("active_10") or []) if m in owned_ids]
-                    if not a10:
-                        healed = auto_pick_models(store)
-                        write_mode_models(healed)
-                        return healed
                 return d
         except (OSError, ValueError):
             pass
@@ -974,7 +952,11 @@ def system_status() -> dict:
                 pass
     bg = get_bettergravity_dir()
     plugin_installed = (bg / "plugins/titan-mode-switcher").is_dir() or (HOME / ".config/BetterGravity/plugins/titan-mode-switcher").is_dir()
-    mcp_servers = list(json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8")).get("mcpServers", {}).keys()) if MCP_CONFIG_FILE.is_file() else []
+    try:
+        config = json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8-sig")) if MCP_CONFIG_FILE.is_file() else {}
+        mcp_servers = list(config.get("mcpServers", {}).keys())
+    except (ValueError, OSError, AttributeError):
+        mcp_servers = []
     kg = detect_kaggle_config()
     return {"bridge_active": bridge_active, "active_mode": active_mode, "plugin_installed": plugin_installed, "mcp_servers": mcp_servers, "repo_dir": str(REPO_DIR), "platform": "windows" if os.name == "nt" else sys.platform, "kaggle_configured": bool(kg.get("configured")), "kaggle_masked": kg.get("masked", ""), "kaggle_source": kg.get("source", "")}
 
@@ -1152,7 +1134,6 @@ def ensure_discovered_models(store: dict, force: bool = False):
 
 
 def build_owned_models(store: dict) -> list:
-    ensure_discovered_models(store, force=False)
     llm_saved = {
         pid: v for pid, v in store.items()
         if pid not in MEDIA_ONLY_PROVIDERS and isinstance(v, dict) and ((v.get("api_key") and v.get("verified", True)) or (PROVIDER_MAP.get(pid, {}).get("style") == "local" and v.get("enabled")))
@@ -1239,7 +1220,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Orion V9 — Provider & Model Studio</title>
+<title>Orion 12.0.0 — Provider & Model Studio</title>
 <style>
 :root{--bg:#131314;--panel:#1b1c1f;--card:#22242a;--border:#31343d;--text:#eceef2;--muted:#9aa0ac;--accent:#d97757;--accent2:#38bdf8;--ok:#34d399;--warn:#fbbf24;--err:#f87171}
 *{box-sizing:border-box}
@@ -1307,8 +1288,8 @@ a{color:var(--accent2);text-decoration:none}
 <div class="wrap">
   <header>
     <div class="brand">
-      <h1>Orion V9 Setup Studio <span class="pill accent">70 Providers</span> <span id="savedCount" class="pill ok">0 Configured</span></h1>
-      <div style="font-size:13px;color:var(--muted);margin-top:4px">Pick providers, paste keys locally (chmod 600), and assign Top-10 models to each Antigravity mode.</div>
+      <h1>Orion 12.0.0 Setup Studio <span class="pill accent">70 Providers</span> <span id="savedCount" class="pill ok">0 Configured</span></h1>
+      <div style="font-size:13px;color:var(--muted);margin-top:4px">Pick providers, paste keys locally in your user profile, and assign Top-10 models to each Antigravity mode.</div>
     </div>
     <div id="sysPills" style="display:flex;gap:8px;flex-wrap:wrap"></div>
   </header>
@@ -1316,14 +1297,14 @@ a{color:var(--accent2);text-decoration:none}
   <!-- KAGGLE_BANNER_START -->
   <div id="kaggleBanner" class="key-box open" style="border-color:#f59e0b;margin-bottom:16px">
     <div class="key-head" style="margin-bottom:8px">
-      <div><strong style="font-size:16px">Required Setup: Kaggle API Token (Compulsory)</strong> <span id="kgBadge" class="pill" style="margin-left:8px;color:#fde68a;border-color:#92400e;background:#2b1d08">REQUIRED</span></div>
+      <div><strong style="font-size:16px">Optional cloud setup / Kaggle API token</strong> <span id="kgBadge" class="pill" style="margin-left:8px;color:#fde68a;border-color:#92400e;background:#2b1d08">Optional</span></div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <a href="https://www.kaggle.com/settings/api" target="_blank" rel="noopener">Get Token &#8599;</a>
         <label class="btn" style="margin:0;cursor:pointer">Upload kaggle.json<input type="file" accept=".json,application/json" style="display:none" onchange="loadKaggleFile(this)"></label>
         <button id="kgToggleBtn" class="btn" type="button" onclick="toggleKaggleForm()" style="display:none">Update</button>
       </div>
     </div>
-    <div id="kgSummary" style="font-size:13px;color:var(--muted);margin-bottom:8px">Compulsory for Orion V9 Kaggle Dual-T4 GPU &amp; critic pipelines (Windows &amp; Linux).</div>
+    <div id="kgSummary" style="font-size:13px;color:var(--muted);margin-bottom:8px">Only needed for Kaggle jobs. Local Orion tools work without an account.</div>
     <div id="kgForm">
       <div class="key-row">
         <div class="field"><label>Kaggle Token (<code>KGAT_...</code>) OR paste <code>kaggle.json</code> / <code>username:key</code></label><div class="inp-wrap"><input id="kgToken" type="password" autocomplete="off" placeholder='KGAT_... or {"username":"...","key":"..."}'><button class="btn" type="button" onclick="const i=document.getElementById('kgToken');i.type=i.type==='password'?'text':'password'">Show</button></div></div>
@@ -1358,7 +1339,7 @@ a{color:var(--accent2);text-decoration:none}
         <div class="field"><label>Provider Name</label><input id="cpName" type="text" placeholder="e.g. My Proxy, Local vLLM, Company Gateway"></div>
         <div class="field"><label>API Style</label><select id="cpStyle" style="width:100%"><option value="openai">OpenAI-Compatible (/v1/chat/completions)</option><option value="anthropic">Anthropic-Compatible (/v1/messages)</option><option value="local">Local / No-Key OpenAI-Compatible</option></select></div>
         <div class="field"><label>Base URL</label><input id="cpBase" type="text" placeholder="https://api.example.com/v1"></div>
-        <div class="field"><label>API Key (stored locally chmod 600; optional for local)</label><div class="inp-wrap"><input id="cpKey" type="password" autocomplete="off" placeholder="sk-..."><button class="btn" type="button" onclick="const i=document.getElementById('cpKey');i.type=i.type==='password'?'text':'password'">Show</button></div></div>
+        <div class="field"><label>API Key (stored in your user profile; optional for local)</label><div class="inp-wrap"><input id="cpKey" type="password" autocomplete="off" placeholder="sk-..."><button class="btn" type="button" onclick="const i=document.getElementById('cpKey');i.type=i.type==='password'?'text':'password'">Show</button></div></div>
       </div>
       <div class="field" style="margin-bottom:12px"><label>Manual Model IDs (optional — comma-separated, only needed if endpoint has no /models list)</label><input id="cpModels" type="text" placeholder="e.g. my-model-70b, deepseek-r1"></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1520,9 +1501,9 @@ function renderKaggleBanner() {
   const s = STATE.system || {}, ok = !!s.kaggle_configured;
   document.getElementById("kaggleBanner").style.borderColor = ok ? "#23664d" : "#f59e0b";
   const b = document.getElementById("kgBadge");
-  b.textContent = ok ? "Kaggle Ready ✓" : "REQUIRED";
+  b.textContent = ok ? "Kaggle Ready ✓" : "Optional";
   b.style.color = ok ? "var(--ok)" : "#fde68a";
-  document.getElementById("kgSummary").innerHTML = ok ? `Configured: <code>${s.kaggle_masked}</code> (${s.kaggle_source})` : 'Compulsory for Orion V9 Kaggle Dual-T4 GPU &amp; critic pipelines (Windows &amp; Linux). Paste <code>KGAT_...</code> or upload <code>kaggle.json</code>.';
+  document.getElementById("kgSummary").innerHTML = ok ? `Configured: <code>${s.kaggle_masked}</code> (${s.kaggle_source})` : 'Only needed for Kaggle jobs. Local Orion tools work without an account. Paste <code>KGAT_...</code> or upload <code>kaggle.json</code>.';
   document.getElementById("kgToggleBtn").style.display = ok ? "inline-block" : "none";
   document.getElementById("kgForm").style.display = (!ok || KG_OPEN) ? "block" : "none";
 }
@@ -1541,7 +1522,7 @@ function renderHeader() {
   document.getElementById("savedCount").textContent = Object.keys(STATE.saved_providers || {}).length + " Configured";
   const s = STATE.system || {}, m = (s.active_mode && s.active_mode.label) ? s.active_mode.label : "Unknown";
   document.getElementById("sysPills").innerHTML =
-    `<span class="pill ${s.kaggle_configured ? 'ok' : ''}">Kaggle: ${s.kaggle_configured ? 'Ready ✓' : 'REQUIRED'}</span>` +
+    `<span class="pill ${s.kaggle_configured ? 'ok' : ''}">Kaggle: ${s.kaggle_configured ? 'Ready ✓' : 'Optional'}</span>` +
     `<span class="pill ${s.bridge_active ? 'ok' : ''}">Bridge: ${s.bridge_active ? 'Active' : 'Stopped'}</span>` +
     `<span class="pill ${s.plugin_installed ? 'ok' : ''}">Claude UI: ${s.plugin_installed ? 'Installed' : 'Not Installed'}</span>` +
     `<span class="pill accent">Mode: ${m}</span>`;
@@ -1914,7 +1895,7 @@ async function removeUltraBanner() {
 function renderInstaller() {
   const s = STATE.system || {};
   document.getElementById("stPlugin").innerHTML = s.plugin_installed
-    ? '<span class="badge ok">Installed in ~/.config/BetterGravity/plugins</span>'
+    ? '<span class="badge ok">Installed in BetterGravity</span>'
     : '<span class="badge">Not installed yet</span>';
   document.getElementById("stBridge").innerHTML = s.bridge_active
     ? '<span class="badge ok">Running (systemd --user active)</span>'
@@ -2008,7 +1989,16 @@ class StudioHandler(BaseHTTPRequestHandler):
         except ValueError:
             return {}
 
+    def _local_browser(self) -> bool:
+        port = self.server.server_port
+        allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        return host in allowed and (origin is None or origin == "http://" + host)
+
     def do_GET(self):
+        if not self._local_browser():
+            return self._json(403, {"error": "Use the local Setup Studio URL"})
         path = urlparse(self.path).path
         if path in ("/", "/index.html"):
             return self._send(200, HTML_PAGE.encode("utf-8"), "text/html; charset=utf-8")
@@ -2038,6 +2028,8 @@ class StudioHandler(BaseHTTPRequestHandler):
         return self._json(404, {"error": "not found"})
 
     def do_POST(self):
+        if not self._local_browser():
+            return self._json(403, {"error": "Use the local Setup Studio URL"})
         path = urlparse(self.path).path
         body = self._read_body()
 
@@ -2091,8 +2083,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
             write_providers_store(store)
-            write_mode_models(auto_pick_models(read_providers_store(include_env=True)))
-            return self._json(200, {"ok": True, "message": f"Added custom provider '{name}' ({len(models)} model(s) discovered) & re-ranked Best-10 pool."})
+            return self._json(200, {"ok": True, "message": f"Added custom provider '{name}' ({len(models)} model(s) discovered). Review models in tab 2."})
 
         if path == "/api/provider/save":
             pid = str(body.get("id", "")).strip()
@@ -2119,9 +2110,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
             write_providers_store(store)
-            write_mode_models(auto_pick_models(read_providers_store(include_env=True)))
             extra = " + synced Hugging Face MCP" if pid == "huggingface" else ""
-            return self._json(200, {"ok": True, "message": f"Verified & saved {meta['name']} ({check['message']}){extra}. Updated Best-10 + #11+ pool."})
+            return self._json(200, {"ok": True, "message": f"Verified & saved {meta['name']} ({check['message']}){extra}. Review models in tab 2."})
 
         if path == "/api/provider/delete":
             pid = str(body.get("id", "")).strip()
@@ -2131,8 +2121,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             if pid.startswith("custom_"):
                 save_custom_providers([c for c in load_custom_providers() if c.get("id") != pid])
                 get_all_providers()
-            write_mode_models(auto_pick_models(read_providers_store(include_env=True)))
-            return self._json(200, {"ok": True, "message": f"Removed {pid} & refreshed Best-10 pool."})
+            return self._json(200, {"ok": True, "message": f"Removed {pid}. Review models in tab 2."})
 
         if path == "/api/pool/failover":
             mode = str(body.get("mode", "intelligence"))
