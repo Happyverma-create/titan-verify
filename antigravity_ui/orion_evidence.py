@@ -531,7 +531,7 @@ def compare(
         if base is None or marks is None:
             paired[label] = {"status": "inconclusive"}
             continue
-        counts = {"wins": 0, "losses": 0, "both_pass": 0, "both_fail": 0}
+        counts = dict.fromkeys(("wins", "losses", "both_pass", "both_fail"), 0)
         for a, b in zip(base, marks, strict=True):
             counts["both_pass" if a and b else "wins" if a else "losses" if b else "both_fail"] += 1
         paired[label] = counts

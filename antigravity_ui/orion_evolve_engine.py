@@ -21,7 +21,7 @@ import os
 import re
 import shutil
 import statistics
-import subprocess
+import subprocess  # nosec B404
 import sys
 import time
 from collections.abc import Callable
@@ -31,6 +31,7 @@ from typing import Any, ParamSpec
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import orion_runtime as runtime
+from orion_commands import run as run_local_tool
 
 HOME = Path.home()
 REDTEAM_MCP = Path(__file__).resolve().parent / "orion_redteam_mcp.py"
@@ -431,14 +432,14 @@ def compile_and_evaluate(
         gpp = shutil.which("g++") or shutil.which("clang++")
         if not gpp:
             return {"score": 0.0, "valid": False, "src_path": str(src_path), "diagnostics": "No g++/clang++ compiler found"}
-        comp = subprocess.run(
+        comp = run_local_tool(
             [gpp, "-O3", "-march=native", "-std=gnu++23", "-pipe", "-fstack-usage", str(src_path), "-o", str(bin_path)],
             capture_output=True,
             text=True,
             timeout=45,
         )
         if comp.returncode != 0 and ("unrecognized command-line option" in comp.stderr or "gnu++23" in comp.stderr):
-            comp = subprocess.run(
+            comp = run_local_tool(
                 [gpp, "-O3", "-std=gnu++20", "-pipe", "-fstack-usage", str(src_path), "-o", str(bin_path)],
                 capture_output=True,
                 text=True,
@@ -448,12 +449,12 @@ def compile_and_evaluate(
             return {"score": 0.0, "valid": False, "src_path": str(src_path), "diagnostics": f"COMPILE_ERROR:\n{comp.stderr[-1500:]}"}
     elif lang in ("rust", "rs"):
         bin_path = run_dir / "candidates" / (cand_id + (".exe" if os.name == "nt" else ".bin"))
-        comp = subprocess.run(["rustc", "-O", str(src_path), "-o", str(bin_path)], capture_output=True, text=True, timeout=60)
+        comp = run_local_tool(["rustc", "-O", str(src_path), "-o", str(bin_path)], capture_output=True, text=True, timeout=60)
         if comp.returncode != 0:
             return {"score": 0.0, "valid": False, "src_path": str(src_path), "diagnostics": f"COMPILE_ERROR:\n{comp.stderr[-1500:]}"}
     elif lang == "zig":
         bin_path = run_dir / "candidates" / (cand_id + (".exe" if os.name == "nt" else ".bin"))
-        comp = subprocess.run(["zig", "build-exe", "-OReleaseFast", str(src_path), f"-femit-bin={bin_path}"], capture_output=True, text=True, timeout=60)
+        comp = run_local_tool(["zig", "build-exe", "-OReleaseFast", str(src_path), f"-femit-bin={bin_path}"], capture_output=True, text=True, timeout=60)
         if comp.returncode != 0:
             return {"score": 0.0, "valid": False, "src_path": str(src_path), "diagnostics": f"COMPILE_ERROR:\n{comp.stderr[-1500:]}"}
     else:
@@ -466,7 +467,7 @@ def compile_and_evaluate(
         t0 = time.time()
         try:
             cmd = _render(template, bin_path, src_path)
-            p = subprocess.run(cmd, cwd=workdir or str(run_dir), capture_output=True, text=True, timeout=lim)
+            p = run_local_tool(cmd, cwd=workdir or str(run_dir), capture_output=True, text=True, timeout=lim)
             res = _parse_eval_output(p.stdout, p.stderr, p.returncode)
             res["eval_wall_sec"] = round(time.time() - t0, 2)
             return res
@@ -488,7 +489,7 @@ def compile_and_evaluate(
     feedback: dict[str, Any] = {}
     if parity_cmd:
         try:
-            check = subprocess.run(
+            check = run_local_tool(
                 _render(parity_cmd, bin_path, src_path),
                 cwd=workdir or run_dir,
                 capture_output=True,
@@ -502,7 +503,7 @@ def compile_and_evaluate(
     full = _run_eval(eval_cmd, timeout)
     if full["valid"] and profile_cmd:
         try:
-            profile = subprocess.run(
+            profile = run_local_tool(
                 _render(profile_cmd, bin_path, src_path),
                 cwd=workdir or run_dir,
                 capture_output=True,
@@ -688,7 +689,7 @@ def _update_global_best(arc: dict[str, Any], node: dict[str, Any]) -> bool:
         bin_p = node.get("bin_path") or node["src_path"]
         try:
             cmd = _render(holdout_cmd, bin_p, node["src_path"])
-            p = subprocess.run(
+            p = run_local_tool(
                 cmd, cwd=arc.get("workdir") or str(_run_dir(arc["run_id"])), capture_output=True, text=True, timeout=180
             )
             hres = _parse_eval_output(p.stdout, p.stderr, p.returncode)

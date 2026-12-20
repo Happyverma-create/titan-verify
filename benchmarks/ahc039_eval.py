@@ -11,7 +11,7 @@ import os
 import random
 import shutil
 import statistics
-import subprocess
+import subprocess  # nosec B404
 import sys
 import time
 from pathlib import Path
@@ -161,7 +161,8 @@ def ensure_scorer() -> None:
         gpp = shutil.which("g++") or shutil.which("clang++")
         if not gpp:
             raise RuntimeError("g++ or clang++ required to build ahc039 scorer")
-        r = subprocess.run([gpp, "-O3", "-std=gnu++17", str(SCORER_CPP), "-o", str(SCORER_BIN)], capture_output=True, text=True)
+        # Compiler resolved on PATH, fixed flags and locally generated scorer.
+        r = subprocess.run([gpp, "-O3", "-std=gnu++17", str(SCORER_CPP), "-o", str(SCORER_BIN)], capture_output=True, text=True, timeout=45)  # nosec B603
         if r.returncode != 0:
             raise RuntimeError(f"Scorer compile failed: {r.stderr}")
 
@@ -171,7 +172,8 @@ def ensure_input(seed: int) -> Path:
     p = IN_DIR / f"seed_{seed:04d}.txt"
     if p.is_file():
         return p
-    rng = random.Random(100003 + seed * 9973)
+    # Deterministic benchmark inputs must reproduce across runs.
+    rng = random.Random(100003 + seed * 9973)  # nosec B311
     N = 5000
     used = set()
     pts = []
@@ -214,13 +216,15 @@ def eval_one(cmd_list: list[str], seed: int, tl_sec: float) -> dict[str, Any]:
     t0 = time.perf_counter()
     try:
         with open(in_path, "rb") as fin, open(out_path, "wb") as fout:
-            p = subprocess.run(cmd_list, stdin=fin, stdout=fout, stderr=subprocess.PIPE, timeout=tl_sec)
+            # The benchmark runner takes an explicit trusted solver path.
+            p = subprocess.run(cmd_list, stdin=fin, stdout=fout, stderr=subprocess.PIPE, timeout=tl_sec)  # nosec B603
         ms = (time.perf_counter() - t0) * 1000.0
         if p.returncode != 0:
             return {"seed": seed, "valid": False, "score": 0, "ms": ms, "reason": f"RE(exit={p.returncode})"}
         if ms > tl_sec * 1000.0:
             return {"seed": seed, "valid": False, "score": 0, "ms": ms, "reason": f"TLE({ms:.0f}ms)"}
-        sc = subprocess.run([str(SCORER_BIN), str(in_path), str(out_path)], capture_output=True, text=True, timeout=15)
+        # Run the local scorer with the two generated paths as separate arguments.
+        sc = subprocess.run([str(SCORER_BIN), str(in_path), str(out_path)], capture_output=True, text=True, timeout=15)  # nosec B603
         kv = dict(tok.split("=", 1) for tok in sc.stdout.strip().split() if "=" in tok)
         if sc.returncode == 0 and kv.get("VALID") == "1":
             return {

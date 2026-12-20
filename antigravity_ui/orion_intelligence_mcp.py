@@ -15,7 +15,7 @@ import datetime
 import json
 import os
 import re
-import subprocess
+import subprocess  # nosec B404
 import sys
 import tempfile
 import time
@@ -28,6 +28,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 import orion_adaptive as adaptive
 import orion_runtime as runtime
 import orion_v11 as v11
+from orion_commands import run as run_local_tool
 
 HOME = Path.home()
 REDTEAM_MCP = Path(__file__).resolve().parent / "orion_redteam_mcp.py"
@@ -384,7 +385,7 @@ def tool_intelligence_status(_args: dict[str, Any]) -> str:
         try:
             md = json.loads(mp.read_text(encoding="utf-8"))
             active_m.append(f"{md.get('mission_id')}({md.get('status')}, iter={md.get('iteration', 0)})")
-        except Exception:
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
             pass
     return (
         "Orion Intelligence 12.0 — READY\n"
@@ -413,7 +414,7 @@ def tool_persistent_mission(args: dict[str, Any]) -> str:
                     f"- {m.get('mission_id')} [{m.get('status')}] iter={m.get('iteration', 0)} "
                     f"receipts={len(m.get('verification_receipts') or [])} | {str(m.get('goal', ''))[:90]}"
                 )
-            except Exception:
+            except (OSError, ValueError, TypeError, AttributeError, KeyError):
                 pass
         return f"Persistent Missions ({len(rows)} in {MISSIONS_DIR}):\n" + "\n".join(rows)
 
@@ -589,7 +590,7 @@ def tool_decompose_verifiable_graph(args: dict[str, Any]) -> str:
                     if isinstance(parsed, list):
                         mission["dag_nodes"] = parsed
                         _save_mission(mission)
-                except Exception:
+                except (OSError, ValueError, TypeError, AttributeError, KeyError):
                     pass
     dt = time.time() - t0
     return f"=== ORION INTELLIGENCE 3.0: VERIFIABLE DAG DECOMPOSITION ({dt:.1f}s, mode={cmd_mode}) ===\n{out}"
@@ -724,7 +725,7 @@ def tool_best_of_n_tournament(args: dict[str, Any]) -> str:
                 (tdp / "run_test.py").write_text(test_code + "\n", encoding="utf-8")
                 t_run = time.time()
                 try:
-                    p = subprocess.run([sys.executable, str(tdp / "run_test.py")], cwd=td, capture_output=True, text=True, timeout=15)
+                    p = run_local_tool([sys.executable, str(tdp / "run_test.py")], cwd=td, capture_output=True, text=True, timeout=15)
                     dur = time.time() - t_run
                     status = "PASS" if p.returncode == 0 else f"FAIL(exit={p.returncode})"
                     detail = (p.stdout + "\n" + p.stderr).strip()[-350:]
@@ -804,7 +805,7 @@ def tool_verify_sandbox_gate(args: dict[str, Any]) -> str:
     try:
         from orion_commands import arguments
 
-        proc = subprocess.run(arguments(cmd), cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        proc = run_local_tool(arguments(cmd), cwd=cwd, capture_output=True, text=True, timeout=timeout)
         dur = round(time.time() - t0, 3)
         rc = proc.returncode
         out_tail = proc.stdout[-6000:]
@@ -2122,7 +2123,7 @@ def main() -> None:
             continue
         try:
             req = json.loads(line)
-        except Exception:
+        except ValueError:
             continue
         req_id = req.get("id")
         method = req.get("method", "")

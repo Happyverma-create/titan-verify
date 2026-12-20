@@ -572,7 +572,7 @@ static vector<Pt> refine_polygon_exact(vector<Pt> P, const vector<Fish> &fish_x,
             if (a.y == b.y) {
                 int len = abs(b.x - a.x);
                 if (len < 120) continue;
-                int x_lo = min(a.x, b.x), x_hi = max(a.x, b.x);
+                int x_lo = min(a.x, b.x);
                 int mid = x_lo + 40 + (int)(xorshift64(rng) % (len - 80));
                 bool move_first = (xorshift64(rng) & 1);
                 int sx1 = move_first ? a.x : mid;
@@ -628,7 +628,7 @@ static vector<Pt> refine_polygon_exact(vector<Pt> P, const vector<Fish> &fish_x,
             } else {
                 int len = abs(b.y - a.y);
                 if (len < 120) continue;
-                int y_lo = min(a.y, b.y), y_hi = max(a.y, b.y);
+                int y_lo = min(a.y, b.y);
                 int mid = y_lo + 40 + (int)(xorshift64(rng) % (len - 80));
                 bool move_first = (xorshift64(rng) & 1);
                 int sy1 = move_first ? a.y : mid;

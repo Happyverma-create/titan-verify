@@ -7,7 +7,7 @@ import json
 import os
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404
 import tempfile
 import time
 from pathlib import Path
@@ -99,7 +99,7 @@ def index_repository(repo_path: str, max_files: int = 160) -> dict[str, Any]:
                 continue
             try:
                 text = p.read_text(encoding="utf-8", errors="replace")
-            except Exception:
+            except OSError:
                 continue
             n_lines = text.count("\n") + 1
             total_lines += n_lines
@@ -231,8 +231,9 @@ def transactional_apply_and_verify(
         tested = {rel: (sandbox / rel).read_bytes() for rel in touched}
         t0 = time.time()
         from orion_commands import arguments
+        from orion_commands import run as run_local_tool
 
-        proc = subprocess.run(arguments(verify_cmd), cwd=str(sandbox), capture_output=True, text=True, timeout=timeout)
+        proc = run_local_tool(arguments(verify_cmd), cwd=str(sandbox), capture_output=True, text=True, timeout=timeout)
         wall = round(time.time() - t0, 2)
         passed = proc.returncode == 0
         committed = False

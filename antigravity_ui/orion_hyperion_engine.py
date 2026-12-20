@@ -20,7 +20,7 @@ import math
 import os
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404
 import sys
 import tempfile
 import time
@@ -30,6 +30,7 @@ from typing import Any
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import orion_runtime as runtime
+from orion_commands import run as run_local_tool
 
 HOME = Path.home()
 REDTEAM_MCP = Path(__file__).resolve().parent / "orion_redteam_mcp.py"
@@ -224,14 +225,14 @@ def _extract_json_block(text: str) -> Any:
     for b in reversed(blocks):
         try:
             return json.loads(b.strip())
-        except Exception:
+        except ValueError:
             pass
     # Fallback: find outermost JSON object containing "score"
     m = re.search(r"\{[\s\S]*\"score\"[\s\S]*\}", str(text or ""))
     if m:
         try:
             return json.loads(m.group(0))
-        except Exception:
+        except ValueError:
             pass
     return None
 
@@ -273,7 +274,7 @@ def _ensure_bandit() -> dict[str, Any]:
             d = json.loads(BANDIT_PATH.read_text(encoding="utf-8"))
             if isinstance(d, dict) and isinstance(d.get("models"), dict):
                 return d
-        except Exception:
+        except (OSError, ValueError):
             pass
     d = {"version": 5, "total_trials": 0, "models": {}}
     BANDIT_PATH.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
@@ -349,7 +350,7 @@ def _ensure_strategies() -> dict[str, Any]:
             d = json.loads(STRATEGY_PATH.read_text(encoding="utf-8"))
             if isinstance(d, dict) and isinstance(d.get("strategies"), list):
                 return d
-        except Exception:
+        except (OSError, ValueError):
             pass
     d = {"version": 5, "strategies": list(DEFAULT_STRATEGIES)}
     STRATEGY_PATH.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
@@ -449,7 +450,7 @@ def run_symbolic_probe(probe_code: str, timeout: int = 20) -> dict[str, Any]:
         t0 = time.perf_counter()
         try:
             VENV_FORMAL_PY = str(HOME / 'titan-verify/.venv/bin/python') if (HOME / 'titan-verify/.venv/bin/python').is_file() else sys.executable
-            p = subprocess.run([VENV_FORMAL_PY, str(script)], cwd=td, capture_output=True, text=True, timeout=timeout)
+            p = run_local_tool([VENV_FORMAL_PY, str(script)], cwd=td, capture_output=True, text=True, timeout=timeout)
             dur = round(time.perf_counter() - t0, 3)
             out = p.stdout.strip()
             err = p.stderr.strip()
@@ -553,14 +554,14 @@ def synth_verifier(name: str, task: str, target_language: str = "python", mode: 
                 source = tdp / "broken.cpp"
                 source.write_text('#include <cstdio>\nint main(){puts("BROKEN_GARBAGE_OUTPUT");}', encoding="utf-8")
                 try:
-                    subprocess.run([compiler, str(source), "-o", str(dummy)], timeout=35, capture_output=True, check=True)
+                    run_local_tool([compiler, str(source), "-o", str(dummy)], timeout=35, capture_output=True, check=True)
                 except (OSError, subprocess.SubprocessError) as exc:
                     return False, f"Could not compile the negative control: {exc}"
             else:
                 dummy.write_text("#!/bin/sh\necho BROKEN_GARBAGE_OUTPUT\n", encoding="utf-8")
                 dummy.chmod(0o755)
             try:
-                p = subprocess.run([sys.executable, str(vpath), str(dummy), "--cases", "2"], capture_output=True, text=True, timeout=30)
+                p = run_local_tool([sys.executable, str(vpath), str(dummy), "--cases", "2"], capture_output=True, text=True, timeout=30)
             except subprocess.TimeoutExpired:
                 return False, "Meta-validation timed out (>30s) on broken dummy target"
             jline = next(

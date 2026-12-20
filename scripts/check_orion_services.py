@@ -37,7 +37,8 @@ def request(port: int, path: str, body: dict[str, Any] | None = None, *, origin:
         headers = {"Origin": origin} if origin else {}
         conn.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), headers)
         response = conn.getresponse()
-        assert response.status == code, (response.status, path)
+        if not (response.status == code):
+            raise AssertionError((response.status, path))
         return json.loads(response.read())
     finally:
         conn.close()
@@ -52,7 +53,8 @@ def main() -> None:
         keep = {k: os.environ[k] for k in ("SYSTEMROOT", "PATH", "COMSPEC", "PATHEXT") if k in os.environ}
         os.environ.clear()
         os.environ.update(keep, HOME=td, USERPROFILE=td, APPDATA=td, LOCALAPPDATA=td, NO_PROXY="*")
-        assert Path.home().samefile(home)
+        if not (Path.home().samefile(home)):
+            raise AssertionError("Check failed: Path.home().samefile(home)")
         register(media=True)
         plugin(None)
         bridge = importlib.import_module("titan_mode_bridge")
@@ -70,16 +72,32 @@ def main() -> None:
             mode = {"mode": "intelligence", "effort": "max", "auto": False}
             request(port, "/mode", mode, origin="https://example.invalid", code=403)
             request(ui, "/api/state", origin="https://example.invalid", code=403)
-            assert rules.read_text(encoding="utf-8") == custom
-            assert request(port, "/mode", mode, origin="vscode-file://vscode-app")["at"] == "@intelligence"
-            assert request(port, "/mode")["effort"] == "max"
-            assert request(port, "/mode", mode)["mode"] == "intelligence"
+            if not (rules.read_text(encoding="utf-8") == custom):
+                raise AssertionError('Check failed: rules.read_text(encoding="utf-8") == custom')
+            if not (request(port, "/mode", mode, origin="vscode-file://vscode-app")["at"] == "@intelligence"):
+                raise AssertionError(
+                    'Check failed: request(port, "/mode", mode, origin="vscode-file://vscode-app")["at"] == "@intelligence"'
+                )
+            if not (request(port, "/mode")["effort"] == "max"):
+                raise AssertionError('Check failed: request(port, "/mode")["effort"] == "max"')
+            if not (request(port, "/mode", mode)["mode"] == "intelligence"):
+                raise AssertionError('Check failed: request(port, "/mode", mode)["mode"] == "intelligence"')
             content = rules.read_text(encoding="utf-8")
-            assert content.startswith(custom) and content.count("<!-- TITAN_UI_MODE_START -->") == 1
+            if not (content.startswith(custom) and content.count("<!-- TITAN_UI_MODE_START -->") == 1):
+                raise AssertionError(
+                    'Check failed: content.startswith(custom) and content.count("<!-- TITAN_UI_MODE_START -->") == 1'
+                )
             state = request(ui, "/api/state")
-            assert state["system"]["plugin_installed"] and state["system"]["bridge_active"]
-            assert "orion-intelligence" in state["system"]["mcp_servers"]
-            assert state["mode_models"] == json.loads(original) and modes.read_bytes() == original
+            if not (state["system"]["plugin_installed"] and state["system"]["bridge_active"]):
+                raise AssertionError(
+                    'Check failed: state["system"]["plugin_installed"] and state["system"]["bridge_active"]'
+                )
+            if "orion-intelligence" not in state["system"]["mcp_servers"]:
+                raise AssertionError('Check failed: "orion-intelligence" in state["system"]["mcp_servers"]')
+            if not (state["mode_models"] == json.loads(original) and modes.read_bytes() == original):
+                raise AssertionError(
+                    'Check failed: state["mode_models"] == json.loads(original) and modes.read_bytes() == original'
+                )
         print("[OK] Studio, plugin, bridge and Fable 5.2 / Max mode, existing settings intact")
 
 

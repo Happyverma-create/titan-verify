@@ -106,7 +106,7 @@ def _load_discipline() -> dict[str, Any]:
             d = json.loads(DISCIPLINE_PATH.read_text(encoding="utf-8"))
             if isinstance(d, dict) and "principles" in d:
                 return d
-        except Exception:
+        except (OSError, ValueError):
             pass
     DISCIPLINE_PATH.write_text(json.dumps(SEED_DISCIPLINE, indent=2) + "\n", encoding="utf-8")
     return copy.deepcopy(SEED_DISCIPLINE)

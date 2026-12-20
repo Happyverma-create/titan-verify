@@ -7,7 +7,7 @@ import os
 import re
 import shutil
 import stat
-import subprocess
+import subprocess  # nosec B404
 import sys
 import urllib.error
 import urllib.request
@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from orion_commands import run as run_local_tool
 from orion_http import open_http
 
 HOST, PORT = "127.0.0.1", 50889
@@ -330,7 +331,7 @@ def save_kaggle_credentials(cred: dict[str, Any]) -> None:
 
 def install_claude_plugin_local() -> str:
     installer = REPO_DIR / "scripts" / "setup_orion.py"
-    result = subprocess.run([sys.executable, str(installer), "plugin"], capture_output=True, text=True, timeout=30)
+    result = run_local_tool([sys.executable, str(installer), "plugin"], capture_output=True, text=True, timeout=30)
     if result.returncode:
         raise RuntimeError(result.stderr.strip())
     return f"Installed Claude Code UI plugin to {get_bettergravity_dir()}. Restart Antigravity."
@@ -347,13 +348,14 @@ def restart_bridge_cross_platform() -> tuple[bool, str]:
             open_http(BRIDGE_URL, timeout=1)
         except Exception:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-            subprocess.Popen([py, "-u", str(br)], creationflags=flags, close_fds=True)
+            # Both paths point to the current Python installation and the bundled bridge.
+            subprocess.Popen([py, "-u", str(br)], creationflags=flags, close_fds=True)  # nosec B603
         notify_bridge_sync()
         return True, "Windows mode bridge running & added to Startup."
-    subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
-    subprocess.run(["systemctl", "--user", "reset-failed", "titan-mode-bridge.service"], check=False)
-    r = subprocess.run(["systemctl", "--user", "enable", "--now", "titan-mode-bridge.service"], capture_output=True, text=True)
-    subprocess.run(["systemctl", "--user", "restart", "titan-mode-bridge.service"], check=False)
+    run_local_tool(["systemctl", "--user", "daemon-reload"], check=False)
+    run_local_tool(["systemctl", "--user", "reset-failed", "titan-mode-bridge.service"], check=False)
+    r = run_local_tool(["systemctl", "--user", "enable", "--now", "titan-mode-bridge.service"], capture_output=True, text=True)
+    run_local_tool(["systemctl", "--user", "restart", "titan-mode-bridge.service"], check=False)
     notify_bridge_sync()
     return r.returncode == 0, "Linux systemd bridge restarted & synced."
 # ORION_WIN_KAGGLE_END
@@ -645,7 +647,7 @@ def set_exec_mode_state(mode_key: str) -> dict[str, Any]:
             method="POST",
         )
         open_http(req, timeout=2).read()
-    except Exception:
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
         pass
     return {"ok": True, "message": f"Execution mode set to {EXEC_MODES_META[mk]['label']} ({mk}).", **read_exec_mode_state()}
 # ORION_EXEC_PANEL_END
@@ -758,7 +760,7 @@ def detect_env_providers() -> dict[str, Any]:
                     "env_from": "mcp_config.json",
                     "verify_msg": "Detected from ~/.gemini/config/mcp_config.json",
                 }
-        except Exception:
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
             pass
     return detected
 
@@ -819,7 +821,7 @@ def write_providers_store(store: dict[str, Any]) -> None:
             hf_srv["headers"] = {"Authorization": f"Bearer {hf_key}"}
             servers["huggingface"] = hf_srv
             secure_write(MCP_CONFIG_FILE, json.dumps(cfg, indent=2) + "\n")
-        except Exception:
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
             pass
 
 
@@ -864,7 +866,7 @@ def notify_bridge_sync() -> None:
         }).encode("utf-8")
         req = urllib.request.Request(BRIDGE_URL, data=payload, headers={"Content-Type": "application/json"}, method="POST")
         open_http(req, timeout=2).read()
-    except Exception:
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
         pass
 
 
@@ -950,7 +952,7 @@ def system_status() -> dict[str, Any]:
     except Exception:
         if os.name != "nt":
             with contextlib.suppress(Exception):
-                bridge_active = subprocess.run(["systemctl", "--user", "is-active", "titan-mode-bridge.service"], capture_output=True, text=True, timeout=3).stdout.strip() == "active"
+                bridge_active = run_local_tool(["systemctl", "--user", "is-active", "titan-mode-bridge.service"], capture_output=True, text=True, timeout=3).stdout.strip() == "active"
     bg = get_bettergravity_dir()
     plugin_installed = (bg / "plugins/titan-mode-switcher").is_dir() or (HOME / ".config/BetterGravity/plugins/titan-mode-switcher").is_dir()
     try:

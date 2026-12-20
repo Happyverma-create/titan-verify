@@ -669,3 +669,16 @@ def test_portable_cpp_oracle_and_wrong_answer() -> None:
     assert valid["verified"], valid
     invalid = verify(source, "cpp", expected_outputs={"1": "99"}, sanitize=False)
     assert not invalid["verified"], invalid
+
+
+def test_bounded_local_tool_handles_spaces_and_invalid_commands(tmp_path: Path) -> None:
+    runner = mod("commands")
+    output = runner.run([sys.executable, "-c", "import sys;print(sys.argv[1])", "one & two"],
+                        cwd=tmp_path, text=True, capture_output=True, timeout=10)
+    assert output.returncode == 0 and output.stdout.strip() == "one & two"
+    with pytest.raises(ValueError):
+        runner.run([sys.executable], timeout=float("inf"))
+    with pytest.raises(FileNotFoundError):
+        runner.run([str(tmp_path / "missing binary")])
+    with pytest.raises(ValueError):
+        runner.arguments("first && second")

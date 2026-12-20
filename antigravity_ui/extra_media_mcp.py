@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 import json
-import subprocess
 import sys
 import tempfile
 import urllib.parse
@@ -8,6 +7,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from orion_commands import run as run_local_tool
 from orion_http import open_http
 
 OUT_DIR = Path(tempfile.gettempdir()) / "titan_media_out"
@@ -91,7 +91,7 @@ def render_card(args: dict[str, Any]) -> str:
         f'</svg>'
     )
     svg_path.write_text(svg, encoding="utf-8")
-    r = subprocess.run(["ffmpeg", "-y", "-i", str(svg_path), str(out)], capture_output=True, text=True)
+    r = run_local_tool(["ffmpeg", "-y", "-i", str(svg_path), str(out)], capture_output=True, text=True)
     return f"Saved local card to {out}" if (r.returncode == 0 and out.is_file()) else f"Saved SVG to {svg_path}"
 
 def render_clip(args: dict[str, Any]) -> str:
@@ -109,7 +109,7 @@ def render_clip(args: dict[str, Any]) -> str:
         "-f", "lavfi", "-i", f"sine=frequency=220:duration={dur}",
         "-t", str(dur), "-vf", vf, "-c:v", "libx264", "-c:a", "aac", "-shortest", str(out)
     ]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = run_local_tool(cmd, capture_output=True, text=True)
     return f"Rendered local video clip to {out}" if (r.returncode == 0 and out.is_file()) else f"ffmpeg clip error: {r.stderr[-400:]}"
 
 def pollinations_draft(args: dict[str, Any]) -> str:

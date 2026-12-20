@@ -14,7 +14,7 @@ import json
 import os
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404
 import sys
 import tempfile
 import time
@@ -24,6 +24,7 @@ from typing import Any
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import orion_runtime as runtime
+from orion_commands import run as run_local_tool
 from orion_evidence import CPP, Execution
 
 HOME = Path.home()
@@ -68,7 +69,7 @@ def formal_python() -> str:
 
 def check_formal_libs() -> dict[str, Any]:
     py = formal_python()
-    r = subprocess.run(
+    r = run_local_tool(
         [py, "-c", "import importlib.util as u; print(bool(u.find_spec('z3')), bool(u.find_spec('sympy')))"],
         capture_output=True, text=True, timeout=15,
     )
@@ -113,13 +114,13 @@ def _extract_json(text: str) -> Any:
     for b in reversed(blocks):
         try:
             return json.loads(b.strip())
-        except Exception:
+        except ValueError:
             pass
     m = re.search(r"\{[\s\S]*\}", str(text or ""))
     if m:
         try:
             return json.loads(m.group(0))
-        except Exception:
+        except ValueError:
             pass
     return None
 
@@ -164,7 +165,7 @@ def _record_bandit(models: list[str], reward: float, domain: str) -> None:
     try:
         import orion_hyperion_engine as hyp
         hyp.record_bandit_reward(models, reward, domain=domain)
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, AttributeError, KeyError):
         pass
 
 
@@ -286,7 +287,7 @@ def run_tex_matrix(
                 if not gpp:
                     comp_errors[j] = "NO_CPP_COMPILER"
                     continue
-                cp = subprocess.run([gpp, "-O2", "-std=gnu++20", str(src), "-o", str(out_bin)], capture_output=True, text=True, timeout=35)
+                cp = run_local_tool([gpp, "-O2", "-std=gnu++20", str(src), "-o", str(out_bin)], capture_output=True, text=True, timeout=35)
                 if cp.returncode != 0:
                     comp_errors[j] = f"COMPILE_ERROR: {cp.stderr.strip()[-400:]}"
                 else:
@@ -333,7 +334,7 @@ def run_tex_matrix(
                         src.write_text("int main(){return 73;}", encoding="utf-8")
                         if not gpp:
                             raise ValueError("Missing compiler for negative control")
-                        subprocess.run([gpp, str(src), "-o", str(target)], check=True, timeout=35, capture_output=True)
+                        run_local_tool([gpp, str(src), "-o", str(target)], check=True, timeout=35, capture_output=True)
                     elif control:
                         target.write_text("#!/bin/sh\nexit 73\n", encoding="utf-8")
                         target.chmod(0o700)
@@ -650,21 +651,21 @@ def run_formal_script(code: str, timeout: int = 25) -> dict[str, Any]:
                 if ln.startswith("FORMAL_VERDICT:")
             ]
             vline = markers[0] if len(markers) == 1 else ""
-            token = vline.partition("|")[0].strip()
+            verdict = vline.partition("|")[0].strip()
             status = "UNKNOWN"
             if p.returncode != 0 or not vline:
                 status = "ERROR"
                 vline = f"exit={p.returncode}: {err[-300:] or out[-300:]}"
             elif (
-                token == "PROVED_UNSAT"
+                verdict == "PROVED_UNSAT"
                 and events
                 and all(x == "unsat" for x in events)
-                or token == "PROVED_EXACT"
+                or verdict == "PROVED_EXACT"
                 and "exact_identity" in events
                 and not set(events) & {"sat", "unknown"}
             ):
                 status = "PROVED"
-            elif token == "COUNTEREXAMPLE_SAT" and events and events[-1] == "sat":
+            elif verdict == "COUNTEREXAMPLE_SAT" and events and events[-1] == "sat":
                 status = "COUNTEREXAMPLE"
             return {
                 "status": status,
