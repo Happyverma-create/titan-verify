@@ -23,10 +23,10 @@ jobs:
       - name: Extract a clean, versioned ZIP in a path with spaces
         shell: pwsh
         run: |
-          git archive --format=zip --prefix=titan-verify-12.0.0/ -o "$env:RUNNER_TEMP\Orion.zip" HEAD
+          git archive --format=zip --prefix=titan-verify-12.0.1/ -o "$env:RUNNER_TEMP\Orion.zip" HEAD
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Expand-Archive -LiteralPath "$env:RUNNER_TEMP\Orion.zip" -DestinationPath "$env:RUNNER_TEMP\Orion Test"
-          "ORION_ROOT=$env:RUNNER_TEMP\Orion Test\titan-verify-12.0.0" >> $env:GITHUB_ENV
+          "ORION_ROOT=$env:RUNNER_TEMP\Orion Test\titan-verify-12.0.1" >> $env:GITHUB_ENV
       - name: Exercise the Windows launcher, MCP registration and plugin installation
         shell: pwsh
         run: |

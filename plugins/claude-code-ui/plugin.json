@@ -1,8 +1,8 @@
 {
   "name": "orion-claude-code-ui",
   "displayName": "Orion 12 \u2014 Claude Code UI & Model/Effort Switcher",
-  "version": "12.0.0",
-  "description": "Standalone BetterGravity plugin adding the Claude Code dark UI, centered prompt bar, silent model dropdown, and Gemini 4 Hydrogen effort switcher to Antigravity.",
+  "version": "12.0.1",
+  "description": "Standalone BetterGravity plugin adding the Claude Code dark UI, centered prompt bar, silent model dropdown, and Gemini Helium effort switcher to Antigravity.",
   "plugins": [
     "titan-mode-switcher"
   ],

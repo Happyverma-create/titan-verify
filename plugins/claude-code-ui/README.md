@@ -1,4 +1,4 @@
-# BetterGravity mode switcher and themes · Orion 12.0.0
+# BetterGravity mode switcher and themes · Orion 12.0.1
 
 The plugin adds a workflow menu, native effort control and two themes to Antigravity. The Orion MCP tools work independently of this optional UI.
 
@@ -14,4 +14,4 @@ The plugin adds a workflow menu, native effort control and two themes to Antigra
 
 Extract the archive. Use **Add plugin** in BetterGravity to select `plugins/titan-mode-switcher`, the directory holding `plugin.json` and `index.js`. Copy the two CSS files in `themes` to your BetterGravity themes directory if desired. On Windows this is `%APPDATA%\BetterGravity\themes`. The plugin-only ZIP requires an existing Orion installation for MCP and bridge services. Only install one copy of the mode switcher.
 
-To remove the plugin, disable it in BetterGravity, stop the bridge and restore any replaced files from their backups. Consult the [complete setup and rollback guide](https://github.com/Happyverma-create/titan-verify/blob/v12.0.0/README.md) for mode mappings, configuration and troubleshooting.
+To remove the plugin, disable it in BetterGravity, stop the bridge and restore any replaced files from their backups. Consult the [complete setup and rollback guide](https://github.com/Happyverma-create/titan-verify/blob/v12.0.1/README.md) for mode mappings, configuration and troubleshooting.

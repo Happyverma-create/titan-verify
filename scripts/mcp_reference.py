@@ -35,7 +35,7 @@ def describe(service: str, folder: str) -> list[dict[str, Any]]:
 
 def render() -> str:
     lines = [
-        "# Orion 12.0.0 MCP tool reference",
+        "# Orion 12.0.1 MCP tool reference",
         "",
         "[Installation, budgets and examples](../README.md) · [Intelligence](#orion-intelligence) · "
         "[Red-Team](#orion-redteam) · [Optional media](#extra-media)",

@@ -10,9 +10,9 @@
   const STORAGE_EFFORT_KEY = "titan_verify_active_effort_v1";
   const STORAGE_AUTO_KEY = "titan_verify_active_auto_v1";
   const STORAGE_THEME_KEY = "titan_verify_claude_theme_v1";
-  const STORAGE_QUOTA_KEY = "titan_verify_hydrogen_usage_v1";
+  const STORAGE_QUOTA_KEY = "titan_verify_helium_usage_v1";
 
-  // Mode dropdown strictly switches titan-verify execution modes (never changes Hydrogen reasoning)
+  // Mode dropdown strictly switches titan-verify execution modes (never changes Helium reasoning)
   const MODELS = [
        {
          id: "intelligence",
@@ -40,18 +40,18 @@
        },
        {
          id: "base",
-         name: "Hydrogen 4",
+         name: "Gemini Helium",
          badge: "Base Mode",
-         desc: "Direct Hydrogen 4 without verification gates"
+         desc: "Direct Gemini Helium without verification gates"
        }
      ];
 
-  // Effort dropdown drives Antigravity's native Gemini 4 Hydrogen reasoning level (xHigh / Extra High -> Max)
+  // Effort dropdown drives Antigravity's native Gemini Helium reasoning level (xHigh / Extra High -> Max)
   const EFFORTS = [
-    { id: "low",    label: "Low",    desc: "Hydrogen 4 Low reasoning" },
-    { id: "medium", label: "Medium", desc: "Hydrogen 4 Medium reasoning" },
-    { id: "high",   label: "High",   desc: "Hydrogen 4 High reasoning" },
-    { id: "max",    label: "Max",    desc: "Hydrogen 4 Extra High (xHigh) reasoning" }
+    { id: "low",    label: "Low",    desc: "Gemini Helium Low reasoning" },
+    { id: "medium", label: "Medium", desc: "Gemini Helium Medium reasoning" },
+    { id: "high",   label: "High",   desc: "Gemini Helium High reasoning" },
+    { id: "max",    label: "Max",    desc: "Gemini Helium Extra High (xHigh) reasoning" }
   ];
 
   const CLAUDE_STARBURST_SVG = `
@@ -115,7 +115,7 @@
 
   function parseEffortFromText(txt) {
     if (!txt) return null;
-    if (/extra\s*high|\bx\s*-?\s*high\b|\bmax\b/i.test(txt)) return "max";
+    if (/extra\s*high|\bx\s*-?\s*high\b|\b(?:extra|max)\b/i.test(txt)) return "max";
     if (/\bmedium\b|\bmed\b/i.test(txt)) return "medium";
     if (/\blow\b|\bminimal\b/i.test(txt)) return "low";
     if (/\bhigh\b/i.test(txt)) return "high";
@@ -125,10 +125,10 @@
   function matchesTargetEffort(txt, effortId) {
        const clean = (txt || "").replace(/\s+/g, " ").trim();
        if (!clean) return false;
-       if (effortId === "max") return /extra[\s-]*high|x[\s-]*high|\bmax\b/i.test(clean);
-       if (effortId === "high") return /(?:\b|hydrogen)high\b/i.test(clean) && !/extra[\s-]*high|x[\s-]*high/i.test(clean);
-       if (effortId === "medium") return /(?:\b|hydrogen)(?:medium|med)\b/i.test(clean);
-       if (effortId === "low") return /(?:\b|hydrogen)(?:low|minimal)\b/i.test(clean);
+       if (effortId === "max") return /extra[\s-]*high|x[\s-]*high|\b(?:extra|max)\b/i.test(clean);
+       if (effortId === "high") return /(?:\b|helium)high\b/i.test(clean) && !/extra[\s-]*high|x[\s-]*high/i.test(clean);
+       if (effortId === "medium") return /(?:\b|helium)(?:medium|med)\b/i.test(clean);
+       if (effortId === "low") return /(?:\b|helium)(?:low|minimal)\b/i.test(clean);
        return false;
      }
 
@@ -260,33 +260,26 @@
      }
 
      function pickEffortCandidate(pool, effortId, inSubmenu) {
-       // 1. Exact Hydrogen + target effort item (e.g. "Gemini 4 Hydrogen High")
-       let hit = pool.find((c) => !c.isSlider && /hydrogen/i.test(c.text) && matchesTargetEffort(c.text, effortId));
+       // 1. Exact Helium + target effort item (e.g. "Gemini Helium High")
+       let hit = pool.find((c) => !c.isSlider && /helium/i.test(c.text) && matchesTargetEffort(c.text, effortId));
        if (hit) return hit;
 
-       // 2. Inside a Hydrogen submenu, or inside a segmented effort control (>=2 effort labels present)
-       const effortLabelsPresent = new Set(
-         pool.filter((c) => !c.isSlider && c.len <= 24).map((c) => parseEffortFromText(c.text)).filter(Boolean)
-       );
-       if (inSubmenu || effortLabelsPresent.size >= 2) {
-         hit = pool.find((c) => !c.isSlider && c.len <= 24 && matchesTargetEffort(c.text, effortId));
-         if (hit) return hit;
-         hit = pool.find((c) => !c.isSlider && matchesTargetEffort(c.text, effortId));
-         if (hit) return hit;
-       }
-
+       // Only use generic effort controls inside the Helium submenu.
+       if (!inSubmenu) return null;
+       hit = pool.find((c) => !c.isSlider && /^(low|minimal|medium|med|high|extra(?: high)?|x[- ]?high|max)$/i.test(c.text.trim()) && matchesTargetEffort(c.text, effortId));
+       if (hit) return hit;
        // 3. Slider fallback
        return pool.find((c) => c.isSlider) || null;
      }
 
-     async function setNativeHydrogenEffort(effortId) {
+     async function setNativeHeliumEffort(effortId) {
        if (switchingEffort) return;
        const trig = document.querySelector('[data-testid="model-selector-trigger"]');
-       if (!trig) { effortStatusNote = "Native Hydrogen trigger not found"; render(); return; }
+       if (!trig) { effortStatusNote = "Native Helium trigger not found"; render(); return; }
        const clickEl = trig.matches("button, [role='button']") ? trig : (trig.querySelector("button, [role='button']") || trig);
 
        switchingEffort = true;
-       effortStatusNote = "Updating Hydrogen 4 reasoning...";
+       effortStatusNote = "Updating Gemini Helium reasoning...";
        render();
 
        document.documentElement.setAttribute("data-titan-silent-pick", "true");
@@ -314,9 +307,9 @@
 
          let target = pickEffortCandidate(candidates, effortId, false);
 
-         // If top menu only shows the single Hydrogen row + current effort badge, open its submenu/pill
+         // If top menu only shows the single Helium row + current effort badge, open its submenu/pill
          if (!target && candidates.length > 0) {
-           const hCand = candidates.find((c) => /hydrogen/i.test(c.text));
+           const hCand = candidates.find((c) => /helium/i.test(c.text));
            if (hCand) {
              const hRow = hCand.el.closest('button, [role="menuitem"], [role="option"], [data-radix-collection-item], li') || hCand.el;
              const beforeSub = new Set(document.querySelectorAll("body *"));
@@ -335,7 +328,7 @@
                }
              }
 
-             // Step B: Click any nested button/pill inside the Hydrogen row (e.g. the "Low" effort badge)
+             // Step B: Click any nested button/pill inside the Helium row (e.g. the "Low" effort badge)
              if (!target) {
                const innerTrigger = [...hRow.querySelectorAll('button, [role="button"], [aria-haspopup], [tabindex]')].find(
                  (b) => b !== hRow
@@ -354,6 +347,11 @@
                    }
                  }
                }
+             }
+             if (!target && hRow.isConnected) {
+               hRow.click();
+               await sleep(130);
+               target = pickEffortCandidate(collectNewInteractive(clickEl, beforeSub).results, effortId, true);
              }
            }
          }
@@ -395,7 +393,7 @@
 
        const afterText = spacedText(trig);
        nativeModelLabel = afterText;
-       const verified = parseEffortFromText(afterText);
+       const verified = /helium/i.test(afterText) ? parseEffortFromText(afterText) : null;
        const preview = (subItems.length ? subItems : topItems).slice(0, 4).join(" | ").slice(0, 64);
        if (verified === effortId) {
          currentEffort = effortId;
@@ -417,7 +415,7 @@
 
 
 
-  function openNativeHydrogenPickerVisibly() {
+  function openNativeHeliumPickerVisibly() {
     const trig = document.querySelector('[data-testid="model-selector-trigger"]');
     if (!trig) return;
     openPopup = null;
@@ -452,7 +450,7 @@
     return data;
   }
 
-  function recordHydrogenTurn() {
+  function recordHeliumTurn() {
     const q = getQuotaState();
     q.count = Math.min(q.limit, (q.count || 0) + 1);
     try { localStorage.setItem(STORAGE_QUOTA_KEY, JSON.stringify(q)); } catch (_) {}
@@ -543,7 +541,7 @@
         pointer-events: none !important;
       }
 
-      /* While programmatically switching Hydrogen effort, anchor trigger on-screen invisibly so popovers open reliably */
+      /* While programmatically switching Helium effort, anchor trigger on-screen invisibly so popovers open reliably */
       [data-testid="model-selector-trigger"][data-titan-anchor-probe="true"] {
         position: fixed !important;
         right: 90px !important;
@@ -803,7 +801,7 @@
     `;
   }
 
-  // Claude Code Bottom-Right Controls: [Mode Model] [Hydrogen Effort] [Auto toggle]
+  // Claude Code Bottom-Right Controls: [Mode Model] [Helium Effort] [Auto toggle]
   const host = document.createElement("div");
   host.id = "titan-mode-switcher-host";
   const shadow = host.attachShadow({ mode: "open" });
@@ -895,12 +893,12 @@
       .native-link { align-self: flex-start; font-size: 10.5px; color: #d97757; padding: 2px 0; }
     </style>
     <div class="menu" id="modelMenu" role="listbox" aria-label="Modes"></div>
-    <div class="menu narrow" id="effortMenu" role="listbox" aria-label="Hydrogen 4 Effort"></div>
+    <div class="menu narrow" id="effortMenu" role="listbox" aria-label="Gemini Helium Effort"></div>
     <div class="bar" id="bar">
       <button id="modelBtn" title="Select Titan Verify mode">
         <span id="activeModelLabel">Fable 5.2</span>
       </button>
-      <button id="effortBtn" class="effort-btn" title="Change Hydrogen 4 reasoning effort">
+      <button id="effortBtn" class="effort-btn" title="Change Gemini Helium reasoning effort">
         <span id="activeEffortLabel">High</span>
       </button>
       <button id="autoBtn" class="auto-btn" title="Permission mode"><span id="permDot" style="width:6px;height:6px;border-radius:50%;background:#3b82f6;display:inline-block;flex-shrink:0"></span><span id="permLabel">Accept edits</span><svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true" style="opacity:0.7;flex-shrink:0"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="pill" id="autoPill" style="display:none"></span></button>
@@ -1006,6 +1004,7 @@
         localStorage.setItem(STORAGE_MODE_KEY, currentMode);
         openPopup = null;
         syncBridge();
+        if (!/helium/i.test(nativeModelLabel || "")) setNativeHeliumEffort(currentEffort);
       };
       modelMenu.appendChild(btn);
     }
@@ -1021,7 +1020,7 @@
     qBox.className = "quota-box";
     qBox.innerHTML = `
       <div class="quota-top">
-        <span class="quota-label">Hydrogen 4 Usage Limit</span>
+        <span class="quota-label">Gemini Helium Usage Limit</span>
         <span class="quota-val">${capturedQuotaText || `${q.count} / ${q.limit} (${pct}%)`}</span>
       </div>
       <div class="quota-track"><div class="quota-fill" style="width:${pct}%"></div></div>
@@ -1037,7 +1036,7 @@
     };
     modelMenu.appendChild(qBox);
 
-    effortMenu.innerHTML = `<div class="hdr-row"><span class="hdr">Hydrogen 4 Reasoning</span></div>`;
+    effortMenu.innerHTML = `<div class="hdr-row"><span class="hdr">Gemini Helium Reasoning</span></div>`;
     for (const ef of EFFORTS) {
       const isSelected = ef.id === currentEffort;
       const btn = document.createElement("button");
@@ -1052,7 +1051,7 @@
       btn.onclick = (ev) => {
         ev.stopPropagation();
         openPopup = null;
-        setNativeHydrogenEffort(ef.id);
+        setNativeHeliumEffort(ef.id);
       };
       effortMenu.appendChild(btn);
     }
@@ -1060,12 +1059,12 @@
     const efFoot = document.createElement("div");
     efFoot.className = "effort-foot";
     efFoot.innerHTML = `
-      <span>${effortStatusNote || (nativeModelLabel ? `Engine: ${nativeModelLabel}` : "Controls Hydrogen 4 reasoning")}</span>
-      <button class="native-link" id="openNativeModelBtn">Open native Hydrogen menu ↗</button>
+      <span>${effortStatusNote || (nativeModelLabel ? `Engine: ${nativeModelLabel}` : "Controls Gemini Helium reasoning")}</span>
+      <button class="native-link" id="openNativeModelBtn">Open native Helium menu ↗</button>
     `;
     efFoot.querySelector("#openNativeModelBtn").onclick = (ev) => {
       ev.stopPropagation();
-      openNativeHydrogenPickerVisibly();
+      openNativeHeliumPickerVisibly();
     };
     effortMenu.appendChild(efFoot);
   }
@@ -1176,7 +1175,7 @@
   }
 
   function _findNativePermissionTrigger() {
-    const EXCLUDE_RE = /\b(plan|planning|fast|effort|thinking|reasoning|hydrogen|fable|opus|sonnet|haiku|send|stop|attach|upload|image)\b/i;
+    const EXCLUDE_RE = /\b(plan|planning|fast|effort|thinking|reasoning|helium|fable|opus|sonnet|haiku|send|stop|attach|upload|image)\b/i;
     const PRESET_RE = /^(request\s+review|default|auto(\s*\(preview\))?|turbo(\s+mode)?|from\s+settings)$/i;
     const ARIA_PERM_RE = /(permission|execution|preset|sandbox|terminal\s+policy|approval)/i;
 
@@ -1483,7 +1482,7 @@
   const onKeyDown = (e) => {
        if (e.key === "Enter" && !e.shiftKey) {
          const box = document.querySelector('[data-testid="agent-input-box"]');
-         if (box && box.contains(e.target)) recordHydrogenTurn();
+         if (box && box.contains(e.target)) recordHeliumTurn();
        }
      };
      document.addEventListener("keydown", onKeyDown, true);

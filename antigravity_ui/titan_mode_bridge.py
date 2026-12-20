@@ -15,9 +15,9 @@ GIF_1X1 = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\
 
 ALLOWED_MODES = {
     "base": {
-        "label": "Hydrogen 4", "trigger": "", "at": "",
+        "label": "Gemini Helium", "trigger": "", "at": "",
         "tier": "STANDARD (Direct Engine)",
-        "reasoning_rule": "Direct Gemini 4 Hydrogen execution without extra verification gates.",
+        "reasoning_rule": "Direct Gemini Helium execution without extra verification gates.",
         "media_rule": "Only invoke free `huggingface` ZeroGPU Spaces, `extra-media`, or local `kinocut`/`ffmpeg-studio` tools when explicitly asked."
     },
     "titan": {
@@ -53,7 +53,7 @@ def read_state() -> dict[str, Any]:
         try:
             d = json.loads(STATE_FILE.read_text(encoding="utf-8"))
             if isinstance(d, dict) and d.get("mode") in ALLOWED_MODES:
-                return d
+                return {**d, "label": ALLOWED_MODES[d["mode"]]["label"]}
         except (OSError, ValueError):
             pass
     return {"mode": "intelligence", "effort": "high", "auto": True, **ALLOWED_MODES["intelligence"]}
@@ -75,24 +75,24 @@ def sync_gemini_rules(mode: str) -> None:
         )
     else:
         active_line = (
-            "The user selected **Standard / Base mode** (`Hydrogen 4`) in the Antigravity UI dropdown. "
+            "The user selected **Standard / Base mode** (`Gemini Helium`) in the Antigravity UI dropdown. "
             "Operate in Standard mode unless the user explicitly types a `@titan*` or `@intelligence` tag."
         )
     mapping = (
         "UI Model Map (authoritative): Fable 5.2 = `@intelligence` (BEST), Opus 5.5 = `@titan-max` (INSANE), "
-        "Sonnet 5.5 = `@titan-gpu` (PRO), Haiku 5.5 = `@titan` (FAST), Hydrogen 4 = Standard/Base. "
-        "CRITICAL: The underlying Antigravity engine is ALWAYS Gemini 4 Hydrogen regardless of which UI model is active; "
-        "NEVER treat the native Gemini 4 Hydrogen runtime/model label as Standard/Base when this override specifies another mode."
+        "Sonnet 5.5 = `@titan-gpu` (PRO), Haiku 5.5 = `@titan` (FAST), Gemini Helium = Standard/Base. "
+        "CRITICAL: The preferred native Antigravity engine is Gemini Helium regardless of which UI model is active; "
+        "NEVER treat the native Gemini Helium runtime/model label as Standard/Base when this override specifies another mode."
     )
     routing_line = ""
     mm_file = Path.home() / ".titan-verify" / "mode_models.json"
     if mm_file.is_file():
         try:
             mm = json.loads(mm_file.read_text(encoding="utf-8")).get(mode) or {}
-            act = [x for x in (mm.get("active_10") or []) if x and x != "native/gemini-4-hydrogen"]
+            act = [x for x in (mm.get("active_10") or []) if x and not str(x).startswith("native/")]
             st = [x for x in (mm.get("standby") or []) if x]
             if not act:
-                routing_line = "- **Active API Models:** Native `Gemini 4 Hydrogen` (no external LLM API keys configured yet).\n"
+                routing_line = "- **Active API Models:** Native `Gemini Helium` (no external LLM API keys configured yet).\n"
             elif mode in ("intelligence", "titan-max"):
                 routing_line = (
                     f"- **Active Red-Team Pool ({len(act)}/10 strictly from your API keys):** `{'`, `'.join(act[:10])}`\n"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Orion 12.0.0 Web Setup Studio: 70+ providers, key manager, Top-10 model picker per mode, and 1-click installer."""
+"""Orion 12.0.1 Web Setup Studio: 70+ providers, key manager, Top-10 model picker per mode, and 1-click installer."""
 import base64
 import contextlib
 import json
@@ -152,7 +152,7 @@ MODE_META = {
     "titan-max": {"label": "Opus 5.5", "at": "@titan-max", "tier": "INSANE (Heavy Coding + Critic Cascade)", "desc": "Deep local TDD, terminal coding, adversarial edge-case audits & keyframe critique."},
     "titan-gpu": {"label": "Sonnet 5.5", "at": "@titan-gpu", "tier": "HIGH-SPEED PRO (Balanced Ensemble)", "desc": "Fast multi-provider coding & critic ensemble with balanced cost and speed."},
     "titan": {"label": "Haiku 5.5", "at": "@titan", "tier": "FAST VERIFIED (Low-Latency Checks)", "desc": "Sub-second verification, rapid local TDD, linting, and budget-friendly drafting."},
-    "base": {"label": "Hydrogen 4", "at": "Standard", "tier": "STANDARD (Direct / Free / Local-First)", "desc": "Direct everyday chat, free-tier APIs, and local Ollama/LM Studio models."},
+    "base": {"label": "Gemini Helium", "at": "Standard", "tier": "STANDARD (Direct / Free / Local-First)", "desc": "Direct everyday chat, free-tier APIs, and local Ollama/LM Studio models."},
 }
 
 # Curated Top-10 models per mode (December 2026 rankings)
@@ -435,7 +435,7 @@ def secure_write_bytes(path: Path, data: bytes) -> None:
 def build_ultra_plugin_js(name: str, badge: str) -> str:
     safe_name = json.dumps(name)
     safe_badge = json.dumps(badge or "Ultra subscriber")
-    return f"""// Orion 12.0.0 — Claude Code Ultra Sidebar Banner Plugin
+    return f"""// Orion 12.0.1 — Claude Code Ultra Sidebar Banner Plugin
 (function () {{
   const USER_NAME = {safe_name};
   const BADGE_TEXT = {safe_badge};
@@ -792,7 +792,7 @@ def write_providers_store(store: dict[str, Any]) -> None:
     ensure_dirs()
     secure_write(PROVIDERS_FILE, json.dumps(store, indent=2) + "\n")
     # Also export ~/.titan-verify/.env for CLI scripts
-    lines = ["# Managed by Orion 12.0.0 Web Setup Studio (do not commit)"]
+    lines = ["# Managed by Orion 12.0.1 Web Setup Studio (do not commit)"]
     for pid, entry in sorted(store.items()):
         meta = PROVIDER_MAP.get(pid)
         key = str((entry or {}).get("api_key", "")).strip()
@@ -842,6 +842,9 @@ def read_mode_models() -> dict[str, Any]:
         try:
             d = json.loads(MODE_MODELS_FILE.read_text(encoding="utf-8"))
             if isinstance(d, dict) and any(k in d for k in MODE_TOP10):
+                for entry in d.values():
+                    if isinstance(entry, dict) and entry.get("primary") == "native/gemini-4-hydrogen":
+                        entry["primary"] = "native/gemini-helium"
                 return d
         except (OSError, ValueError):
             pass
@@ -1183,7 +1186,7 @@ def auto_pick_models(store: dict[str, Any]) -> dict[str, Any]:
             standby = ordered[limit:]
             primary, critics = active[0], active[1:]
         else:
-            active, standby, primary, critics = [], [], "native/gemini-4-hydrogen", []
+            active, standby, primary, critics = [], [], "native/gemini-helium", []
         selected[mode] = {
             "primary": primary,
             "critics": critics,
@@ -1201,7 +1204,7 @@ def swap_failed_model(mode: str, failed_id: str, reason: str = "error_or_limit")
     data = read_mode_models()
     entry = data.get(mode) or {}
     limit = MODE_SLOT_LIMIT.get(mode, 1)
-    active = list(entry.get("active_10") or ([] if entry.get("primary") == "native/gemini-4-hydrogen" else [entry.get("primary", "")]))
+    active = list(entry.get("active_10") or ([] if entry.get("primary") == "native/gemini-helium" else [entry.get("primary", "")]))
     standby = list(entry.get("standby") or [])
     failed = list(entry.get("failed") or [])
     if not standby:
@@ -1225,7 +1228,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Orion 12.0.0 — Provider & Model Studio</title>
+<title>Orion 12.0.1 — Provider & Model Studio</title>
 <style>
 :root{--bg:#131314;--panel:#1b1c1f;--card:#22242a;--border:#31343d;--text:#eceef2;--muted:#9aa0ac;--accent:#d97757;--accent2:#38bdf8;--ok:#34d399;--warn:#fbbf24;--err:#f87171}
 *{box-sizing:border-box}
@@ -1293,7 +1296,7 @@ a{color:var(--accent2);text-decoration:none}
 <div class="wrap">
   <header>
     <div class="brand">
-      <h1>Orion 12.0.0 Setup Studio <span class="pill accent">70 Providers</span> <span id="savedCount" class="pill ok">0 Configured</span></h1>
+      <h1>Orion 12.0.1 Setup Studio <span class="pill accent">70 Providers</span> <span id="savedCount" class="pill ok">0 Configured</span></h1>
       <div style="font-size:13px;color:var(--muted);margin-top:4px">Pick providers, paste keys locally in your user profile, and assign Top-10 models to each Antigravity mode.</div>
     </div>
     <div id="sysPills" style="display:flex;gap:8px;flex-wrap:wrap"></div>
@@ -1445,7 +1448,7 @@ a{color:var(--accent2);text-decoration:none}
       <!-- ULTRA_BANNER_CARD_END -->
       <div class="icard">
         <h3>Claude Code UI Plugin</h3>
-        <p style="font-size:13px;color:var(--muted)">Installs the dark Claude Code UI, centered prompt bar, silent dropdown, and Gemini 4 Hydrogen effort switcher into BetterGravity.</p>
+        <p style="font-size:13px;color:var(--muted)">Installs the dark Claude Code UI, centered prompt bar, silent dropdown, and Gemini Helium effort switcher into BetterGravity.</p>
         <div id="stPlugin" style="margin-bottom:10px;font-size:13px"></div>
         <button class="btn primary" onclick="runAction('install_plugin')">Install / Update Plugin</button>
       </div>
@@ -1464,7 +1467,7 @@ a{color:var(--accent2);text-decoration:none}
           <button class="btn" onclick="switchMode('titan-max')">Opus 5.5</button>
           <button class="btn" onclick="switchMode('titan-gpu')">Sonnet 5.5</button>
           <button class="btn" onclick="switchMode('titan')">Haiku 5.5</button>
-          <button class="btn" onclick="switchMode('base')">Hydrogen 4</button>
+          <button class="btn" onclick="switchMode('base')">Gemini Helium</button>
         </div>
       </div>
     </div>
@@ -1724,7 +1727,7 @@ function renderModePanel() {
   const meta = STATE.mode_meta[ACTIVE_MODE];
   const owned = STATE.owned_models || [];
   const ownedMap = Object.fromEntries(owned.map(m => [m.id, m]));
-  const sel = STATE.mode_models[ACTIVE_MODE] || {primary: "native/gemini-4-hydrogen", active_10: [], standby: [], critics: []};
+  const sel = STATE.mode_models[ACTIVE_MODE] || {primary: "native/gemini-helium", active_10: [], standby: [], critics: []};
   const isRedTeam = (ACTIVE_MODE === "intelligence" || ACTIVE_MODE === "titan-max");
   const isPro = (ACTIVE_MODE === "titan-gpu");
   const slotLimit = isRedTeam ? 10 : (isPro ? 3 : 1);
@@ -1738,7 +1741,7 @@ function renderModePanel() {
 
   const poolHtml = owned.length === 0
     ? `<div style="margin:12px 0;padding:12px;border:1px solid #6b4e16;border-radius:10px;background:#241c0e;font-size:13px;color:#fde68a">
-        <strong>No LLM API keys added yet.</strong> Using native <code>Gemini 4 Hydrogen</code>. Paste any LLM provider key in <strong>Tab 1</strong> and this mode will auto-select only models you actually have.
+        <strong>No LLM API keys added yet.</strong> Using native <code>Gemini Helium</code>. Paste any LLM provider key in <strong>Tab 1</strong> and this mode will auto-select only models you actually have.
       </div>`
     : `<div style="margin:12px 0;padding:12px;border:1px solid #2e3340;border-radius:10px;background:#16181d">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
@@ -2152,7 +2155,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             return self._json(200, {
                 "ok": True,
                 "mode_models": selection,
-                "message": f"Auto-picked strictly from your {n_owned} available API-key model(s) (including Env Locked keys) and synced GEMINI.md." if n_owned else "No LLM API keys detected yet — set all modes to native Gemini 4 Hydrogen.",
+                "message": f"Auto-picked strictly from your {n_owned} available API-key model(s) (including Env Locked keys) and synced GEMINI.md." if n_owned else "No LLM API keys detected yet — set all modes to native Gemini Helium.",
             })
 
         if path == "/api/modes/save":
@@ -2166,7 +2169,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     continue
                 lim = MODE_SLOT_LIMIT.get(mode, 1)
                 if not owned_ids:
-                    cur[mode] = {"primary": "native/gemini-4-hydrogen", "critics": [], "active_10": [], "standby": [], "routes": {}, "live_available": 0, "slot_limit": lim, "updated_at": datetime.now(timezone.utc).isoformat()}
+                    cur[mode] = {"primary": "native/gemini-helium", "critics": [], "active_10": [], "standby": [], "routes": {}, "live_available": 0, "slot_limit": lim, "updated_at": datetime.now(timezone.utc).isoformat()}
                     continue
                 prim = str(body[mode].get("primary", ""))
                 if prim not in owned_ids:

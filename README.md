@@ -1,6 +1,6 @@
-# Titan Verify · Orion Intelligence 12.0.0
+# Titan Verify · Orion Intelligence 12.0.1
 
-[**Download the Windows ZIP**](https://github.com/Happyverma-create/titan-verify/releases/download/v12.0.0/Orion-12.0.0-Windows.zip) · [All release files and checksums](https://github.com/Happyverma-create/titan-verify/releases/tag/v12.0.0) · [Windows checks](https://github.com/Happyverma-create/titan-verify/actions/workflows/windows.yml) · [Changelog](CHANGELOG.md)
+[**Download the Windows ZIP**](https://github.com/Happyverma-create/titan-verify/releases/download/v12.0.1/Orion-12.0.1-Windows.zip) · [All release files and checksums](https://github.com/Happyverma-create/titan-verify/releases/tag/v12.0.1) · [Windows checks](https://github.com/Happyverma-create/titan-verify/actions/workflows/windows.yml) · [Changelog](CHANGELOG.md)
 
 Orion helps a coding agent compare solutions using tests. Give it trusted examples, an optional reference and a few candidate programs. It can try repairs, run independent checks, evaluate the winner on hidden examples and report usage and cost estimates from rates you supply. It uses your existing model pool when you enable provider calls.
 
@@ -19,15 +19,15 @@ Orion helps a coding agent compare solutions using tests. Give it trusted exampl
 
 ## 1. Download and check on Windows
 
-1. Open [Releases](https://github.com/Happyverma-create/titan-verify/releases). Open **Orion 12.0.0** and expand **Assets**. Download **Orion-12.0.0-Windows.zip** and **SHA256SUMS.txt** to Downloads. The ZIP includes the project, launcher, setup scripts, plugin, both themes, native source, examples and tests.
+1. Open [Releases](https://github.com/Happyverma-create/titan-verify/releases). Open **Orion 12.0.1** and expand **Assets**. Download **Orion-12.0.1-Windows.zip** and **SHA256SUMS.txt** to Downloads. The ZIP includes the project, launcher, setup scripts, plugin, both themes, native source, examples and tests.
 2. To check the download, right-click **Start → Terminal** and use the PowerShell tab. Compare the long hex string printed by the first command with the ZIP row in the second. Stop if they differ.
    ```powershell
    Set-Location "$HOME\Downloads"
-   (Get-FileHash ".\Orion-12.0.0-Windows.zip" -Algorithm SHA256).Hash
+   (Get-FileHash ".\Orion-12.0.1-Windows.zip" -Algorithm SHA256).Hash
    Get-Content ".\SHA256SUMS.txt"
    ```
 3. Check Python in a new terminal with `python --version` or `py -3 --version`. Use Python 3.10 or newer. The Windows release workflow uses 64-bit CPython 3.12. If Python is missing, open [Python for Windows](https://www.python.org/downloads/windows/), choose a supported Python 3 Windows installer for your processor, and run it. With the traditional installer select **Add python.exe to PATH → Install Now**. Reopen Terminal and check again.
-4. In **File Explorer → Downloads**, right-click the ZIP, choose **Extract All…**, select a permanent writable location such as `C:\Users\YourName\Tools` and click **Extract**. Open the inner **titan-verify-12.0.0** folder. You should see `Orion.cmd`, `README.md`, `scripts` and `antigravity_ui` together. Avoid running the launcher inside the ZIP.
+4. In **File Explorer → Downloads**, right-click the ZIP, choose **Extract All…**, select a permanent writable location such as `C:\Users\YourName\Tools` and click **Extract**. Open the inner **titan-verify-12.0.1** folder. You should see `Orion.cmd`, `README.md`, `scripts` and `antigravity_ui` together. Avoid running the launcher inside the ZIP.
 5. Double-click **Orion.cmd**. Windows may hide the extension and show **Orion** with type **Windows Command Script**. Enter **1**. Look for these three lines. Missing optional tools are listed separately.
    ```text
    [OK] orion-intelligence / 42 tools
@@ -77,7 +77,7 @@ The included plugin changes the Antigravity interface and sends mode selections 
 3. Run **Orion.cmd → 3**. This copies `plugins\titan-mode-switcher\index.js`, `plugin.json` and both CSS themes into the appropriate subfolders of `%APPDATA%\BetterGravity`. The installer backs up replaced files without deleting other plugins. For a different content directory, run `.\Orion.cmd plugin --destination "D:\My BetterGravity"`.
 4. Run **Orion.cmd → 4**. Keep that window open. Open [the local bridge status](http://127.0.0.1:50888/mode) and check that it returns JSON. This bridge can update the marked UI section in `%USERPROFILE%\.gemini\GEMINI.md` and an existing `.gemini\antigravity\GEMINI.md`. Back up custom rules before the first change.
 5. Reopen Antigravity. In **Settings → BetterGravity**, enable **Developer mode** if required by your installed version. Open **Plugins** and enable **Titan Verify 5-Mode Switcher & Claude Theme**. If importing manually, select **Add plugin** and choose the folder containing `plugins\claude-code-ui\plugins\titan-mode-switcher\plugin.json`. Restart the editor.
-6. Open a new chat. At the bottom of the composer, open the **mode** dropdown and choose **Fable 5.2**. Open the adjacent **reasoning** dropdown and choose **Max**. Leave the permission control on **Manual** or **Request Review**. Changing the theme or the effort is independent of granting execution permissions.
+6. Open a new chat. At the bottom of the composer, open the **mode** dropdown and choose **Fable 5.2**. Open the adjacent **reasoning** dropdown and choose **Max**. Confirm **Gemini Helium** in the native picker. Max corresponds to **Extra**. If Helium is unavailable, check [host availability](https://antigravity.google/docs/models/?app=antigravity). Leave the permission control on **Manual** or **Request Review**. Changing the theme or the effort is independent of granting execution permissions.
 7. Reload [bridge status](http://127.0.0.1:50888/mode). Check for `"mode": "intelligence"`, `"at": "@intelligence"` and `"effort": "max"`. Change the mode once and check that the response changes too. The bridge reports the requested setting. Confirm the native effort indicator in your host if available. A host update can change the controls the plugin can find.
 8. To run the bridge at sign-in, open Studio in another window using menu **5**, then use **3. 1-Click Installer & Status → Persistent Mode Bridge → Enable & Restart Bridge**. This optional action adds `orion-mode-bridge.vbs` to Windows Startup. For manual use, keep menu **4** open and press **Ctrl+C** when done.
 
@@ -87,7 +87,7 @@ The included plugin changes the Antigravity interface and sends mode selections 
 | Opus 5.5 | `@titan-max` | Local checks and a spec-aware critic |
 | Sonnet 5.5 | `@titan-gpu` | Ensemble review and optional cloud training workflows |
 | Haiku 5.5 | `@titan` | Local verification and mutation checks |
-| Hydrogen 4 | Base | Ordinary host behavior |
+| Gemini Helium | Base | Ordinary host behavior |
 
 These are **workflow labels**. Selecting one does not download a model, grant account access, establish a benchmark ranking or switch the host to a named frontier model. **Max** requests the host's highest supported effort. **Deep** is an independent Orion budget option. A selection in the UI does not by itself prove that a tool ran. Check tool output and receipts. The tagged verification workflows require the [skills and CLI](#6-install-the-optional-cli-and-skills).
 
@@ -364,7 +364,7 @@ Provide a trusted `eval_cmd` to `evolve_init`. Print one line such as `ORION_EVA
 
 ## Local verification
 
-The VINCE V8 verification package is version 12.0.0. Its workflows are `/intelligence`, `/titan`, `/titan-max`, `/titan-gpu`, `/redteam`, `/mutate`, `/diff-audit`, `/heal` and `/ship`. After installation, use `/reload-skills` and inspect `/hooks` in a supporting client. The intelligence stop hook requires a Fusion receipt. The max and GPU modes require a critic receipt.
+The VINCE V8 verification package is version 12.0.1. Its workflows are `/intelligence`, `/titan`, `/titan-max`, `/titan-gpu`, `/redteam`, `/mutate`, `/diff-audit`, `/heal` and `/ship`. After installation, use `/reload-skills` and inspect `/hooks` in a supporting client. The intelligence stop hook requires a Fusion receipt. The max and GPU modes require a critic receipt.
 
 ```bash
 python -m pytest -q

@@ -1,5 +1,9 @@
 # Changelog
 
+## Orion 12.0.1
+
+Use Gemini Helium as the preferred native Antigravity engine. Max recognizes the native Extra effort option. Existing external provider choices stay intact.
+
 ## Orion 12.0.0
 
 This release brings the adaptive orchestration, local search and verification work since [v9.1.0](https://github.com/Happyverma-create/titan-verify/releases/tag/v9.1.0) together in a portable installation. The Python package, Intelligence MCP server and release tag now use 12.0.0. The Red-Team server retains its own protocol version.

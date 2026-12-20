@@ -10,7 +10,7 @@
   const STORAGE_THEME_KEY = "titan_verify_claude_theme_v1";
 
   const MODES = [
-    { id: "base",         name: "Base",         badge: "RAW",  dot: "#8c8982", trigger: "",              desc: "Raw Hydrogen/Claude — no verification gates" },
+    { id: "base",         name: "Base",         badge: "RAW",  dot: "#8c8982", trigger: "",              desc: "Raw Helium/Claude — no verification gates" },
     { id: "titan",        name: "Titan",        badge: "FAST", dot: "#22c55e", trigger: "/titan",        desc: "Local TDD, polyglot checks, mutation & receipts" },
     { id: "titan-max",    name: "Titan Max",    badge: "MAX",  dot: "#60a5fa", trigger: "/titan-max",    desc: "@titan + cloud critic cascade" },
     { id: "titan-gpu",    name: "Titan GPU",    badge: "GPU",  dot: "#c084fc", trigger: "/titan-gpu",    desc: "@titan + OpenRouter & Kaggle Dual-T4" },
