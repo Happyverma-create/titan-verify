@@ -25,7 +25,7 @@ from titan_verify.rules import (
 )
 
 VALID_TARGETS: tuple[str, ...] = ("claude", "antigravity", "codex", "cursor")
-ANTIGRAVITY_PRE_HOOK_CMD = 'titan-receipts --workspace . arm --prompt "${PROMPT:-}"'
+ANTIGRAVITY_PRE_HOOK_CMD = "titan-receipts --workspace . arm --prompt-env"
 ANTIGRAVITY_STOP_HOOK_CMD = "titan-receipts --workspace . stop-hook"
 
 

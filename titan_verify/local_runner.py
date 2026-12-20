@@ -1082,7 +1082,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for ``titan-check``."""
     args = build_parser().parse_args(argv)
-    custom_cmd = shlex.split(args.cmd) if args.cmd else None
+    custom_cmd = None
+    if args.cmd:
+        lexer = shlex.shlex(args.cmd, posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        if os.name == "nt":
+            lexer.escape = ""
+        custom_cmd = list(lexer)
     report = run_local_checks(
         args.root,
         cloud=args.cloud,

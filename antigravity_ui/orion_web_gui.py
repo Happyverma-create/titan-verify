@@ -249,6 +249,8 @@ KAGGLE_TOKEN_FILE = KAGGLE_DIR / "access_token"
 KAGGLE_JSON_FILE = KAGGLE_DIR / "kaggle.json"
 
 def get_bettergravity_dir() -> Path:
+    if sys.platform == "darwin":
+        return HOME / "Library/Application Support/BetterGravity"
     return (Path(os.environ.get("APPDATA") or (HOME / "AppData/Roaming")) / "BetterGravity") if os.name == "nt" else (HOME / ".config/BetterGravity")
 
 def detect_kaggle_config() -> dict:

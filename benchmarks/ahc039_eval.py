@@ -20,7 +20,7 @@ from typing import Any
 CACHE = Path.home() / ".titan-verify/cache"
 IN_DIR = CACHE / "ahc039_inputs"
 SCORER_CPP = CACHE / "ahc039_scorer.cpp"
-SCORER_BIN = CACHE / "ahc039_scorer.bin"
+SCORER_BIN = CACHE / ("ahc039_scorer.exe" if os.name == "nt" else "ahc039_scorer.bin")
 
 SCORER_SRC = r'''#include <bits/stdc++.h>
 using namespace std;

@@ -56,12 +56,14 @@ jobs:
           Set-Location -LiteralPath $env:ORION_ROOT
           g++ --version
           rustc --version
-          python -m pytest -q --tb=short tests/test_release_setup.py tests/test_cross_platform.py tests/test_orion_v10.py tests/test_orion_v11.py tests/test_orion_v12.py -k "not test_cpp_sanitizer_and_oracle"
+          python -m pytest -q --tb=short tests/test_release_setup.py tests/test_receipts.py tests/test_cross_platform.py tests/test_orion_v10.py tests/test_orion_v11.py tests/test_orion_v12.py -k "not test_cpp_sanitizer_and_oracle"
       - name: Exercise the stdio API against a loopback fixture
         if: success() || failure()
         shell: pwsh
         run: |
           Set-Location -LiteralPath $env:ORION_ROOT
+          python -B scripts/mcp_reference.py --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B scripts/check_orion_services.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B scripts/check_orion_mcp.py

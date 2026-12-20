@@ -310,6 +310,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_arm = sub.add_parser("arm", help="Arm @-mode session if prompt contains an @ mode.")
+    p_arm.add_argument("--prompt-env", action="store_true", help="Read the host PROMPT without shell expansion.")
     p_arm.add_argument("--prompt", default="", help="Prompt or stdin text.")
 
     sub.add_parser("disarm", help="Clear @-mode enforcement for standard base-model turns.")
@@ -328,8 +329,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     ws = args.workspace.resolve()
     if args.cmd == "arm":
-        prompt = args.prompt
-        if not prompt and not sys.stdin.isatty():
+        prompt = args.prompt or (os.environ.get("PROMPT", "") if args.prompt_env else "")
+        if not args.prompt and not any(m in prompt for m in AT_MODES) and not sys.stdin.isatty():
             prompt = sys.stdin.read()
         set_at_mode_session(ws, active=any(m in prompt for m in AT_MODES), prompt=prompt)
         return 0

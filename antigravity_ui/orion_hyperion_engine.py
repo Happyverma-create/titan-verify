@@ -19,6 +19,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -544,6 +545,17 @@ def synth_verifier(name: str, task: str, target_language: str = "python", mode: 
             dummy = tdp / ("broken.py" if target_language == "python" else "broken.sh")
             if target_language == "python":
                 dummy.write_text("print('BROKEN_GARBAGE_OUTPUT')\n", encoding="utf-8")
+            elif os.name == "nt":
+                compiler = shutil.which("g++") or shutil.which("clang++")
+                if not compiler:
+                    return False, "Need a C++ compiler for the Windows verifier negative control"
+                dummy = tdp / "broken.exe"
+                source = tdp / "broken.cpp"
+                source.write_text('#include <cstdio>\nint main(){puts("BROKEN_GARBAGE_OUTPUT");}', encoding="utf-8")
+                try:
+                    subprocess.run([compiler, str(source), "-o", str(dummy)], timeout=35, capture_output=True, check=True)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    return False, f"Could not compile the negative control: {exc}"
             else:
                 dummy.write_text("#!/bin/sh\necho BROKEN_GARBAGE_OUTPUT\n", encoding="utf-8")
                 dummy.chmod(0o755)
@@ -560,8 +572,8 @@ def synth_verifier(name: str, task: str, target_language: str = "python", mode: 
                 parsed = json.loads(jline.split("ORION_EVAL_JSON:", 1)[1].strip())
             except Exception as exc:
                 return False, f"Malformed ORION_EVAL_JSON: {exc}"
-            if parsed.get("valid") is True:
-                return False, f"Verifier FAILED negative meta-test: accepted broken dummy target ({parsed})"
+            if not isinstance(parsed, dict) or parsed.get("valid") is not False:
+                return False, f"Verifier FAILED negative meta-test: missing explicit rejection of broken target ({parsed})"
             return True, f"Negative meta-test passed (rejected broken target cleanly: {parsed.get('diagnostics', '')[:140]})"
 
     ok, msg = _meta_validate(code)

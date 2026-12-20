@@ -659,3 +659,13 @@ def test_hard_code_uses_parallel_designs_then_counterexample_repair(monkeypatch:
     )
     assert r["verified"] and r["model_calls"] == 3
     assert r["holdout"]["candidate"]["sha256"] == r["final_verification"]["sha256"]
+
+
+@pytest.mark.skipif(not shutil.which("g++"), reason="compiler unavailable")
+def test_portable_cpp_oracle_and_wrong_answer() -> None:
+    verify = mod("metacog_engine").adversarial_verify_artifact
+    source = "#include <iostream>\nint main(){int x;std::cin>>x;std::cout<<x+1;}"
+    valid = verify(source, "cpp", expected_outputs={"1": "2"}, sanitize=False)
+    assert valid["verified"], valid
+    invalid = verify(source, "cpp", expected_outputs={"1": "99"}, sanitize=False)
+    assert not invalid["verified"], invalid

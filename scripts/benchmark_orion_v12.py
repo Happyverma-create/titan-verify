@@ -99,7 +99,7 @@ class Fixture:
 
 def measure(root: Path, profile: str, latency_ms: int, cache: bool) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="orion_fixture_") as home:
-        os.environ["HOME"] = home
+        os.environ.update(HOME=home, USERPROFILE=home, APPDATA=home, LOCALAPPDATA=home)
         sys.path[:0] = [str(root / "antigravity_ui"), str(root)]
         folder = Path(home) / ".titan-verify"
         folder.mkdir()

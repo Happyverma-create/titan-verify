@@ -82,3 +82,17 @@ def test_clean_install_smoke(tmp_path: Path) -> None:
     assert "42 tools" in out and "3 tools" in out and "0 provider requests" in out
     assert not (tmp_path / ".titan-verify").exists()
     assert not (tmp_path / ".gemini").exists()
+
+
+def test_portable_pre_invocation_hook(tmp_path: Path) -> None:
+    from titan_verify.installer import ANTIGRAVITY_PRE_HOOK_CMD
+    from titan_verify.receipts import run_stop_hook
+
+    assert ANTIGRAVITY_PRE_HOOK_CMD == "titan-receipts --workspace . arm --prompt-env"
+    (tmp_path / "task.py").write_text("pass\n", encoding="utf-8")
+    for prompt, via_stdin in [('@titan verify "my file.py"', ""), ("$P$G", "@titan check")]:
+        subprocess.run(
+            [sys.executable, "-B", "-m", "titan_verify.receipts", "--workspace", str(tmp_path), "arm", "--prompt-env"],
+            env=dict(os.environ, PROMPT=prompt), cwd=ROOT, input=via_stdin, text=True, check=True, timeout=10,
+        )
+        assert run_stop_hook(tmp_path, "").get("decision") == "continue"

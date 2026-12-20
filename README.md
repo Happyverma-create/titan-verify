@@ -1,6 +1,194 @@
-# Orion Intelligence 12.0.0
+# Titan Verify · Orion Intelligence 12.0.0
 
-Orion uses the existing model pool to try different solution strategies and check them against executable evidence. The Intelligence MCP server exposes 42 tools. The Red-Team server exposes three. Setup Studio and the verification CLI are included.
+[**Download the Windows ZIP**](https://github.com/Happyverma-create/titan-verify/releases/download/v12.0.0/Orion-12.0.0-Windows.zip) · [All release files and checksums](https://github.com/Happyverma-create/titan-verify/releases/tag/v12.0.0) · [Windows checks](https://github.com/Happyverma-create/titan-verify/actions/workflows/windows.yml) · [Changelog](CHANGELOG.md)
+
+Orion helps a coding agent compare solutions using tests. Give it trusted examples, an optional reference and a few candidate programs. It can try repairs, run independent checks, evaluate the winner on hidden examples and report usage and cost estimates from rates you supply. It uses your existing model pool when you enable provider calls.
+
+**Try it in a minute with Python installed.** Extract the ZIP, double-click **Orion.cmd**, type **1** and press **Enter**. The launcher starts both local servers, checks 42 Intelligence tools and 3 Red-Team tools, and tests a working program against a broken one. The example uses zero model requests. No Git, API key, compiler, administrator access or PowerShell policy change is needed for this check.
+
+| I want to… | Start here |
+|---|---|
+| Install on Windows or upgrade from V9 | [Download and check](#1-download-and-check-on-windows) |
+| Use the tools in Antigravity | [Connect MCP](#2-connect-antigravity) |
+| Select Fable 5.2 and Max | [Install the optional UI plugin](#3-add-the-optional-bettergravity-plugin) |
+| Use my existing provider accounts | [Setup Studio](#4-configure-providers-in-setup-studio) |
+| Add C++ and Rust verification | [Native checks](#5-add-the-native-verifiers) |
+| Install command-line checks and skills | [CLI and integrations](#6-install-the-optional-cli-and-skills) |
+| Diagnose a failure or remove Orion | [Troubleshooting](#troubleshooting) · [Rollback](#upgrade-and-rollback) |
+| Run a first solve or set cost limits | [Example](#run-a-local-search) · [Budgets](#understand-the-limits) · [MCP index](#mcp-tool-index) |
+
+## 1. Download and check on Windows
+
+1. Open [Releases](https://github.com/Happyverma-create/titan-verify/releases). Open **Orion 12.0.0** and expand **Assets**. Download **Orion-12.0.0-Windows.zip** and **SHA256SUMS.txt** to Downloads. The ZIP includes the project, launcher, setup scripts, plugin, both themes, native source, examples and tests.
+2. To check the download, right-click **Start → Terminal** and use the PowerShell tab. Compare the long hex string printed by the first command with the ZIP row in the second. Stop if they differ.
+   ```powershell
+   Set-Location "$HOME\Downloads"
+   (Get-FileHash ".\Orion-12.0.0-Windows.zip" -Algorithm SHA256).Hash
+   Get-Content ".\SHA256SUMS.txt"
+   ```
+3. Check Python in a new terminal with `python --version` or `py -3 --version`. Use Python 3.10 or newer. The Windows release workflow uses 64-bit CPython 3.12. If Python is missing, open [Python for Windows](https://www.python.org/downloads/windows/), choose a supported Python 3 Windows installer for your processor, and run it. With the traditional installer select **Add python.exe to PATH → Install Now**. Reopen Terminal and check again.
+4. In **File Explorer → Downloads**, right-click the ZIP, choose **Extract All…**, select a permanent writable location such as `C:\Users\YourName\Tools` and click **Extract**. Open the inner **titan-verify-12.0.0** folder. You should see `Orion.cmd`, `README.md`, `scripts` and `antigravity_ui` together. Avoid running the launcher inside the ZIP.
+5. Double-click **Orion.cmd**. Windows may hide the extension and show **Orion** with type **Windows Command Script**. Enter **1**. Look for these three lines. Missing optional tools are listed separately.
+   ```text
+   [OK] orion-intelligence / 42 tools
+   [OK] Verified integer successor / 0 provider requests
+   [OK] orion-redteam / 3 tools
+   ```
+6. Reopen the launcher for each additional action. You can also click the folder's address bar, enter `powershell`, press **Enter** and use the commands below. They work without activating a virtual environment.
+
+| Menu | PowerShell from the extracted folder | Effect |
+|---|---|---|
+| **1** | `.\Orion.cmd check` | Runs a disposable local test. Leaves your settings alone. |
+| **2** | `.\Orion.cmd register` | Merges the two server entries into your MCP configuration. |
+| **3** | `.\Orion.cmd plugin` | Installs the BetterGravity mode switcher and dark and light CSS files. |
+| **4** | `.\Orion.cmd bridge` | Runs the mode bridge on `127.0.0.1:50888` until stopped. |
+| **5** | `.\Orion.cmd studio` | Runs the configuration site on `127.0.0.1:50889` until stopped. |
+| **0** | | Exits the menu. |
+
+The Windows ZIP contains portable Python source. Python itself, third-party apps, credentials, model weights, compiled toolchains and cloud accounts are separate. The V9 scripts remain for older setups. Use **Orion.cmd** for a new install.
+
+## 2. Connect Antigravity
+
+MCP (Model Context Protocol) lets the editor start Orion as local Python processes. You can use both servers without the theme, mode bridge or provider accounts.
+
+1. In the **Antigravity IDE**, open the agent side panel, click **… → MCP Servers → Manage MCP Servers → View raw config**. Note the path, then close the config tab without leaving unsaved edits. In the **Antigravity app**, look under **Plugins → Installed → MCP Servers**. If the list is hidden, switch **Settings → General → Interface Layout** to **Software Engineering**. See [Google's MCP guide](https://antigravity.google/docs/mcp/?tab=ide) for client-specific details.
+2. Close the editor. Open **Orion.cmd → 2**. The default global file is `%USERPROFILE%\.gemini\config\mcp_config.json`. The installer will use an existing legacy `.gemini\antigravity\mcp_config.json` when it is the only one. If both exist or the editor opened a workspace file, specify the exact path from step 1. For example, choose **one** of these commands.
+   ```powershell
+   .\Orion.cmd register --config "$HOME\.gemini\config\mcp_config.json"
+   .\Orion.cmd register --config "C:\Work\My Project\.agents\mcp_config.json"
+   ```
+3. Check the printed destination. Orion writes the current Python executable and absolute script paths. It preserves unrelated entries and existing per-server settings such as `env` and `timeoutSeconds`. Changed files get uniquely named `.bak` siblings. Keep backups private. A malformed JSON file or conflicting remote entry stops registration.
+4. Reopen the editor. Return to **MCP Servers**, refresh if offered and enable **orion-intelligence** and **orion-redteam**. Check server details for `adaptive_solve` and `run_redteam`. If either is disabled, enable it in the client. You can leave other third-party servers off.
+5. Open a fresh chat and try the following request. Inspect the tool call card to confirm the client used the right server. Chat itself may use your host model.
+   ```text
+   Call intelligence_status and redteam_status. Report the configured modes
+   and available tools. Do not send a panel request or change files.
+   ```
+6. Try the [zero-request example](#run-a-local-search). For a fully local first test independent of editor behavior, use menu **1**.
+
+**Optional media server.** Run `.\Orion.cmd register --media` and reopen Antigravity to add `extra-media`. Its local card and clip tools require a compatible FFmpeg build with SVG decoding on PATH. Check `ffmpeg -version`. The image drafting tool calls an external service. Only enable tools and data transfers you intend to use. The example MCP JSON in the source tree contains extra integrations and platform-specific paths. Preserve your own config.
+
+## 3. Add the optional BetterGravity plugin
+
+The included plugin changes the Antigravity interface and sends mode selections to a local bridge. BetterGravity is a separate third-party modification to Antigravity. Review its [installation instructions](https://github.com/YashjitPal/BetterGravity/blob/main/docs/installation.md) and [plugin permissions](https://github.com/YashjitPal/BetterGravity/blob/main/docs/plugins.md) before enabling it. Plugins run inside the editor and can access sensitive content.
+
+1. Install and open Antigravity once, then close it. If BetterGravity is already installed, go to step 3.
+2. In [BetterGravity releases](https://github.com/YashjitPal/BetterGravity/releases), choose the Windows installer matching your system. Run it, verify the detected Antigravity location and choose **Install**. If detection fails, choose the folder containing `Antigravity.exe`. Open Antigravity, check **Settings → BetterGravity**, then close it.
+3. Run **Orion.cmd → 3**. This copies `plugins\titan-mode-switcher\index.js`, `plugin.json` and both CSS themes into the appropriate subfolders of `%APPDATA%\BetterGravity`. The installer backs up replaced files without deleting other plugins. For a different content directory, run `.\Orion.cmd plugin --destination "D:\My BetterGravity"`.
+4. Run **Orion.cmd → 4**. Keep that window open. Open [the local bridge status](http://127.0.0.1:50888/mode) and check that it returns JSON. This bridge can update the marked UI section in `%USERPROFILE%\.gemini\GEMINI.md` and an existing `.gemini\antigravity\GEMINI.md`. Back up custom rules before the first change.
+5. Reopen Antigravity. In **Settings → BetterGravity**, enable **Developer mode** if required by your installed version. Open **Plugins** and enable **Titan Verify 5-Mode Switcher & Claude Theme**. If importing manually, select **Add plugin** and choose the folder containing `plugins\claude-code-ui\plugins\titan-mode-switcher\plugin.json`. Restart the editor.
+6. Open a new chat. At the bottom of the composer, open the **mode** dropdown and choose **Fable 5.2**. Open the adjacent **reasoning** dropdown and choose **Max**. Leave the permission control on **Manual** or **Request Review**. Changing the theme or the effort is independent of granting execution permissions.
+7. Reload [bridge status](http://127.0.0.1:50888/mode). Check for `"mode": "intelligence"`, `"at": "@intelligence"` and `"effort": "max"`. Change the mode once and check that the response changes too. The bridge reports the requested setting. Confirm the native effort indicator in your host if available. A host update can change the controls the plugin can find.
+8. To run the bridge at sign-in, open Studio in another window using menu **5**, then use **3. 1-Click Installer & Status → Persistent Mode Bridge → Enable & Restart Bridge**. This optional action adds `orion-mode-bridge.vbs` to Windows Startup. For manual use, keep menu **4** open and press **Ctrl+C** when done.
+
+| Plugin label | Verification workflow | What it can use |
+|---|---|---|
+| Fable 5.2 | `@intelligence` | Fusion, executable red-team review and configured providers |
+| Opus 5.5 | `@titan-max` | Local checks and a spec-aware critic |
+| Sonnet 5.5 | `@titan-gpu` | Ensemble review and optional cloud training workflows |
+| Haiku 5.5 | `@titan` | Local verification and mutation checks |
+| Hydrogen 4 | Base | Ordinary host behavior |
+
+These are **workflow labels**. Selecting one does not download a model, grant account access, establish a benchmark ranking or switch the host to a named frontier model. **Max** requests the host's highest supported effort. **Deep** is an independent Orion budget option. A selection in the UI does not by itself prove that a tool ran. Check tool output and receipts. The tagged verification workflows require the [skills and CLI](#6-install-the-optional-cli-and-skills).
+
+## 4. Configure providers in Setup Studio
+
+**If your pool already works, skip configuration.** Installation and the local test leave `mode_models.json` intact. Adding keys is optional. Use a trusted private machine. Provider credentials are local files under your user profile, including `.titan-verify\providers.json` and `.titan-verify\.env`. Keep these, account tokens and their backups out of shared folders and Git.
+
+1. Run **Orion.cmd → 5**. Leave the window open and visit [http://127.0.0.1:50889](http://127.0.0.1:50889). Keep both services bound to loopback. A Kaggle token is only needed for Kaggle jobs.
+2. Select **1. Providers & API Keys**. Search for a provider you already use. Select its card. An **Env Locked** key comes from the process environment. Update it there and restart the server if necessary.
+3. Check the API base URL before entering any credential. Use **Test Connection** only when you intend to contact that endpoint. Choose **Save Provider Key** to verify, discover available models and store the key. This can use quota. To use an existing compatible endpoint, choose **+ Add Custom Provider**, confirm the API style and base URL, enter model IDs if needed and use **Verify & Add Custom Provider**.
+4. Open **2. Modes & Top-10 Models**. Review each mode, then choose primary and critic entries from your own accounts. **Save & Sync to Antigravity** rebuilds the active and standby lists for the displayed modes. It can fill unused slots with available models. **Auto-Pick Best Available for All Modes** writes new selections immediately. Both actions can replace a customized pool. Save a private backup before using either.
+5. Open **3. 1-Click Installer & Status** to see detected servers and bridge state. Restart the MCP connections after changing providers. Use `redteam_status` to inspect routes before an intentional panel call. Stop Studio with **Ctrl+C**.
+
+Model-backed tools can transmit tasks, selected file contents and public diagnostics to the configured endpoints. Use `local_only=true` and `limits.max_requests=0` for an offline Orion solve. Those settings apply to that call. Host chat, Fusion, media, standalone reviews and training each have their own network behavior and billing. Treat generated programs and shell scripts as untrusted until reviewed. The local executor uses ordinary user permissions.
+
+
+## 5. Add the native verifiers
+
+This step enables dual-engine `challenge_cases` and `solve_constraints` and the built-in challenge option on repair tasks. Pure Python examples and the first-launch check work without a compiler.
+
+1. Install [MSYS2](https://www.msys2.org/). Open **Start → MSYS2 UCRT64** and run `pacman -Syu`. If prompted to close the window, reopen UCRT64 and repeat the update. Install [GCC for UCRT64](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-gcc?repo=ucrt64) with `pacman -S --needed mingw-w64-ucrt-x86_64-gcc`.
+2. Search Start for **Edit environment variables for your account**. Under **User variables**, select **Path → Edit → New**. Add `C:\msys64\ucrt64\bin` or your actual UCRT64 bin folder. Confirm with **OK** in each window. Keep existing entries.
+3. Get [Rust via rustup](https://rust-lang.org/tools/install/). Use the Windows installer for your processor. Allow it to install required Visual Studio C++ build tools and Windows SDK components when prompted. Select the default stable toolchain.
+4. Close Terminal and the editor, reopen PowerShell in the release folder and run the following commands. The last check uses disposable settings and a simulated provider on the loopback interface.
+   ```powershell
+   g++ --version
+   rustc --version
+   .\Orion.cmd check
+   python -B ".\scripts\check_orion_mcp.py"
+   ```
+5. In the editor, call `challenge_cases` with `{"kind":"lis_length","inputs":["4 3 1 2 4"],"background":false}`. The expected answer is `3`. The first call compiles two programs. Subsequent calls reuse those executables for the life of that MCP process. Missing compilers or disagreement should stop verification.
+
+**C++ sanitizer coverage.** The native challenge checks use two independent implementations. Checking a separate C++ candidate with `metacog_verify_sandbox` also requests address and undefined-behavior sanitizers by default. Some Windows toolchains lack these runtimes. Use `sanitize=false` only when you intend to run ordinary output checks without sanitizers. For sanitizer coverage, run the Linux checks with a compatible compiler. The Windows workflow tests ordinary C++ output comparisons and excludes the Linux sanitizer test.
+
+## 6. Install the optional CLI and skills
+
+For the two Orion MCP servers, steps 1–2 are sufficient. Install the CLI if you want the VINCE V8 verification rules, hooks, mapping, mutation testing or the tagged workflows. Installing Python dependencies uses the package index. Preview integration changes before applying them.
+
+1. Open PowerShell in the release folder. Create a virtual environment and install the CLI and local development tools.
+   ```powershell
+   python -m venv ".venv"
+   .\.venv\Scripts\python.exe -m pip install ".[dev]"
+   .\.venv\Scripts\titan-check.exe . --no-cloud --cmd "python -B scripts/setup_orion.py check"
+   .\.venv\Scripts\titan-install.exe --targets antigravity --skip-mcp --skip-bridge --dry-run
+   ```
+2. Review the files listed. The installer can write `GEMINI.md`, the nine skills and `.gemini\config\hooks.json`. Here `--skip-mcp` preserves the existing MCP selection and `--skip-bridge` omits the separate Kaggle helper directory. Neither flag disables the Orion mode bridge.
+3. The host must be able to start commands such as `titan-receipts` by name. In File Explorer open `.venv\Scripts`, copy the full address and add that exact directory to your user **Path** as in step 5. Restart the editor and terminal. Check `Get-Command titan-receipts`. Keep this environment in place while hooks use it.
+4. To apply the preview, run `.\.venv\Scripts\titan-install.exe --targets antigravity --skip-mcp --skip-bridge`. Supported targets also include `codex`, `claude` and `cursor`. Use `--targets antigravity,codex` for two clients. Review changes in each client's settings. MCP registration for the two local Orion servers is separate from this rules installer.
+5. To add **optional helper servers**, install [Node.js](https://nodejs.org/), reopen Terminal and check `npx.cmd --version`. Preview `titan-install --targets antigravity --skip-bridge --dry-run`, then remove `--dry-run` to apply. This enables Playwright for browser operations, Context7 for library docs, Memory for project notes and Fetch for URLs. These entries can download and execute packages via npx on startup. Review the packages before enabling them. Existing entries are retained by default.
+6. Restart the client. In clients that support them, use `/reload-skills` and `/hooks` to inspect the installation. Run a small trusted task in a disposable folder before using hooks on real projects. A workflow requiring an external critic or Fusion needs separate provider access and can incur charges.
+
+| Commands | Purpose |
+|---|---|
+| `titan-install`, `titan-map` | Install integrations or map a repository |
+| `titan-check`, `titan-mutate`, `titan-receipts` | Run checks, test whether a suite catches deliberate changes, record and validate evidence |
+| `titan-adversary`, `titan-critic`, `titan-fusion` | Adversarial review and provider-backed verification |
+| `titan-corpus`, `titan-run`, `titan-train` | Manage training examples, submit a cloud job or train with configured infrastructure |
+
+Run `--help` on a command to inspect its options. Use `--no-cloud` with `titan-check` to disable its automatic cloud fallback. A successful check only covers what you actually ran.
+
+## Linux quick start
+
+From the extracted folder, run `python3 -B scripts/setup_orion.py check` and then `python3 -B scripts/setup_orion.py register`. The optional `plugin`, `bridge` and `studio` subcommands use the same flow as the Windows launcher. On Linux the default BetterGravity directory is `~/.config/BetterGravity`. Use `python3 -m venv .venv` and `.venv/bin/python -m pip install ".[dev]"` for the command-line tools.
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| Launcher closes or Python opens the Store | Open PowerShell in the extracted folder. Run `py -3 --version` and `py -3 -B scripts/setup_orion.py check`. Install a supported interpreter if neither launcher works. |
+| Server unavailable after moving the folder | Re-run menu **2** from the final location. Inspect the absolute paths under **View raw config** and restart MCP. Check for duplicate global and workspace entries. |
+| Invalid config or two configs found | Check the exact file the client opens. Use `--config` with that path and resolve malformed JSON, duplicate names or a conflicting remote entry. Do not paste private JSON into issue reports. |
+| Plugin missing or mode changes do nothing | Check Developer mode and the plugin toggle. Verify `%APPDATA%\BetterGravity\plugins\titan-mode-switcher\plugin.json`, inspect BetterGravity's `runtime.log` locally and check `/mode` on port 50888. The plugin depends on the editor's interface. Use the MCP servers directly if the editor changes or uses an unsupported bridge origin. |
+| Port already in use | Open the status URL first. Stop only the instance you started with **Ctrl+C**. A V9 Startup entry may already be running. |
+| Job ID without an answer | Call `orion_job_status` on the same server with that ID. A restart discards pending jobs. For a small task set `background=false`. |
+| No models or authorization errors | Check provider access, key source and saved routes. Never post a key. Model labels and advertised free tiers cannot guarantee quota. |
+| `resource_limit` or missing cost | Inspect `usage` and the chosen limits. A dollar ceiling requires rates. Missing provider token counts prevent a complete cost calculation. |
+| C++ fails to build or a DLL is missing | Check `Get-Command g++`, `Get-Command rustc` and the UCRT64 bin entry in the environment inherited by the editor. Verify the requested sanitizer runtime is available. |
+| A verification command with pipes fails | Pass one trusted executable and its arguments. Put the steps in a reviewed script. Quote paths with spaces. |
+
+## Upgrade and rollback
+
+1. Before upgrading, close the editor and stop any running Studio or bridge instances. Make a private backup of `.gemini\config`, your `GEMINI.md` files, `.titan-verify` and any customized BetterGravity files. Keep old solver archives and old installations until you verify the new version.
+2. Extract beside the old folder. Run **1 → 2** as separate launches, then **3** if using the plugin. Reinstall optional CLI tools into the new environment, update any corresponding user Path entry and check Startup shortcuts. If a legacy V9 bridge uses a Startup script, disable the old entry before starting a second bridge.
+3. To roll back, stop the new services, disable the plugin and re-register MCP from the previous folder. Alternatively, remove only the `orion-intelligence`, `orion-redteam` and optional `extra-media` entries or restore the relevant backup after reviewing newer edits. Backups end in `.bak` and sit next to each replaced file.
+4. For removal, use **Win+R → shell:startup** and remove only `orion-mode-bridge.vbs` if you enabled it. Restore any customized plugin and CSS files. Remove the marked `TITAN_UI_MODE_START` through `TITAN_UI_MODE_END` block from your Gemini rules if present. If you installed skills or hooks, restore their backups or remove only the Titan entries and their Path entry. Leave unrelated client settings and saved projects intact.
+5. After confirming the editor starts normally, you can remove the extracted release folder and its virtual environment. Your provider files, job history and solver archives are separate. Do not include them in a bug report.
+
+## MCP tool index
+
+[Open the complete MCP reference](docs/MCP.md) for all 42 Intelligence tools, 3 Red-Team tools and the optional media tools. The reference lists each server's required inputs and accepted options. If a tool name appears in more than one server, keep calls and job IDs on the same server.
+
+| Use case | Start with |
+|---|---|
+| Select a candidate and track spending | `adaptive_solve`, `compare_solutions`, `orion_usage` |
+| Find a local repair or infer a formula | `repair_program`, `synthesize_program` |
+| Generate independent answers | `challenge_cases`, `solve_constraints` |
+| Ground an answer in supplied text | `research_evidence` |
+| Inspect a repository or test a coordinated patch | `forge_index_repo`, `forge_apply_and_verify` |
+| Compare solver generations | `evolve_init`, `evolve_step`, `evolve_status` |
+| Review evidence or consult a configured panel | `epistemic_audit`, `deep_debate_audit`, `run_redteam` |
+
 
 ## Reasoning and cost controls in 12.0
 
@@ -166,7 +354,7 @@ Each request reuses the configured primary, active models, critics, routes and r
 
 ## Comparing solver changes
 
-Evolution commands now run as executable arguments. The runner expands file paths after parsing quotes. Put pipelines, redirection and other shell logic in a trusted script and pass its path to the runner.
+Evolution, native harness, Forge and verification commands run as executable arguments. The runner expands file paths after parsing quotes. Put pipelines, redirection and other shell logic in a trusted script and pass its path to the runner.
 
 Provide a trusted `eval_cmd` to `evolve_init`. Print one line such as `ORION_EVAL_JSON:{"valid":true,"score":17,"case_scores":{"101":5,"102":4,"103":8},"iterations":1234}`. Include numeric measurements such as `function_ms`, `cache_misses` or `throughput`, or use `profile_cmd` to capture profiler output. The next proposal sees these measurements and any large stack frames reported by the compiler.
 
@@ -180,75 +368,9 @@ The VINCE V8 verification package is version 12.0.0. Its workflows are `/intelli
 
 ```bash
 python -m pytest -q
+python scripts/mcp_reference.py --check
+python scripts/check_orion_services.py
 python scripts/check_orion_mcp.py
 titan-mutate --root . titan_verify/orion_routing.py --tests tests/test_orion_routing.py --count 25 --timeout 15
 titan-check . --no-cloud
 ```
-
----
-
-<!-- ORION_V9_START -->
-## Setup Studio V9 for Windows and Linux
-
-Browser-based **Orion V9 Setup Studio (`orion`)**, **compulsory Kaggle API token setup**, **70+ built-in & Custom AI providers**, strict **`$0` free-tier model discovery**, live **`orion-redteam` MCP** with **automatic `#11+` failover**, standalone **Claude Code UI BetterGravity plugin**, and native **Windows 10/11 + Linux** installers.
-
-## What's New
-- **Compulsory Kaggle Token Setup (Top of Web Studio):** Accepts modern API tokens, pasted `kaggle.json`, or direct `Upload kaggle.json`; verifies live against the Kaggle API and saves locally to `~/.kaggle/` + `~/.titan-verify/.env`.
-- **Orion V9 Setup Studio (`http://127.0.0.1:50889`):** 70+ providers with logos, live auth verification, automatic `Env Locked` detection, **`+ Add Custom Provider`** (any OpenAI/Anthropic Base URL), and benchmark-ranked `$0` model discovery.
-- **Live `orion-redteam` MCP + `#11+` Failover:** Runs parallel adversarial reviews across your top 10 accessible models in **Fable 5.2 (`@intelligence`)** and **Opus 5.5 (`@titan-max`)**, auto-swapping failed or rate-limited models to standby `#11+`.
-- **Standalone Claude Code UI Plugin (`plugins/claude-code-ui/`):** Dark UI, centered prompt bar, silent model dropdown, and Gemini 4 Hydrogen effort switcher.
-- **Persistent Mode Bridge (`127.0.0.1:50888`):** Auto-starts on login via `systemd --user` (Linux) or a silent Startup `.vbs` launcher (Windows).
-
-## Quick Install
-
-### Windows 10/11 (PowerShell — requires Python 3.10+ on PATH)
-```powershell
-git clone https://github.com/Happyverma-create/titan-verify.git
-cd titan-verify
-powershell -ExecutionPolicy Bypass -File .\install-orion-v9.ps1
-```
-- Plugin only (Windows): `powershell -ExecutionPolicy Bypass -File .\scripts\install-claude-code-plugin.ps1`
-
-### Linux (Bash)
-```bash
-git clone https://github.com/Happyverma-create/titan-verify.git
-cd titan-verify
-bash install-orion-v9.sh
-```
-- Plugin only (Linux): `bash scripts/install-claude-code-plugin.sh`
-
-### Required First Step
-1. Open the Setup Studio (launches automatically or run `orion`).
-2. Paste your **compulsory Kaggle API token** (from `https://www.kaggle.com/settings/api`) or upload `kaggle.json` and click **Verify & Save Kaggle Token**.
-3. Add any free/personal LLM provider keys (OpenRouter, Gemini, NVIDIA NIM, Groq, Mistral, Requesty, Ollama, or **+ Add Custom Provider**) and restart Antigravity.
-
-## `orion` CLI (Windows & Linux)
-- `orion` — Open Orion V9 Setup Studio (`http://127.0.0.1:50889`)
-- `orion status` — Check bridge, Web Studio, and Kaggle status
-- `orion redteam` — View active 10-model Red-Team pool & `#11+` standby queue
-- `orion stop` — Stop the local Web Studio server
-
-## Tiers
-| UI Model | Mode Tag | Active Models | Protocol |
-| --- | --- | --- | --- |
-| **Fable 5.2** | `@intelligence` | Up to 10 (Red-Team + `#11+` failover) | Full fusion, `orion-redteam`, Arbiter + $0 media studio |
-| **Opus 5.5** | `@titan-max` | Up to 10 (Red-Team + `#11+` failover) | Deep TDD, `orion-redteam`, critic cascade + keyframe checks |
-| **Sonnet 5.5** | `@titan-gpu` | Up to 3 (1 Primary + 2 Critics) | Fast balanced ensemble + ZeroGPU/local video |
-| **Haiku 5.5** | `@titan` | 1 Direct (No Red-Team) | Fast local TDD & drafts |
-| **Hydrogen 4** | *(Base)* | 1 Direct (No Red-Team) | Direct Gemini 4 Hydrogen |
-
----
-<!-- ORION_V9_END -->
-
-## Plugin installation
-
-Antigravity enhancement stack with a standalone **Claude Code UI BetterGravity plugin**, persistent `systemd` model/effort bridge, tiered verification modes, and a $0 media MCP studio.
-
-## Included
-- **Claude Code UI Plugin (`plugins/claude-code-ui/`):** Dark UI, centered prompt bar, silent model dropdown, and native Gemini 4 Hydrogen effort control (`Low`/`Medium`/`High`/`Max`).
-- **Mode Bridge (`antigravity_ui/titan_mode_bridge.py`):** Syncs **Fable 5.2** (`@intelligence`), **Opus 5.5** (`@titan-max`), **Sonnet 5.5** (`@titan-gpu`), **Haiku 5.5** (`@titan`), and **Hydrogen 4** (Base) to `~/.gemini/GEMINI.md`.
-- **Free Media MCP Stack:** Hugging Face ZeroGPU (`gr1_z_image_turbo_generate`, `dynamic_space`), local `kinocut`/`ffmpeg-studio` editing, and `extra-media` (`render_local_card`, `render_local_video_clip`, `pollinations_draft_image`).
-
-## Install
-- **Claude Code UI plugin only:** `bash scripts/install-claude-code-plugin.sh`
-- **Full Orion V9 stack:** `bash install.sh` (then paste a free HF Read token into `~/.gemini/config/mcp_config.json`)
