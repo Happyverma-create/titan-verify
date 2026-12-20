@@ -212,7 +212,8 @@ def transactional_apply_and_verify(
     if not ops:
         return {"ok": False, "committed": False, "stage": "parse", "error": "No valid <<<FILE:>>> or <<<EDIT:>>> blocks found."}
 
-    tmp_root = Path(tempfile.mkdtemp(prefix="orion_forge_"))
+    # Canonicalize Windows short TEMP paths before checking descendant paths.
+    tmp_root = Path(tempfile.mkdtemp(prefix="orion_forge_")).resolve()
     sandbox = tmp_root / "ws"
     try:
         shutil.copytree(root, sandbox, ignore=shutil.ignore_patterns(*SKIP_DIRS), symlinks=True)

@@ -18,6 +18,8 @@ def plugin(destination: Path | None) -> None:
     package = ROOT / "plugins/claude-code-ui"
     if destination is None:
         base = Path(os.environ["APPDATA"]) if os.name == "nt" else Path.home() / ".config"
+        if sys.platform == "darwin":
+            base = Path.home() / "Library/Application Support"
         destination = base / "BetterGravity"
     files = ["plugins/titan-mode-switcher/" + name for name in ("index.js", "plugin.json")]
     files.extend(["themes/claude-dark.css", "themes/claude-light.css"])

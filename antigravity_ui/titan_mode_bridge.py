@@ -194,7 +194,7 @@ EXEC_MODE_FILE = Path.home() / ".titan-verify" / "execution_mode.json"
 
 
 def read_exec_mode() -> dict:
-    cur = "acceptEdits"
+    cur = "default"
     if EXEC_MODE_FILE.is_file():
         try:
             d = json.loads(EXEC_MODE_FILE.read_text(encoding="utf-8"))
@@ -222,7 +222,7 @@ def inject_exec_mode_into_gemini():
 
 
 def write_exec_mode(exec_mode: str) -> dict:
-    em = exec_mode if exec_mode in EXEC_MODES else "acceptEdits"
+    em = exec_mode if exec_mode in EXEC_MODES else "default"
     EXEC_MODE_FILE.parent.mkdir(parents=True, exist_ok=True)
     EXEC_MODE_FILE.write_text(json.dumps({"exec_mode": em}, indent=2) + "\n", encoding="utf-8")
     try:
@@ -238,8 +238,21 @@ class ReusableServer(ThreadingHTTPServer):
 
 
 class ModeHandler(BaseHTTPRequestHandler):
+    def _allow_client(self):
+        local = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
+        if self.headers.get("Host") not in local:
+            return False
+        origin = self.headers.get("Origin")
+        if origin is None:
+            # Block cross-site image requests to the legacy mode sync endpoint.
+            return self.headers.get("Sec-Fetch-Site") != "cross-site"
+        return origin in {"vscode-file://vscode-app", "http://127.0.0.1:50889", "http://localhost:50889",
+                          "http://" + self.headers.get("Host")}
+
     def _cors(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
+        if self._allow_client() and self.headers.get("Origin"):
+            self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin"))
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Access-Control-Allow-Private-Network", "true")
@@ -254,9 +267,13 @@ class ModeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_OPTIONS(self):
+        if not self._allow_client():
+            return self._send_json(403, {"error": "Use the local client"})
         self._send_json(200, {"ok": True})
 
     def do_GET(self):
+        if not self._allow_client():
+            return self._send_json(403, {"error": "Use the local client"})
         u = urlparse(self.path)
         if u.path == "/mode":
             return self._send_json(200, read_state())
@@ -305,11 +322,13 @@ class ModeHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not found"})
 
     def do_POST(self):
+        if not self._allow_client():
+            return self._send_json(403, {"error": "Use the local client"})
         if self.path == "/execution-mode":
             try:
                 ln = min(int(self.headers.get("Content-Length", "0")), 2048)
                 p = json.loads(self.rfile.read(ln).decode("utf-8"))
-                return self._send_json(200, write_exec_mode(str(p.get("exec_mode", "acceptEdits"))))
+                return self._send_json(200, write_exec_mode(str(p.get("exec_mode", "default"))))
             except Exception as exc:
                 return self._send_json(400, {"ok": False, "error": str(exc)})
         if self.path == "/failover":

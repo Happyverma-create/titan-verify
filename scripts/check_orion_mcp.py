@@ -218,9 +218,10 @@ def main() -> None:
                 )
             )["committed"]
             assert not (ws / "b.py").exists()
-            assert json.loads(
+            applied = json.loads(
                 call("forge_apply_and_verify", repo_path=str(ws), patch_text=patch, verify_cmd=f"{python} b.py")
-            )["committed"]
+            )
+            assert applied["committed"], applied
             assert (ws / "b.py").read_text() == "print(42)\n"
             assert json.loads(call("adaptive_solve", task="What is a byte?"))["model_calls"] == 1
             assert (

@@ -62,4 +62,6 @@ jobs:
         shell: pwsh
         run: |
           Set-Location -LiteralPath $env:ORION_ROOT
+          python -B scripts/check_orion_services.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B scripts/check_orion_mcp.py

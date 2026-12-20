@@ -282,29 +282,35 @@ def _ensure_bandit() -> dict[str, Any]:
 def record_bandit_reward(model_ids: list[str], reward_0_to_1: float, domain: str = "general") -> None:
     if not model_ids:
         return
-    import fcntl
     r = max(0.0, min(1.0, float(reward_0_to_1)))
     TITAN_DIR.mkdir(parents=True, exist_ok=True)
     lock_file = BANDIT_PATH.with_suffix(".lock")
     with open(lock_file, "a+", encoding="utf-8") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-        try:
-            d = _ensure_bandit()
-            for mid in model_ids:
-                m = d["models"].setdefault(mid, {"trials": 0, "reward_sum": 0.0, "best": 0.0, "domains": {}})
-                m["trials"] += 1
-                m["reward_sum"] = round(m["reward_sum"] + r, 4)
-                m["best"] = round(max(m["best"], r), 4)
-                m["last_seen"] = _utc_now()
-                dom = m["domains"].setdefault(domain or "general", {"trials": 0, "reward_sum": 0.0})
-                dom["trials"] += 1
-                dom["reward_sum"] = round(dom["reward_sum"] + r, 4)
-                d["total_trials"] += 1
-            tmp = BANDIT_PATH.with_suffix(".tmp")
-            tmp.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
-            os.replace(tmp, BANDIT_PATH)
-        finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        if sys.platform == "win32":
+            import msvcrt
+
+            lf.seek(0)
+            msvcrt.locking(lf.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        # Closing this handle releases the OS lock on success or error.
+        d = _ensure_bandit()
+        for mid in model_ids:
+            m = d["models"].setdefault(mid, {"trials": 0, "reward_sum": 0.0, "best": 0.0, "domains": {}})
+            m["trials"] += 1
+            m["reward_sum"] = round(m["reward_sum"] + r, 4)
+            m["best"] = round(max(m["best"], r), 4)
+            m["last_seen"] = _utc_now()
+            dom = m["domains"].setdefault(domain or "general", {"trials": 0, "reward_sum": 0.0})
+            dom["trials"] += 1
+            dom["reward_sum"] = round(dom["reward_sum"] + r, 4)
+            d["total_trials"] += 1
+        tmp = BANDIT_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, BANDIT_PATH)
+
 
 
 def format_bandit_report(domain: str = "", limit: int = 12) -> str:
@@ -574,7 +580,8 @@ def synth_verifier(name: str, task: str, target_language: str = "python", mode: 
 
     record_bandit_reward(models, 1.0 if ok else 0.1, domain="verifier")
     vpath.chmod(0o755)
-    eval_cmd = f"python3 {vpath} {{src}} --cases 10" if target_language == "python" else f"python3 {vpath} {{bin}} --cases 10"
+    target = "{src}" if target_language == "python" else "{bin}"
+    eval_cmd = f'"{sys.executable}" "{vpath}" {target} --cases 10'
     return {"ok": ok, "path": str(vpath), "meta_validation": msg, "suggested_eval_cmd": eval_cmd, "models": models}
 
 

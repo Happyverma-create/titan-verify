@@ -134,7 +134,7 @@ def test_macos_and_linux_detection(
     fake_home.mkdir(parents=True)
 
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
-    monkeypatch.setattr(os, "name", "posix")
+    # Keep pathlib on the host OS while simulating the target platform.
     monkeypatch.setattr(platform, "system", lambda: system_name)
     monkeypatch.setattr(
         shutil,
@@ -142,13 +142,13 @@ def test_macos_and_linux_detection(
         lambda cmd: npx_path if cmd == "npx" else None,
     )
 
-    info = installer.detect_platform()
+    info = installer.detect_platform(os_name="posix")
     assert info.os_name == "posix"
     assert info.system == system_name
     assert info.platform_label == expected_label
     assert info.npx_command == npx_path
 
-    installer.install_all(targets="all")
+    installer.install_all(targets="all", os_name="posix")
     parsed = json.loads((fake_home / ".gemini" / "config" / "mcp_config.json").read_text(encoding="utf-8"))
     assert parsed["mcpServers"]["playwright"]["command"] == npx_path
 

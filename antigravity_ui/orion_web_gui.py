@@ -616,7 +616,7 @@ EXEC_MODES_META = {
 
 
 def read_exec_mode_state() -> dict:
-    cur = "acceptEdits"
+    cur = "default"
     if EXEC_MODE_FILE.is_file():
         try:
             d = json.loads(EXEC_MODE_FILE.read_text(encoding="utf-8"))
@@ -628,7 +628,7 @@ def read_exec_mode_state() -> dict:
 
 
 def set_exec_mode_state(mode_key: str) -> dict:
-    mk = mode_key if mode_key in EXEC_MODES_META else "acceptEdits"
+    mk = mode_key if mode_key in EXEC_MODES_META else "default"
     ensure_dirs()
     EXEC_MODE_FILE.write_text(json.dumps({"exec_mode": mk}, indent=2) + "\n", encoding="utf-8")
     try:
