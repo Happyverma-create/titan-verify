@@ -150,9 +150,9 @@ class LiveScreenWatcher:
             # Pass 1: Single full-width header strip (resized to 1280px max so tabs/nav/URLs stay crisp in 1 call)
             try:
                 hdr = img.crop((0, 0, img.width, header_h))
-                h_scale = 1280.0 / float(hdr.width) if hdr.width > 1280 else 1.0
+                h_scale = 960.0 / float(hdr.width) if hdr.width > 960 else 1.0
                 if h_scale < 1.0:
-                    h_small = hdr.resize((1280, max(1, round(hdr.height * h_scale))), Image.Resampling.BILINEAR)
+                    h_small = hdr.resize((960, max(1, round(hdr.height * h_scale))), Image.Resampling.BILINEAR)
                     h_inv = 1.0 / h_scale
                     for w, lx, ly, rx, by in self._ocr.words(h_small):
                         words.append((w, int(round(lx * h_inv)), int(round(ly * h_inv)), int(round(rx * h_inv)), int(round(by * h_inv))))
@@ -164,9 +164,9 @@ class LiveScreenWatcher:
             # Pass 2: Fast 960px body scan (cuts Tesseract latency ~60% while keeping buttons/links accurate)
             try:
                 body_img = img.crop((0, header_h, img.width, img.height))
-                scale = 640.0 / float(body_img.width) if body_img.width > 640 else 1.0
+                scale = 540.0 / float(body_img.width) if body_img.width > 540 else 1.0
                 if scale < 1.0:
-                    small = body_img.resize((640, max(1, round(body_img.height * scale))), Image.Resampling.BILINEAR)
+                    small = body_img.resize((540, max(1, round(body_img.height * scale))), Image.Resampling.BILINEAR)
                     inv = 1.0 / scale
                     for w, lx, ly, rx, by in self._ocr.words(small):
                         words.append((w, int(round(lx * inv)), header_h + int(round(ly * inv)), int(round(rx * inv)), header_h + int(round(by * inv))))
@@ -193,7 +193,7 @@ class LiveScreenWatcher:
                     except Exception:
                         controls = []
                 ocr_on = os.environ.get("HYPERDIVE_WATCHER_OCR", "1").strip().lower() not in ("0", "false", "off", "no")
-                ocr_gap = float(os.environ.get("HYPERDIVE_WATCHER_OCR_GAP_S", "2.2"))
+                ocr_gap = float(os.environ.get("HYPERDIVE_WATCHER_OCR_GAP_S", "3.5"))
                 now_ocr = time.monotonic()
                 same_w = (title == getattr(self, "_last_ocr_win", ""))
                 if ocr_on and (not same_w or (now_ocr - getattr(self, "_last_ocr_ts", 0.0)) >= ocr_gap or os.environ.get("PYTEST_CURRENT_TEST")):

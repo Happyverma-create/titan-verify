@@ -3409,11 +3409,12 @@ def _typed_evidence(screen, ocr, query, bounds, point, old, before, text, *, exa
     expected = _normalize(text)
     if not expected or not ImageChops.difference(old_crop, new_crop).getbbox():
         return False
-    # V28 HyperBlitz Fast Pixel-Delta Verify (~12ms instead of 800ms double-Tesseract!)
-    if (old.get("role") == "address_bar" or (SPEED_CTRL.is_fast() and old.get("role") in ("local_focus", "visual"))):
+    # V28/V35.7 HyperBlitz Fast Pixel-Delta Verify (~12ms; also handles 1-4 char cells & non-ASCII/Hindi)
+    if (old.get("role") == "address_bar" or (old.get("role") in ("local_focus", "visual") and (SPEED_CTRL.is_fast() or not exact))):
         diff = ImageChops.difference(old_crop.convert("L"), new_crop.convert("L")).point(lambda p: 255 if p > 18 else 0)
         pct = (100.0 * diff.histogram()[255]) / max(1, diff.width * diff.height)
-        if pct >= 0.14:
+        min_pct = 0.04 if len(expected) <= 4 else 0.14
+        if pct >= min_pct:
             return True
     now = _normalize(ocr.read_region_text(new_crop, 16384))
     if expected in now:
@@ -3626,7 +3627,7 @@ def _write(screen, act, grounder, a, cancel_evt, on_visual_point):
             if _same_window(fg):
                 point = fb_pt
                 tier = tier or "direct_canvas_focus"
-                focus = {"px": fb_pt[0], "py": fb_pt[1], "tier": tier, "value": ""}
+                focus = {"px": fb_pt[0], "py": fb_pt[1], "tier": tier, "role": "local_focus", "value": ""}
     if not focus or not point or not _same_window(fg):
         return CLICK_GUARD.pivot("Editable focus could not be established")
     if send and (focus.get("value") or "").strip() and not a.get("clear_first"):

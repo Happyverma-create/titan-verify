@@ -221,7 +221,7 @@ class CathyRanker:
                         AXES,
                         (
                             65,
-                            75 if fast else 50,
+                            20 if pid in ("chatgpt_codex", "gemini_plan_cli") else (75 if fast else 50),
                             78 if deep else 55,
                             65,
                             85 if "voice" in e.get("capabilities", ()) else 35,

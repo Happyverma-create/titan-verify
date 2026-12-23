@@ -952,6 +952,11 @@ class SkydiveVoiceSession:
                                                 fresps = []
                                                 failed = False
                                                 delivered = False
+                                                if bg_async_tasks and any(c.name in _UI_MUTATING_TOOLS or c.name in ("hyperdive_autopilot", "hyperdive_solve", "hyperdive_chain") for c in tc.function_calls):
+                                                    self._cancel_evt.set()
+                                                    TASK_MANAGER.cancel()
+                                                    for _bt in list(bg_async_tasks.values()):
+                                                        _bt.cancel()
                                                 self._cancel_evt.clear()
                                                 if user_goal.strip():
                                                     TELEMETRY.record("user", text=user_goal.strip()[-180:])
