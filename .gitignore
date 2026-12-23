@@ -59,3 +59,27 @@ providers.json
 custom_providers.json
 mode_models.json
 discovered_models.json
+
+# Local McCarthy & HyperDive data, crash dumps and handover material
+.env
+.env.*
+*.env
+.venv/
+__pycache__/
+*.log
+launcher_token
+cathy.token
+cdp-profiles/
+.hyperdive/
+node_modules/
+*.dmp
+*.core
+core
+core.*
+*.dump
+*.crash
+*.pem
+*.pfx
+hyperdive_report.txt
+handover_mccarthy_v15/
+CODEX_HANDOFF_BUNDLE.md

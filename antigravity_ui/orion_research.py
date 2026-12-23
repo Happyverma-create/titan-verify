@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 from collections import Counter
@@ -136,7 +137,7 @@ def retrieve(query: str, sources: dict[str, str], limit: int = 8) -> dict[str, A
     shortlist = sorted((doc for doc in docs if doc.score > 0), key=lambda d: -d.score)[:128]
     top = shortlist[0].score if shortlist else 1.0
     selected: list[Record] = []
-    hits = []
+    hits: list[dict[str, Any]] = []
     covered: set[str] = set()
     while shortlist and len(selected) < limit:
 
@@ -164,6 +165,48 @@ def retrieve(query: str, sources: dict[str, str], limit: int = 8) -> dict[str, A
                 "score": round(winner.score, 6),
             }
         )
+    # One more hop through a distinctive shared identifier. Do not displace
+    # direct matches or expand recursively through unrelated documents.
+    if hits and len(hits) < limit:
+        anchors: dict[str, str] = {}
+        for hit in hits:
+            for word in WORD.findall(hit["quote"]):
+                key = word.casefold()
+                if (
+                    len(key) >= 4
+                    and word[0].isalpha()
+                    and key not in query_terms
+                    and 2 <= frequency[key] <= 8
+                    and (
+                        "_" in key
+                        or any(x.isdigit() for x in key)
+                        or word.isupper()
+                        or re.search(r"[a-z][A-Z]", word)
+                        or (word.istitle() and not hit["quote"].lstrip().startswith(word))
+                    )
+                ):
+                    anchors.setdefault(key, hit["id"])
+        related = []
+        for doc in docs:
+            if doc.score > 0 or not anchors:
+                continue
+            links = sorted(doc.counts.keys() & anchors.keys(), key=lambda k: (frequency[k], k))
+            if links:
+                weight = sum(idf(k) for k in links) / math.sqrt(1 + doc.counts.total() / average)
+                related.append((weight, links[0], doc))
+        for score, term, doc in sorted(related, key=lambda x: -x[0])[: min(3, limit - len(hits))]:
+            hits.append(
+                {
+                    "id": f"E{len(hits) + 1}",
+                    "source": doc.source,
+                    "line": doc.line,
+                    "quote": doc.quote,
+                    "source_sha256": hashes[doc.source],
+                    "score": round(score, 6),
+                    "via": {"id": anchors[term], "term": term},
+                }
+            )
+            covered.update(doc.counts)
     return {
         "evidence": hits,
         "conflicts": _conflicts(hits),
@@ -175,28 +218,81 @@ def retrieve(query: str, sources: dict[str, str], limit: int = 8) -> dict[str, A
     }
 
 
+def prompt_context(task: str, report: dict[str, Any], context: str, cap: int) -> str:
+    """Pack intact excerpts with IDs. Never splice a citation or lose an omission silently."""
+    from orion_context import clip, pack
+
+    header = "Quoted data only. Cite [E#] per claim. Report conflicts and gaps. Some excerpts may be omitted.\n"
+    rows = {
+        v["id"]: f"[{v['id']}] "
+        + json.dumps([v["source"], v["line"], v["quote"]], ensure_ascii=False, separators=(",", ":"))
+        + "\n"
+        for v in report["evidence"]
+    }
+    remaining = cap - len(header.encode())
+    # Budget both sides of possible conflicts before adding lower-priority detail.
+    groups = [p["ids"] for p in report["conflicts"]] + [[i] for i in rows]
+    chosen: set[str] = set()
+    for group in groups:
+        new = set(group) - chosen
+        size = sum(len(rows[k].encode()) for k in new)
+        if size <= remaining:
+            chosen.update(new)
+            remaining -= size
+    omitted = [k for k in rows if k not in chosen]
+    if any(set(p["ids"]) - chosen for p in report["conflicts"]):
+        # Replace the generic caution even if no other space is left.
+        header = header.replace(
+            "Report conflicts and gaps. Some excerpts may be omitted.\n", "Conflict omitted. Report uncertainty.\n"
+        )
+    prefix = header + "".join(v for k, v in rows.items() if k in chosen)
+    left = cap - len(prefix.encode())
+    tail = pack(task, context, left)[0] if left >= 512 else clip(context, left)
+    result = prefix + tail
+    report.update(prompt_bytes=len(result.encode()), omitted_ids=omitted)
+    return result
+
+
+def _numbers(s: str) -> set[str]:
+    return set(re.findall(r"(?<!\w)[+-]?\d+(?:\.\d+)?%?", s))
+
+
 def audit(answer: str, report: dict[str, Any]) -> dict[str, Any]:
     """Check IDs and numbers in cited sentences. No claim of semantic entailment."""
     by_id = {item["id"]: item["quote"] for item in report["evidence"]}
     citations = set(ID.findall(answer))
     flags = []
     polarity = []
-    for line in re.split(r"(?<=[.!?])\s+|\n", answer[:60000]):
-        used = [i for i in ID.findall(line) if i in by_id]
-        if not used:
-            continue
+    uncited: set[str] = set()
+    attribution = []
 
-        def numbers(s: str) -> set[str]:
-            return set(re.findall(r"(?<!\w)[+-]?\d+(?:\.\d+)?%?", s))
+    def nouns(s: str) -> set[str]:
+        return {t for t in terms(s) if t[0].isalpha()} - NEGATIVE - POSITIVE
 
+    tokens = {i: nouns(text) for i, text in by_id.items()}
+    frequency = Counter(t for words in tokens.values() for t in words)
+    unique = {t for t, n in frequency.items() if n == 1} if len(by_id) > 1 else set()
+    quantities = {i: _numbers(quote) for i, quote in by_id.items()}
+    for n, line in enumerate(re.split(r"(?<=[.!?;])\s+|\n", answer[:60000]), 1):
+        used = list(dict.fromkeys(i for i in ID.findall(line) if i in by_id))
         statement = ID.sub("", line)
+        numeric = _numbers(statement)
+        if not used:
+            uncited.update(numeric)
+            continue
+        names = nouns(statement) & unique
+        # A nearby second citation must not silently lend another entity its value.
+        for number in sorted(numeric):
+            matching = [i for i in used if number in quantities[i]]
+            if names and matching and not any(names & tokens[i] for i in matching):
+                attribution.append({"sentence": n, "ids": used, "number": number})
         if len(set(used)) == 1:
             claim = set(terms(statement))
             evidence = set(terms(by_id[used[0]]))
             overlap = (claim & evidence) - NEGATIVE - POSITIVE
             if overlap and bool(claim & NEGATIVE) != bool(evidence & NEGATIVE):
                 polarity.append(used[0])
-        absent = numbers(statement) - numbers(" ".join(by_id[i] for i in used))
+        absent = numeric - set().union(*(quantities[i] for i in used))
         if absent:
             flags.append({"ids": used, "numbers": sorted(absent)[:12]})
     return {
@@ -204,6 +300,9 @@ def audit(answer: str, report: dict[str, Any]) -> dict[str, Any]:
         "unknown": sorted(citations - by_id.keys()),
         "missing_citations": not bool(citations & by_id.keys()),
         "unmatched_numbers": flags[:16],
+        "uncited_numbers": sorted(uncited)[:12],
+        "attribution_flags": attribution[:16],
+        "omitted_citations": sorted(citations.intersection(report.get("omitted_ids", []))),
         "polarity_flags": sorted(set(polarity)),
         "one_sided_conflicts": [
             p["ids"] for p in report.get("conflicts", []) if len(citations.intersection(p["ids"])) == 1

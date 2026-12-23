@@ -1,0 +1,274 @@
+"""Cathy bridge endpoints for the existing Setup Studio. Only this process reads chat credentials."""
+
+from __future__ import annotations
+
+import base64
+import hmac
+import http.client
+import json
+import os
+import re
+import secrets
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from orion_http import open_http
+
+MAX_BODY = 12 * 1024 * 1024
+IDENT = re.compile(r"[\w./:@+-]{1,180}")
+VISION = re.compile(
+    r"gemini|gpt-4o|gpt-4\.1|gpt-[56]|claude-3|claude-(sonnet|opus|haiku)|vision|pixtral|[-_]vl|llava|omni", re.I
+)
+GATE = threading.BoundedSemaphore(6)
+
+
+def bridge_token(folder: Path) -> str:
+    path = folder / "cathy.token"
+    folder.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(secrets.token_urlsafe(36))
+        except FileExistsError:
+            pass
+    if path.is_symlink():
+        raise ValueError("Invalid bridge token path")
+    if os.name != "nt":
+        path.chmod(0o600)
+    token = path.read_text().strip()
+    if len(token) < 32:
+        raise ValueError("Invalid bridge token")
+    return token
+
+
+def authorized(headers, token):
+    return bool(
+        token
+        and not headers.get("Origin")
+        and hmac.compare_digest(str(headers.get("X-Cathy-Token", "")).encode(), token.encode())
+    )
+
+
+def inventory(catalog, store, media, health=None, probe=None):
+    """Return an allowlist, never a config object. Ignore stale or unsupported transports."""
+    health = health or {}
+    now = time.time()
+    rows = []
+    for p in catalog:
+        pid = p["id"]
+        e = store.get(pid)
+        if pid in media or not isinstance(e, dict) or not e.get("enabled", True):
+            continue
+        if health.get("blocked_providers", {}).get(pid, 0) > now:
+            continue
+        style = p.get("style", "openai")
+        if style not in ("openai", "anthropic", "local", "hf"):
+            continue
+        url = urlsplit(e.get("base_url") or p.get("base", ""))
+        if not url.hostname or url.username or url.query or url.fragment:
+            continue
+        if style == "local":
+            if url.hostname not in ("127.0.0.1", "localhost", "::1") or not probe or not probe(url):
+                continue
+        elif not e.get("api_key") or not e.get("verified", False) or url.scheme != "https":
+            continue
+        for mid in dict.fromkeys(e.get("models") or []):
+            if not isinstance(mid, str) or not IDENT.fullmatch(mid) or not IDENT.fullmatch(pid):
+                continue
+            if re.search("embedding|rerank|whisper|text-to-speech|moderation|image-gen", mid, re.I):
+                continue
+            if any(health.get(h, {}).get(f"{pid}/{mid}", 0) > now for h in ("blocked_models", "cooldown_models")):
+                continue
+            caps = ["chat", "tools"]
+            if VISION.search(mid):
+                caps.append("vision")
+            if re.search(r"realtime|native-audio|gemini-.*live", mid, re.I):
+                caps = ["voice"]
+            overrides = e.get("capabilities", {}).get(mid)
+            if isinstance(overrides, list):
+                caps = [c for c in ("chat", "tools", "vision", "voice") if c in overrides]
+            if caps:
+                rows.append(dict(provider=pid, model=mid, capabilities=caps))
+    return rows
+
+
+def probe_local(url):
+    if url.scheme not in ("http", "https"):
+        return False
+    cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+    conn = cls(url.hostname, url.port, timeout=0.18)
+    try:
+        conn.request("GET", url.path.rstrip("/") + "/models")
+        return conn.getresponse().status == 200
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def anthropic_request(messages, tools):
+    converted: list[dict[str, Any]] = []
+    system = []
+    for m in messages:
+        role = m["role"]
+        content = m.get("content", "")
+        if role == "system":
+            system.append(content)
+            continue
+        if role == "tool":
+            blocks = [{"type": "tool_result", "tool_use_id": m["tool_call_id"], "content": content}]
+            role = "user"
+        else:
+            blocks = []
+            for item in content if isinstance(content, list) else [{"type": "text", "text": content}]:
+                if item["type"] == "text":
+                    if item["text"]:
+                        blocks.append({"type": "text", "text": item["text"]})
+                else:
+                    img = item["image_url"]["url"].split(",", 1)[1]
+                    blocks.append(
+                        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": img}}
+                    )
+            for tool in m.get("tool_calls", []):
+                fn = tool["function"]
+                blocks.append(
+                    {"type": "tool_use", "id": tool["id"], "name": fn["name"], "input": json.loads(fn["arguments"])}
+                )
+        if converted and converted[-1]["role"] == role:
+            converted[-1]["content"].extend(blocks)
+        else:
+            converted.append({"role": role, "content": blocks})
+    result = {"system": "\n".join(system), "messages": converted}
+    if tools:
+        result["tools"] = [
+            {"name": f["name"], "description": f.get("description", ""), "input_schema": f["parameters"]}
+            for f in (t["function"] for t in tools)
+        ]
+    return result
+
+
+def forward(payload, rows, store, catalog, transport=open_http):
+    pid, model = payload["provider"], payload["model"]
+    row = next((r for r in rows if r["provider"] == pid and r["model"] == model), None)
+    if not row or "chat" not in row["capabilities"]:
+        raise ValueError("Unavailable route")
+    entry = store[pid]
+    p = next(x for x in catalog if x["id"] == pid)
+    base = (entry.get("base_url") or p["base"]).rstrip("/")
+    messages = payload["messages"]
+    tools = payload.get("tools") or []
+    if not isinstance(messages, list) or not 1 <= len(messages) <= 160:
+        raise ValueError("Invalid messages")
+    if tools and "tools" not in row["capabilities"]:
+        raise ValueError("Tools unavailable")
+    for msg in messages:
+        if msg["role"] not in ("system", "user", "assistant", "tool"):
+            raise ValueError("Unknown role")
+        if isinstance(msg.get("content"), list):
+            for part in msg["content"]:
+                if part["type"] == "text":
+                    continue
+                if part["type"] != "image_url" or "vision" not in row["capabilities"]:
+                    raise ValueError("Invalid media")
+                url = part["image_url"]["url"]
+                if not url.startswith("data:image/jpeg;base64,"):
+                    raise ValueError("Only inline JPEG")
+                base64.b64decode(url.split(",", 1)[1], validate=True)
+    tier = payload.get("thinking", "MINIMAL")
+    if tier not in ("MINIMAL", "LOW", "MEDIUM", "HIGH", "MAX"):
+        raise ValueError("Invalid level")
+    headers = {"Content-Type": "application/json"}
+    wire = {"model": model, "max_tokens": min(8192, max(128, int(payload.get("max_tokens", 1024))))}
+    key = entry.get("api_key", "")
+    if p["style"] == "anthropic":
+        endpoint = base if base.endswith("/messages") else base + "/messages"
+        headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
+        wire.update(anthropic_request(messages, tools))
+    else:
+        endpoint = base if base.endswith("/chat/completions") else base + "/chat/completions"
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        wire["messages"] = messages
+        if tools:
+            wire["tools"] = tools
+        elif payload.get("json_mode"):
+            wire["response_format"] = {"type": "json_object"}
+        if pid == "openai" and re.match(r"^(gpt-[56]|o[134])", model):
+            wire["max_completion_tokens"] = wire.pop("max_tokens")
+            wire["reasoning_effort"] = {"MINIMAL": "low", "MAX": "high"}.get(tier, tier.lower())
+        elif pid == "google_gemini" and model.startswith("gemini-3"):
+            wire["reasoning_effort"] = {"MINIMAL": "low", "MAX": "high"}.get(tier, tier.lower())
+    request = urllib.request.Request(endpoint, data=json.dumps(wire).encode(), headers=headers)
+    with transport(request, timeout=min(60.0, max(0.05, float(payload.get("timeout", 10))))) as stream:
+        raw = stream.read(2_097_153)
+        if len(raw) > 2_097_152:
+            raise ValueError("Response too large")
+        response = json.loads(raw)
+    if p["style"] == "anthropic":
+        blocks = response["content"]
+        msg = {
+            "content": "\n".join(v["text"] for v in blocks if v["type"] == "text"),
+            "tool_calls": [
+                {
+                    "id": b["id"],
+                    "type": "function",
+                    "function": {"name": b["name"], "arguments": json.dumps(b["input"])},
+                }
+                for b in blocks
+                if b["type"] == "tool_use"
+            ],
+        }
+    else:
+        choice = response["choices"][0]["message"]
+        msg = {k: choice[k] for k in ("content", "tool_calls") if k in choice}
+    if not msg.get("content") and not msg.get("tool_calls"):
+        raise ValueError("Empty reply")
+    return {"choices": [{"message": msg}]}
+
+
+def serve(handler, studio, post):
+    token = getattr(handler.server, "cathy_token", "")
+    if not authorized(handler.headers, token):
+        return handler._json(403, {"error": "Unauthorized bridge"})
+    if not GATE.acquire(blocking=False):
+        return handler._json(503, {"error": "Busy"})
+    try:
+        catalog = studio.get_all_providers()
+        store = studio.read_providers_store()
+        health_path = studio.TITAN_DIR / "redteam_health.json"
+        health = json.loads(health_path.read_text()) if health_path.is_file() else {}
+        rows = inventory(catalog, store, studio.MEDIA_ONLY_PROVIDERS, health, probe_local)
+        if not post:
+            return handler._json(200, {"models": rows, "catalog_size": len(catalog)})
+        size = int(handler.headers.get("Content-Length", 0))
+        if not 0 < size <= MAX_BODY:
+            return handler._json(413, {"error": "Invalid size"})
+        obj = json.loads(handler.rfile.read(size))
+        result = forward(obj, rows, store, catalog)
+        return handler._json(200, result)
+    except urllib.error.HTTPError as exc:
+        return handler._json(exc.code, {"error": "Provider rejected request"})
+    except (OSError, http.client.HTTPException):
+        return handler._json(503, {"error": "Provider unavailable"})
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return handler._json(400, {"error": "Invalid request or unsupported response"})
+    finally:
+        GATE.release()
+
+
+def telemetry():
+    conn = http.client.HTTPConnection("127.0.0.1", 8765, timeout=0.35)
+    try:
+        conn.request("GET", "/api/cathy")
+        res = conn.getresponse()
+        return json.loads(res.read(250000)) if res.status == 200 else {}
+    except (OSError, http.client.HTTPException, ValueError):
+        return {}
+    finally:
+        conn.close()

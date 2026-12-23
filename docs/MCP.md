@@ -1,4 +1,4 @@
-# Orion 12.0.1 MCP tool reference
+# McCarthy V15 — based on Cathy Architecture MCP tool reference
 
 [Installation, budgets and examples](../README.md) · [Intelligence](#orion-intelligence) · [Red-Team](#orion-redteam) · [Optional media](#extra-media)
 
@@ -34,7 +34,7 @@ With a background job, pass its ID to `orion_job_status` on the originating serv
 | `hyperion_solve` | `task` | `background`, `branch_factor`, `build_verifier`, `domain`, `file_paths`, `iterations`, `session_id`, `target_language`, `verify_invariant` |
 | `intelligence_status` | — | — |
 | `mcts_reason` | `task` | `background`, `branch_factor`, `commander_mode`, `domain`, `file_paths`, `iterations`, `max_depth`, `scout_mode`, `session_id` |
-| `metacog_dialectic_solve` | `task` | `background`, `budget_seconds`, `diff_inputs`, `draft_code`, `expected_outputs`, `fuzz`, `language`, `max_rounds`, `mode`, `reference_code`, `test_harness` |
+| `metacog_dialectic_solve` | `task` | `background`, `budget_seconds`, `challenge`, `challengers`, `compact`, `diff_inputs`, `draft_code`, `drafts`, `efficiency`, `expected_outputs`, `fuzz`, `holdout_outputs`, `language`, `limits`, `local_only`, `max_rounds`, `mode`, `reference_code`, `repair_budget`, `reuse_verified`, `sources`, `synthesis`, `test_harness` |
 | `metacog_discipline_memory` | `action` | `bug_class`, `domain`, `invariant_rule`, `passed`, `pattern_used`, `task` |
 | `metacog_plan` | `task` | `context_summary` |
 | `metacog_verify_sandbox` | `code` | `background`, `diff_inputs`, `expected_outputs`, `fuzz`, `language`, `reference_code`, `sanitize`, `test_harness` |

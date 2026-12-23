@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Orion V12 adaptive search, executable verification and strategy statistics."""
+"""McCarthy V15 — based on Cathy Architecture adaptive search, executable verification and strategy statistics."""
 
 import concurrent.futures
 import copy
@@ -426,6 +426,11 @@ def dialectic_self_interrogate(
         or (fuzz or {}).get("kind") in ("rectangle", "array_sum")
     )
     attempts = min(max(1, min(5, int(max_rounds))), max(2, plan["candidate_budget"]))
+    if ledger:
+        # A single remaining request must go to code, never auxiliary examples.
+        attempts = min(attempts, ledger.limits["max_requests"])
+        if not attempts and not local_only and not draft_code.strip():
+            ledger.slots(1)
     if local_only:
         if not draft_code.strip():
             raise ValueError("Local code search needs draft_code")
@@ -467,7 +472,22 @@ def dialectic_self_interrogate(
     # Ask for input data before showing the proposed code. Model examples are
     # search hints only. They never train the outcome store or prove correctness.
     guessed = {}
-    if not evidence and not diff_inputs and not fuzz and attempts >= 2 and not draft_code.strip():
+    if (
+        not evidence
+        and not diff_inputs
+        and not fuzz
+        and attempts >= 2
+        and not draft_code.strip()
+        and (
+            not ledger
+            or (
+                ledger.profile != "economy"
+                and ledger.limits["max_output_tokens"] >= ledger.sizes["examples"] + ledger.sizes["code"]
+                and ledger.limits["max_prompt_bytes"] >= 2 * len(task.encode()) + len(context.encode()) + 2048
+                and ledger.ceiling is None
+            )
+        )
+    ):
         if ledger:
             ledger.stage = "examples"
         examples = _call_backend(
@@ -508,7 +528,8 @@ def dialectic_self_interrogate(
             feedback = json.dumps(failures[-2:], ensure_ascii=False)[:2500]
             prompt = (
                 f"Task\n{task}\n{language}. {STRATEGIES[name]}\n{rules}\n"
-                f"Evidence from execution (model examples are tentative)\n{feedback}\n{context}{anchor}\n"
+                + (f"Execution feedback (tentative if model-supplied)\n{feedback}\n" if failures else "")
+                + f"{context}{anchor}\n"
                 f"{risks}{public_examples}\n"
                 "Produce one complete fenced code block. Briefly state the invariant and cost. "
                 "Do not hardcode examples or invent benchmark results."
@@ -693,6 +714,16 @@ def _adaptive_solve(task: str, kind: str, context: str, mode: str, **kwargs: Any
     from orion_research import audit
     from orion_v11 import prepare
 
+    lookup = kwargs.pop("_lookup", None)
+    if lookup:
+        return {
+            "status": "local_lookup",
+            "answer": lookup["value"],
+            "lookup": lookup,
+            "model_calls": 0,
+            "verified": False,
+            "plan": assess_and_plan_thinking(task),
+        }
     if "synthesis" in kwargs:
         from orion_synthesis import synthesize
 
@@ -755,8 +786,14 @@ def _solve(
                 kwargs.get("expected_outputs") or {},
                 kwargs.get("language", "python"),
                 time.monotonic() + min(45, budget * 0.30),
+                reference_code=kwargs.get("reference_code", ""),
+                test_harness=kwargs.get("test_harness", ""),
+                diff_inputs=kwargs.get("diff_inputs"),
+                fuzz=kwargs.get("fuzz"),
             )
-            if kwargs.get("language", "python") in ("python", "py"):
+            if kwargs.get("language", "python") in ("python", "py") and (
+                kwargs.get("expected_outputs") or (kwargs.get("fuzz") or {}).get("kind") in ("array_sum", "rectangle")
+            ):
                 kwargs.setdefault("repair_budget", 18)
         remaining_search = end - time.monotonic()
         if hidden is not None:
@@ -811,7 +848,28 @@ def _solve(
     if inference.profile() == "economy" and plan["tier"] < 2 and not (research and research["conflicts"]):
         calls = 1
     if ledger:
-        calls = min(calls, max(1, ledger.limits["max_requests"]))
+        if not ledger.limits["max_requests"]:
+            ledger.slots(1)
+            if research:
+                from orion_research import extract
+
+                # No prompt was sent, so all local evidence is available.
+                research.update(prompt_bytes=0, omitted_ids=[])
+                return {
+                    "plan": plan,
+                    "answer": extract(research),
+                    "model_calls": 0,
+                    "verified": False,
+                    "status": "local_evidence_only",
+                }
+            return {
+                "plan": plan,
+                "model_calls": 0,
+                "verified": False,
+                "status": "resource_limit",
+                "answer": "No provider calls permitted by the request budget.",
+            }
+        calls = min(calls, ledger.limits["max_requests"])
         ledger.stage = "direct" if calls == 1 else "analysis"
     deadline = time.monotonic() + max(1, min(600, float(kwargs.get("budget_seconds", 150))))
     proposals: list[str] = []
@@ -843,11 +901,14 @@ def _solve(
     from orion_research import audit
 
     feedback = ""
-    if research:
-        feedback = (
-            "\nCitation checks on proposals. Correct missing references and unsupported numbers.\n"
-            + json.dumps([audit(text, research) for text in proposals])[:2200]
-        )
+    audits = [audit(text, research) for text in proposals] if research else []
+    if audits:
+        corrections = [{k: v for k, v in row.items() if v and k != "used"} for row in audits]
+        if any(corrections):
+            feedback = (
+                "\nFix these citation issues per proposal. Check entity, number and polarity.\n"
+                + json.dumps(corrections, separators=(",", ":"))[:1800]
+            )
     remaining = deadline - time.monotonic()
     agreement = (
         inference.profile() == "economy"
@@ -873,15 +934,18 @@ def _solve(
         used += 1
         if answer.strip() and not answer.startswith("[ERROR]"):
             proposals.append(answer)
+            if research:
+                audits.append(audit(answer, research))
     selected = len(proposals) - 1
     if research and proposals:
 
         def citation_penalty(index: int) -> tuple[int, ...]:
-            check = audit(proposals[index], research)
+            check = audits[index]
             return (
-                len(check["unknown"]),
+                len(check["unknown"]) + len(check["omitted_citations"]),
                 int(check["missing_citations"]),
-                len(check["unmatched_numbers"]) + len(check["polarity_flags"]),
+                len(check["unmatched_numbers"]) + len(check["polarity_flags"]) + len(check["attribution_flags"]),
+                len(check["uncited_numbers"]),
                 len(check["one_sided_conflicts"]),
                 -index,
             )

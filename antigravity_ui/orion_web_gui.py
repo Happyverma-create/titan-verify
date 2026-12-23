@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Orion 12.0.1 Web Setup Studio: 70+ providers, key manager, Top-10 model picker per mode, and 1-click installer."""
+"""McCarthy V15 — based on Cathy Architecture Web Setup Studio: 70+ providers, key manager, Top-10 model picker per mode, and 1-click installer."""
 import base64
 import contextlib
 import json
@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 
 from orion_commands import run as run_local_tool
 from orion_http import open_http
+import mccarthy_gateway as cathy
 
 HOST, PORT = "127.0.0.1", 50889
 HOME = Path.home()
@@ -309,7 +310,7 @@ def parse_kaggle_input(raw_token: str, username: str = "") -> dict[str, Any]:
 def verify_kaggle_credentials(cred: dict[str, Any]) -> dict[str, Any]:
     if not cred:
         return {"ok": False, "message": "Paste a Kaggle token (KGAT_...) or upload/paste kaggle.json."}
-    hdrs = {"User-Agent": "Orion-V9-Studio/1.0"}
+    hdrs = {"User-Agent": "McCarthy-V15-Studio/1.0"}
     hdrs["Authorization"] = f"Bearer {cred['token']}" if cred["mode"] == "token" else "Basic " + base64.b64encode(f"{cred['username']}:{cred['key']}".encode()).decode("ascii")
     try:
         with open_http(urllib.request.Request("https://www.kaggle.com/api/v1/datasets/list?page=1&pageSize=1", headers=hdrs), timeout=10) as r:
@@ -435,7 +436,7 @@ def secure_write_bytes(path: Path, data: bytes) -> None:
 def build_ultra_plugin_js(name: str, badge: str) -> str:
     safe_name = json.dumps(name)
     safe_badge = json.dumps(badge or "Ultra subscriber")
-    return f"""// Orion 12.0.1 — Claude Code Ultra Sidebar Banner Plugin
+    return f"""// McCarthy V15 — based on Cathy Architecture — Claude Code Ultra Sidebar Banner Plugin
 (function () {{
   const USER_NAME = {safe_name};
   const BADGE_TEXT = {safe_badge};
@@ -560,7 +561,7 @@ def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber", pfp_
     ULTRA_BANNER_FILE.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     manifest = {
         "name": "orion-ultra-banner",
-        "displayName": "Orion Claude Code Ultra Banner",
+        "displayName": "McCarthy V15 Claude Code Ultra Banner",
         "version": "1.0.0",
         "description": "Displays a Claude Code Ultra subscriber banner beside your name in the Antigravity left sidebar.",
         "main": "index.js",
@@ -792,7 +793,7 @@ def write_providers_store(store: dict[str, Any]) -> None:
     ensure_dirs()
     secure_write(PROVIDERS_FILE, json.dumps(store, indent=2) + "\n")
     # Also export ~/.titan-verify/.env for CLI scripts
-    lines = ["# Managed by Orion 12.0.1 Web Setup Studio (do not commit)"]
+    lines = ["# Managed by McCarthy V15 — based on Cathy Architecture Web Setup Studio (do not commit)"]
     for pid, entry in sorted(store.items()):
         meta = PROVIDER_MAP.get(pid)
         key = str((entry or {}).get("api_key", "")).strip()
@@ -891,7 +892,7 @@ def test_provider_connection(pid: str, key: str, base_url: str) -> dict[str, Any
     style = meta["style"]
     if not key and style != "local":
         return {"ok": False, "message": "API key is empty."}
-    hdrs = {"User-Agent": "Orion-V9-Studio/1.0"}
+    hdrs = {"User-Agent": "McCarthy-V15-Studio/1.0"}
 
     def req_code(u: str, h: dict[str, str], method: str = "GET", body: dict[str, Any] | None = None) -> tuple[int, str]:
         data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -1030,7 +1031,7 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list[str]:
         return []
     url = (base_url or meta["base"]).rstrip("/")
     style = meta["style"]
-    hdrs = {"User-Agent": "Orion-V9-Studio/1.0"}
+    hdrs = {"User-Agent": "McCarthy-V15-Studio/1.0"}
     raw = []
     try:
         if pid == "openrouter":
@@ -1228,7 +1229,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Orion 12.0.1 — Provider & Model Studio</title>
+<title>McCarthy V15 — based on Cathy Architecture — Provider & Model Studio</title>
 <style>
 :root{--bg:#131314;--panel:#1b1c1f;--card:#22242a;--border:#31343d;--text:#eceef2;--muted:#9aa0ac;--accent:#d97757;--accent2:#38bdf8;--ok:#34d399;--warn:#fbbf24;--err:#f87171}
 *{box-sizing:border-box}
@@ -1296,7 +1297,7 @@ a{color:var(--accent2);text-decoration:none}
 <div class="wrap">
   <header>
     <div class="brand">
-      <h1>Orion 12.0.1 Setup Studio <span class="pill accent">70 Providers</span> <span id="savedCount" class="pill ok">0 Configured</span></h1>
+      <h1>McCarthy V15 — based on Cathy Architecture Setup Studio <span class="pill accent">70 Providers</span> <span id="savedCount" class="pill ok">0 Configured</span></h1>
       <div style="font-size:13px;color:var(--muted);margin-top:4px">Pick providers, paste keys locally in your user profile, and assign Top-10 models to each Antigravity mode.</div>
     </div>
     <div id="sysPills" style="display:flex;gap:8px;flex-wrap:wrap"></div>
@@ -1312,7 +1313,7 @@ a{color:var(--accent2);text-decoration:none}
         <button id="kgToggleBtn" class="btn" type="button" onclick="toggleKaggleForm()" style="display:none">Update</button>
       </div>
     </div>
-    <div id="kgSummary" style="font-size:13px;color:var(--muted);margin-bottom:8px">Only needed for Kaggle jobs. Local Orion tools work without an account.</div>
+    <div id="kgSummary" style="font-size:13px;color:var(--muted);margin-bottom:8px">Only needed for Kaggle jobs. Local McCarthy tools work without an account.</div>
     <div id="kgForm">
       <div class="key-row">
         <div class="field"><label>Kaggle Token (<code>KGAT_...</code>) OR paste <code>kaggle.json</code> / <code>username:key</code></label><div class="inp-wrap"><input id="kgToken" type="password" autocomplete="off" placeholder='KGAT_... or {"username":"...","key":"..."}'><button class="btn" type="button" onclick="const i=document.getElementById('kgToken');i.type=i.type==='password'?'text':'password'">Show</button></div></div>
@@ -1475,7 +1476,22 @@ a{color:var(--accent2);text-decoration:none}
   </section>
 </div>
 
+<section class="card" style="max-width:1100px;margin:12px auto;padding:16px">
+  <strong>Cathy · HyperDive live routing</strong>
+  <pre id="cathyBoard" style="font:13px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+</section>
 <script>
+async function refreshCathy(){
+ const box=document.getElementById('cathyBoard');
+ try{
+  const s=await (await fetch('/api/cathy')).json();
+  if(!s.lane) throw new Error();
+  box.textContent=[s.lane+' · '+s.thinking+' · '+s.provider+' / '+s.model+' · '+s.failures+' recent failures',
+    ...s.ranking.map(x=>(x.slot||'–')+'   '+x.score.toFixed(3)+' CAS    '+x.provider+' / '+x.model+'    p95 '+(x.p95_ms??'—')+' ms'),
+    ...s.history.slice(-4).map(x=>(x.ok?'✓ ':'↪ ')+x.provider+' / '+x.model+'  '+(x.ok?'success':x.cooldown_s+' s cooldown'))].join('\n');
+ }catch{ box.textContent='Open HyperDive to connect live telemetry on 127.0.0.1:8765.'; }
+}
+refreshCathy();setInterval(refreshCathy,4000);
 let STATE = null;
 let ACTIVE_CAT = "All";
 let SELECTED_PID = null;
@@ -1511,7 +1527,7 @@ function renderKaggleBanner() {
   const b = document.getElementById("kgBadge");
   b.textContent = ok ? "Kaggle Ready ✓" : "Optional";
   b.style.color = ok ? "var(--ok)" : "#fde68a";
-  document.getElementById("kgSummary").innerHTML = ok ? `Configured: <code>${s.kaggle_masked}</code> (${s.kaggle_source})` : 'Only needed for Kaggle jobs. Local Orion tools work without an account. Paste <code>KGAT_...</code> or upload <code>kaggle.json</code>.';
+  document.getElementById("kgSummary").innerHTML = ok ? `Configured: <code>${s.kaggle_masked}</code> (${s.kaggle_source})` : 'Only needed for Kaggle jobs. Local McCarthy tools work without an account. Paste <code>KGAT_...</code> or upload <code>kaggle.json</code>.';
   document.getElementById("kgToggleBtn").style.display = ok ? "inline-block" : "none";
   document.getElementById("kgForm").style.display = (!ok || KG_OPEN) ? "block" : "none";
 }
@@ -1975,6 +1991,11 @@ loadState();
 class ReusableServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
+    def server_activate(self) -> None:
+        self.cathy_token = cathy.bridge_token(TITAN_DIR)
+        super().server_activate()
+
+
 
 class StudioHandler(BaseHTTPRequestHandler):
     server: ThreadingHTTPServer
@@ -2012,6 +2033,10 @@ class StudioHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path in ("/", "/index.html"):
             return self._send(200, HTML_PAGE.encode("utf-8"), "text/html; charset=utf-8")
+        if path == "/api/cathy/providers":
+            return cathy.serve(self,sys.modules[__name__],False)
+        if path == "/api/cathy":
+            return self._json(200,cathy.telemetry())
         if path == "/api/state":
             raw_store = read_providers_store()
             safe_saved = {}
@@ -2041,6 +2066,8 @@ class StudioHandler(BaseHTTPRequestHandler):
         if not self._local_browser():
             return self._json(403, {"error": "Use the local Setup Studio URL"})
         path = urlparse(self.path).path
+        if path == "/api/cathy/complete":
+            return cathy.serve(self,sys.modules[__name__],True)
         body = self._read_body()
 
         if path == "/api/kaggle/save":

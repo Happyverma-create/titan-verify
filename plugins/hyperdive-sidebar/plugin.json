@@ -1,0 +1,7 @@
+{
+  "name": "HyperDive Sidebar Launcher",
+  "description": "McCarthy V15 and HyperDive V35.5 Voice Copilot launcher & live status indicator in the Antigravity left sidebar.",
+  "version": "1.0.0",
+  "author": "HyperDive",
+  "main": "index.js"
+}

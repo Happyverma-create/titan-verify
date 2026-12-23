@@ -1265,7 +1265,7 @@
       const m = _getPermObj(modeId);
       const trigger = _findNativePermissionTrigger();
       if (!trigger) {
-        console.warn("[Orion] Native Antigravity permissions picker not found in DOM; updated GEMINI.md only.");
+        console.warn("[McCarthy V15] Native Antigravity permissions picker not found in DOM; updated GEMINI.md only.");
         return false;
       }
 
@@ -1287,7 +1287,7 @@
       if (!items.length) {
         // Safety: close whatever popped up so we never leave a stray menu open
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        console.warn("[Orion] Opened native trigger but no Request Review / Auto / Turbo menu appeared; aborted safely.");
+        console.warn("[McCarthy V15] Opened native trigger but no Request Review / Auto / Turbo menu appeared; aborted safely.");
         return false;
       }
 
@@ -1305,7 +1305,7 @@
       _fireNativeClick(chosen);
       return true;
     } catch (err) {
-      console.warn("[Orion] Native permission switch error:", err);
+      console.warn("[McCarthy V15] Native permission switch error:", err);
       return false;
     } finally {
       _syncBusy = false;

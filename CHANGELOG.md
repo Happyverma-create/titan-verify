@@ -1,5 +1,13 @@
 # Changelog
 
+## McCarthy V15 — based on Cathy Architecture (15.0.0)
+
+- Bundle HyperDive V35.5 Apex, the BetterGravity sidebar and the 30 Hz local watcher.
+- Share Studio's provider store through a token-protected loopback bridge. Rank eligible models using seven task-specific axes, bounded feedback and provider-aware failover.
+- Add Windows 10/11 installation, Win32 input and Unicode clipboard, UI Automation, WASAPI, DXGI with MSS fallback and isolated opt-in CDP profiles.
+- Keep the original Orion CLI, MCP names, Helium effort controls and provider preferences. Existing user configuration stays outside the release.
+- Treat unconfirmed actions as incomplete and restrict retries of sensitive controls. Protect launcher and telemetry requests with loopback host and origin checks.
+
 ## Orion 12.0.1
 
 Use Gemini Helium as the preferred native Antigravity engine. Max recognizes the native Extra effort option. Existing external provider choices stay intact.

@@ -23,10 +23,10 @@ jobs:
       - name: Extract a clean, versioned ZIP in a path with spaces
         shell: pwsh
         run: |
-          git archive --format=zip --prefix=titan-verify-12.0.1/ -o "$env:RUNNER_TEMP\Orion.zip" HEAD
+          git archive --format=zip --prefix=titan-verify-15.0.0/ -o "$env:RUNNER_TEMP\Orion.zip" HEAD
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Expand-Archive -LiteralPath "$env:RUNNER_TEMP\Orion.zip" -DestinationPath "$env:RUNNER_TEMP\Orion Test"
-          "ORION_ROOT=$env:RUNNER_TEMP\Orion Test\titan-verify-12.0.1" >> $env:GITHUB_ENV
+          "ORION_ROOT=$env:RUNNER_TEMP\Orion Test\titan-verify-15.0.0" >> $env:GITHUB_ENV
       - name: Exercise the Windows launcher, MCP registration and plugin installation
         shell: pwsh
         run: |
@@ -56,7 +56,7 @@ jobs:
           Set-Location -LiteralPath $env:ORION_ROOT
           g++ --version
           rustc --version
-          python -m pytest -q --tb=short tests/test_release_setup.py tests/test_receipts.py tests/test_cross_platform.py tests/test_orion_v10.py tests/test_orion_v11.py tests/test_orion_v12.py -k "not test_cpp_sanitizer_and_oracle"
+          python -m pytest -q --tb=short tests/test_release_setup.py tests/test_receipts.py tests/test_cross_platform.py tests/test_orion_v10.py tests/test_orion_v11.py tests/test_orion_v12.py tests/test_orion_v13.py tests/test_windows_platform.py tests/test_cathy.py -k "not test_cpp_sanitizer_and_oracle"
       - name: Exercise the stdio API against a loopback fixture
         if: success() || failure()
         shell: pwsh
@@ -67,3 +67,20 @@ jobs:
           python -B scripts/check_orion_services.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B scripts/check_orion_mcp.py
+      - name: Install HyperDive in a clean Python 3.12 environment and import the native adapters
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:ORION_ROOT
+          python -m venv .venv
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\install_windows.ps1 -NoStartup -NoShortcuts -NoPlugin
+          .\McCarthy.cmd check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --check .\plugins\hyperdive-sidebar\index.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $state = Join-Path $HOME ".hyperdive\cdp_mode.json"
+          $off = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\cdp_browser_win.ps1 -DryRun | ConvertFrom-Json
+          if ($off.mode -ne "default" -or $off.arguments.Count) { throw "Default launches with debug flags" }
+          '{"mode":"cdp"}' | Set-Content -LiteralPath $state
+          $on = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\cdp_browser_win.ps1 -Browser Edge -DryRun | ConvertFrom-Json
+          if ($on.mode -ne "cdp" -or $on.arguments -notcontains "--remote-debugging-port=9223") { throw "CDP opt-in failed" }

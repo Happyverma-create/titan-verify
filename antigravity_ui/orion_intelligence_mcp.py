@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Orion Intelligence 12.0 — Adaptive search and verification MCP server.
+"""McCarthy V15 — based on Cathy Architecture — Adaptive search and verification MCP server.
 
 Architecture:
 - Tiered Model Router (Scout pool for wide parallel recon/candidates vs Commander pool for synthesis/judging)
@@ -388,7 +388,7 @@ def tool_intelligence_status(_args: dict[str, Any]) -> str:
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             pass
     return (
-        "Orion Intelligence 12.0 — READY\n"
+        "McCarthy V15 — based on Cathy Architecture — READY\n"
         f"- Backend: {REDTEAM_MCP} ({'present' if REDTEAM_MCP.is_file() else 'MISSING'})\n"
         f"- Red-Team transport: {rt_head}\n"
         f"- Tiered Router: scout_mode={tiers['scout_mode']} | commander_mode={tiers['commander_mode']} | pools={tiers['pools']}\n"
@@ -1761,25 +1761,10 @@ def _orion_h_metacog_verify_sandbox(a: dict[str, Any]) -> str:
 
 
 def _orion_h_metacog_dialectic_solve(a: dict[str, Any]) -> str:
-    _orion_v9_ensure_path()
-    import orion_metacog_engine as _mc
-
-    return json.dumps(
-        _mc.dialectic_self_interrogate(
-            a["task"],
-            draft_code=a.get("draft_code", ""),
-            language=a.get("language", "python"),
-            test_harness=a.get("test_harness", ""),
-            reference_code=a.get("reference_code", ""),
-            fuzz=a.get("fuzz"),
-            expected_outputs=a.get("expected_outputs"),
-            diff_inputs=a.get("diff_inputs") or [],
-            max_rounds=int(a.get("max_rounds", 3)),
-            mode=a.get("mode", "auto"),
-            budget_seconds=a.get("budget_seconds", 150),
-        ),
-        indent=2,
-    )
+    # Both coding entry points enforce the same budgets and final holdout.
+    # File access remains exclusive to the explicit adaptive_solve interface.
+    args = {k: v for k, v in a.items() if k not in {"repo_path", "file_paths", "context"}}
+    return tool_adaptive_solve({**args, "kind": "code"})
 
 
 def _orion_h_metacog_discipline_memory(a: dict[str, Any]) -> str:
@@ -1978,7 +1963,7 @@ def _install_search_tools() -> None:
         "Run local trusted Python, Rust, Go or C++ artifacts. Distinguishes smoke tests from externally checked results."
     )
     tools["metacog_dialectic_solve"]["description"] = (
-        "Test a draft, repair using a counterexample or switch strategy. Returns evidence for the exact selected artifact."
+        "Run adaptive code search with the same limits, local_only, public checks and final holdout as adaptive_solve."
     )
     tools["deep_debate_audit"]["description"] = (
         "Rank only reproduced differences on authorized inputs. Unchecked claims remain separate."
@@ -2064,6 +2049,10 @@ def _install_search_tools() -> None:
     )
     definitions["adaptive_solve"].update(adaptive.OPTIONS)
     extensions = v11.definitions(definitions["adaptive_solve"])
+    definitions["metacog_dialectic_solve"].update({
+        k: value for k, value in definitions["adaptive_solve"].items()
+        if k not in {"kind", "repo_path", "file_paths", "context"}
+    })
     extensions.append(adaptive.USAGE_TOOL)
     DISPATCH["orion_usage"]=adaptive.usage
     TOOLS.extend(extensions)
@@ -2139,7 +2128,7 @@ def main() -> None:
                         "protocolVersion": params.get("protocolVersion") or "2024-11-05",
                         "capabilities": {"tools": {}},
                         "instructions": "Start with adaptive_solve for new tasks. Use efficiency=economy to conserve requests, balanced by default, or deep for parallel alternatives. Check usage.requests for actual provider attempts and orion_usage for session totals. Poll job_id responses with orion_job_status on this server. For code, supply trusted test inputs, expected outputs or a reference. Treat analysis and smoke tests as unverified. For local work use synthesize_program, repair_program, research_evidence, solve_constraints or challenge_cases.",
-                        "serverInfo": {"name": "orion-intelligence", "version": "12.0.1"},
+                        "serverInfo": {"name": "orion-intelligence", "version": "15.0.0"},
                     },
                 }
             )

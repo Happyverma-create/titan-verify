@@ -15,6 +15,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any
 
 from orion_evidence import python_cases, validate_comparison, verify
@@ -154,7 +155,9 @@ def render(tree: ast.Module, edits: tuple[Edit, ...]) -> str:
     for edit in edits:
         node = nodes[edit.site]
         action = edit.op
-        if isinstance(node, ast.Compare):
+        if isinstance(node, ast.Constant) and action == "set_integer":
+            node.value = edit.index
+        elif isinstance(node, ast.Compare):
             node.ops[edit.index] = getattr(ast, action)()
         elif isinstance(node, (ast.BinOp, ast.AugAssign, ast.BoolOp)):
             node.op = getattr(ast, action)()
@@ -247,6 +250,111 @@ def _beam(variants: list[Variant], probes: list[str], cases: dict[str, str]) -> 
     return survivors
 
 
+def _integer_solution(rows: list[list[int]], width: int) -> list[int] | None:
+    """Unique consistent integer solution only. Up to three columns and eight samples."""
+    system = [[Fraction(value) for value in row] for row in rows]
+    for col in range(width):
+        pivot = next((i for i in range(col, len(system)) if system[i][col]), None)
+        if pivot is None:
+            return None
+        system[col], system[pivot] = system[pivot], system[col]
+        scale = system[col][col]
+        basis = [v / scale for v in system[col]]
+        system[col] = basis
+        for i, row in enumerate(system):
+            if i != col and row[col]:
+                system[i] = [a - row[col] * b for a, b in zip(row, basis, strict=True)]
+    if any(row[-1] for row in system[width:]):
+        return None
+    if any(row[-1].denominator != 1 for row in system[:width]):
+        return None
+    return [int(row[-1]) for row in system[:width]]
+
+
+def _parameter_edits(
+    tree: ast.Module,
+    initial: dict[str, Observation],
+    cases: dict[str, str],
+    budget: int,
+    depth: int,
+    end: float,
+    seen: set[str],
+    report: dict[str, Any],
+) -> Variant | None:
+    """Probe integer sensitivities. A local linear prediction is only a candidate for full replay."""
+    if budget < 2 or len(initial) < 3 or time.monotonic() >= end:
+        return None
+    eligible = {
+        child
+        for node in ast.walk(tree)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult))
+        for child in (node.left, node.right)
+        if isinstance(child, ast.Constant) and type(child.value) is int and abs(child.value) <= 1_000_000_000
+    }
+    # Avoid changing input dimensions, indices, loop bounds or control-flow constants.
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Subscript, ast.Compare, ast.comprehension, ast.While, ast.For)) or (
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "range"
+        ):
+            eligible.difference_update(ast.walk(node))
+    width = len(eligible)
+    if not width or width > min(depth, budget - 1, len(initial) - 1):
+        return None
+    sites = [
+        (i, n.lineno, int(n.value))
+        for i, n in enumerate(ast.walk(tree))
+        if isinstance(n, ast.Constant) and isinstance(n.value, int) and n in eligible
+    ]
+    keys = list(initial)
+    # Spread probes across the input lengths. Always replay all examples before promotion.
+    size = min(8, len(keys))
+    sample = [keys[i * (len(keys) - 1) // (size - 1)] for i in range(size)]
+
+    def scalar(text: str) -> int:
+        text = text.strip()
+        if len(text) > 32 or not text.removeprefix("-").isdecimal():
+            raise ValueError("not a small integer")
+        return int(text)
+
+    try:
+        if any(initial[x].error for x in sample):
+            return None
+        base = [scalar(initial[x].actual) for x in sample]
+        targets = [scalar(cases[x]) for x in sample]
+        if len(set(targets)) < 2 or targets == base:
+            return None
+        columns = []
+        for site, line, value in sites:
+            if time.monotonic() >= end:
+                return None
+            probe = Edit(site, "set_integer", line, 0, value + 1)
+            src = render(tree, (probe,))
+            report["tested"] += 1
+            seen.add(src)
+            marks = _observe(src, sample, cases, end)
+            if len(marks) != size or any(m.error for m in marks.values()):
+                return None
+            if all(m.passed for m in marks.values()):
+                return Variant((probe,), src, marks)
+            columns.append([scalar(marks[x].actual) - base[i] for i, x in enumerate(sample)])
+        delta = _integer_solution([[col[i] for col in columns] + [targets[i] - base[i]] for i in range(size)], width)
+    except ValueError:
+        return None
+    if (
+        not delta
+        or not any(delta)
+        or any(abs(v + d) > 1_000_000_000 for (_, _, v), d in zip(sites, delta, strict=True))
+    ):
+        return None
+    edits = tuple(Edit(i, "set_integer", line, 0, v + d) for (i, line, v), d in zip(sites, delta, strict=True) if d)
+    code = render(tree, edits)
+    if code in seen or time.monotonic() >= end:
+        return None
+    seen.add(code)
+    report["tested"] += 1
+    return Variant(edits, code, {})
+
+
 def repair(
     code: str, cases: dict[str, str], budget: int = 24, *, max_depth: int = 3, timeout: float = 45
 ) -> dict[str, Any]:
@@ -316,6 +424,10 @@ def repair(
     edits = catalog(tree, initial)
     frontier = [Variant((), code, initial)]
     seen = {ast.unparse(tree) + "\n"}
+    candidate = _parameter_edits(tree, initial, cases, budget, max_depth, end, seen, report)
+    if candidate and promote(candidate):
+        report["method"] = "integer_parameters"
+        return report
     used: set[tuple[int, ...]] = set()
     indices = {edit: i for i, edit in enumerate(edits)}
     with ThreadPoolExecutor(max_workers=3) as pool:

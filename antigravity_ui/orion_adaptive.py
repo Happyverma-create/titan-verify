@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -70,9 +71,43 @@ def _key(task: str, context: str, mode: str, kind: str, opts: dict[str, Any]) ->
     return hashlib.sha256(data.encode()).hexdigest()
 
 
+def _exact_lookup(task: str, context: str) -> dict[str, Any] | None:
+    """Only extract an unambiguous scalar assignment from the full original context."""
+    if not context or len(task) > 180:
+        return None
+    request = re.fullmatch(
+        r"(?i)(?:what is|find|get|read|return|look up|retrieve|show) (?:the (?:value of )?)?"
+        r"[~\x60]?([a-z_][a-z0-9_]{1,63})[~\x60]?(?: (?:in|from) (?:the )?(?:context|notes|config|text|settings))?[?.]?",
+        task.strip(),
+    )
+    if not request:
+        return None
+    key = request[1]
+    if re.search("(?i)password|passwd|secret|key|token|credential|pin|otp", key):
+        return None
+    # Even an ambiguous mention hidden by summarization must disable this shortcut.
+    mentions = re.compile(r"(?i)\b" + re.escape(key) + r"\b")
+    assignment = re.compile(
+        r"\s*"
+        + re.escape(key)
+        + r"(?:\s*[:=]|\s+(?:must equal|equals|is)\b)\s*([+-]?\d{1,12}(?:\.\d{1,12})?%?|true|false)\.?\s*"
+    )
+    hit = None
+    for n, line in enumerate(context.splitlines(), 1):
+        if not mentions.search(line):
+            continue
+        match = assignment.fullmatch(line)
+        if not match or hit is not None:
+            return None
+        hit = {"key": key, "line": n, "value": match[1]}
+    return hit
+
+
 def execute(
     solver: Callable[..., dict[str, Any]], task: str, kind: str, context: str, mode: str, opts: dict[str, Any]
 ) -> dict[str, Any]:
+    if "_lookup" in opts:
+        raise ValueError("Reserved solver option")
     ledger = budget.Ledger(opts.pop("efficiency", "balanced"), opts.pop("limits", None))
     compact_response = opts.pop("compact", ledger.profile == "economy")
     if type(compact_response) is not bool:
@@ -85,8 +120,14 @@ def execute(
     if "drafts" in opts:
         if kind == "analysis" or opts.get("draft_code") or "synthesis" in opts:
             raise ValueError("Use drafts alone for trusted program selection")
-        if not opts.get("expected_outputs") and not opts.get("challenge"):
-            raise ValueError("Supply trusted expected_outputs or a challenge with drafts")
+        if not (
+            opts.get("expected_outputs")
+            or opts.get("challenge")
+            or (opts.get("test_harness") or "").strip()
+            or (opts.get("reference_code") and (opts.get("diff_inputs") or opts.get("fuzz")))
+            or (opts.get("fuzz") or {}).get("kind") in ("array_sum", "rectangle")
+        ):
+            raise ValueError("Supply trusted expected_outputs, challenge, exact fuzz, harness or reference with inputs")
         opts.setdefault("local_only", True)
         kind = "code"
     ledger.local_only = opts.get(
@@ -123,6 +164,14 @@ def execute(
     compact, context_info = pack(task, context, ledger.limits["max_context_bytes"])
     try:
         with budget.scope(ledger):
+            if (
+                kind == "analysis"
+                and ledger.profile != "deep"
+                and set(opts) <= {"max_rounds", "budget_seconds", "local_only"}
+            ):
+                match = _exact_lookup(task, context)
+                if match:
+                    opts["_lookup"] = match
             result = solver(task, kind, compact, mode, **opts)
     finally:
         stats = ledger.snapshot(final=True)
@@ -154,14 +203,19 @@ def execute(
 
 
 def choose_draft(
-    drafts: list[str], public: dict[str, str], language: str, deadline: float
+    drafts: list[str],
+    public: dict[str, str],
+    language: str,
+    deadline: float,
+    *,
+    reference_code: str = "",
+    test_harness: str = "",
+    diff_inputs: list[str] | None = None,
+    fuzz: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Filter trusted alternatives on a progressively larger public prefix.
-
-    Spend a bounded part of the deadline screening drafts. The winner still
-    needs a full public replay and any supplied reference, harness and holdout.
-    """
-    validate_comparison(public, {})
+    """Screen against all public checks before freezing a winner for independent replay."""
+    if public:
+        validate_comparison(public, {})
     if (
         not isinstance(drafts, list)
         or not 1 <= len(drafts) <= 6
@@ -182,20 +236,40 @@ def choose_draft(
     trace = []
 
     def check(index: int) -> dict[str, Any]:
-        left = deadline - time.monotonic()
+        left = wave_end - time.monotonic()
         if left <= 0:
             return {"ok": False, "verified": False, "cases_passed": 0}
-        return verify(drafts[index], language=language, expected_outputs=screened, timeout=left)
+        return verify(
+            drafts[index],
+            language=language,
+            expected_outputs=screened,
+            timeout=left,
+            reference_code=reference_code,
+            test_harness=test_harness,
+            diff_inputs=diff_inputs,
+            fuzz=fuzz,
+        )
 
     # Native builds are memory-intensive. Bound concurrent compilers and skip
     # whole later waves when the current wave has a passing program.
     with ThreadPoolExecutor(max_workers=2) as pool:
         for start in range(0, len(selected), 2):
+            # A slow or looping first pair must leave a time slice for later drafts.
+            now = time.monotonic()
+            wave_end = now + (deadline - now) / ((len(selected) - start + 1) // 2)
             batch = selected[start : start + 2]
             for index, res in zip(batch, pool.map(check, batch), strict=True):
                 passed = int(res["cases_passed"])
                 rank[index] = (int(res["verified"]), passed, int(res["ok"]), -index)
-                trace.append({"index": index, "passed": passed, "screen_passed": res["verified"]})
+                checks = res.get("checks") or []
+                trace.append(
+                    {
+                        "index": index,
+                        "passed": passed,
+                        "screen_passed": res["verified"],
+                        "stage": checks[-1]["name"] if checks else "deadline",
+                    }
+                )
             if any(rank[i][0] for i in batch) or time.monotonic() >= deadline:
                 break
     winner = max(rank, key=lambda index: rank[index])
@@ -228,7 +302,7 @@ OPTIONS = {
         "minItems": 1,
         "maxItems": 6,
         "items": {"type": "string", "maxLength": 100000},
-        "description": "Trusted alternatives for local screening against expected_outputs or a challenge. Defaults to local only.",
+        "description": "Trusted alternatives. Screen with all public checks including trusted harnesses, reference inputs, exact fuzz and expected outputs. Defaults to local only.",
     },
     "limits": {
         "type": "object",

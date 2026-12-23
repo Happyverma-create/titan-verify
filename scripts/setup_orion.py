@@ -1,4 +1,4 @@
-"""Portable, opt-in Orion setup for a permanent extracted release folder."""
+"""Portable, opt-in McCarthy setup for a permanent extracted release folder."""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def check() -> None:
                     "params": {
                         "protocolVersion": "2024-11-05",
                         "capabilities": {},
-                        "clientInfo": {"name": "orion-setup", "version": "12.0.1"},
+                        "clientInfo": {"name": "orion-setup", "version": "15.0.0"},
                     },
                 },
                 {"method": "tools/list"},
@@ -121,7 +121,7 @@ def main() -> int:
     command = args.command
     if not command:
         print(
-            "Orion 12.0.1 / choose one action\n"
+            "McCarthy V15 — based on Cathy Architecture / choose one action\n"
             "1  Check both servers locally (no keys or setup needed)\n"
             "2  Register Intelligence and Red-Team in your MCP config\n"
             "3  Install the optional BetterGravity plugin and themes\n"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Orion V12 shared panel transport and standalone stdio adapter."""
+"""McCarthy V15 — based on Cathy Architecture shared panel transport and standalone stdio adapter."""
 
 import json
 import os
@@ -403,7 +403,7 @@ def call_model(
     req_model = routing.wire_model(prov, model)
     system_prompt = system_prompt or CRITIC_SYSTEM
 
-    headers = {"Content-Type": "application/json", "User-Agent": "Orion-V10-RedTeam/3.0"}
+    headers = {"Content-Type": "application/json", "User-Agent": "McCarthy-V15-RedTeam/3.0"}
     if style == "anthropic":
         headers["x-api-key"] = key
         headers["anthropic-version"] = "2023-06-01"
@@ -427,7 +427,7 @@ def call_model(
             headers["Authorization"] = f"Bearer {key}"
         if prov == "openrouter":
             headers["HTTP-Referer"] = "http://127.0.0.1:50889"
-            headers["X-Title"] = "Orion V10 Red-Team"
+            headers["X-Title"] = "McCarthy V15 Red-Team"
         payload = {
             "model": req_model,
             "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_msg}],
@@ -634,7 +634,7 @@ def run_redteam_panel(
 
 def redteam_status_text() -> str:
     provs = load_providers()
-    lines = [f"Orion Red-Team v3 — {len(provs)} accessible providers: {', '.join(sorted(provs.keys())) or 'none'}"]
+    lines = [f"McCarthy V15 Red-Team — {len(provs)} accessible providers: {', '.join(sorted(provs.keys())) or 'none'}"]
     lines.append(
         f"Config: max_hops={MAX_HOPS_PER_SLOT}, per_attempt_timeout={int(PER_ATTEMPT_TIMEOUT)}s, deadline={int(OVERALL_DEADLINE)}s, max_tokens={DEFAULT_MAX_TOKENS}"
     )
@@ -719,7 +719,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "orion-redteam", "version": "3.0.0"},
+                "serverInfo": {"name": "orion-redteam", "version": "15.0.0"},
             },
         }
     if method in ("notifications/initialized", "notifications/cancelled") or mid is None:
