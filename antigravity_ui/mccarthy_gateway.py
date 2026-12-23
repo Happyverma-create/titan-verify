@@ -191,7 +191,8 @@ def _forward_cli_oauth(pid, model, messages, tools, tier, payload):
             ]
             if img_path:
                 cmd.extend(["-i", img_path])
-            p = subprocess.run(cmd, input=prompt_txt, capture_output=True, text=True, timeout=timeout_val, cwd=tempfile.gettempdir())
+            _cf = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
+            p = subprocess.run(cmd, input=prompt_txt, capture_output=True, text=True, timeout=timeout_val, cwd=tempfile.gettempdir(), creationflags=_cf)
             raw_txt = Path(out_path).read_text(encoding="utf-8", errors="ignore").strip() if os.path.isfile(out_path) else ""
             if not raw_txt:
                 raw_txt = (p.stdout or "").strip()
@@ -200,7 +201,8 @@ def _forward_cli_oauth(pid, model, messages, tools, tier, payload):
         elif pid == "gemini_plan_cli":
             cmd = [cbin, "-m", model, "--output-format", "text"]
             full_prompt = (f"[Image attached at {img_path}]\n" + prompt_txt) if img_path else prompt_txt
-            p = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout_val, cwd=tempfile.gettempdir())
+            _cf = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
+            p = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout_val, cwd=tempfile.gettempdir(), creationflags=_cf)
             raw_txt = (p.stdout or "").strip()
             if p.returncode != 0 and not raw_txt:
                 raise OSError(f"Gemini CLI error: {(p.stderr or p.stdout or '')[:180]}")

@@ -900,12 +900,34 @@ def mask_key(k: str) -> str:
 
 
 
+_SUBSCRIPTION_PLANS = (
+    {
+        "id": "chatgpt_codex",
+        "name": "ChatGPT Plan (Codex OAuth)",
+        "pkg": "@openai/codex",
+        "bin": "codex",
+        "login_cmd": "codex login",
+        "env": "CODEX_OAUTH_MODE",
+        "base": "cli://codex",
+    },
+    {
+        "id": "gemini_plan_cli",
+        "name": "Gemini Plan (Gemini CLI OAuth)",
+        "pkg": "@google/gemini-cli",
+        "bin": "gemini",
+        "login_cmd": "gemini",
+        "env": "GEMINI_CLI_OAUTH_MODE",
+        "base": "cli://gemini",
+    },
+)
+
+
 def _cli_oauth_default_models(pid: str) -> list:
     models = []
     if pid == "chatgpt_codex":
         cfg = HOME / ".codex" / "config.toml"
         if cfg.is_file():
-            m = re.search(r'^\s*model\s*=\s*["\x27]([^"\x27]+)["\x27]', cfg.read_text(encoding="utf-8", errors="ignore"), re.M)
+            m = re.search(r'^\s*model\s*=\s*["\']([^"\']+)["\']', cfg.read_text(encoding="utf-8", errors="ignore"), re.M)
             if m:
                 models.append(m.group(1).strip())
         for d in ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"):
@@ -925,6 +947,126 @@ def _cli_oauth_default_models(pid: str) -> list:
             if d not in models:
                 models.append(d)
     return models
+
+
+def get_plans_status() -> dict:
+    try:
+        import mccarthy_gateway as _mgw
+    except ImportError:
+        from antigravity_ui import mccarthy_gateway as _mgw
+    store = read_providers_store(include_env=True)
+    is_win = os.name == "nt"
+    is_mac = sys.platform == "darwin"
+    os_label = "Windows PowerShell" if is_win else ("macOS Terminal" if is_mac else "Linux Terminal")
+    npm_ok = bool(shutil.which("npm") or (is_win and shutil.which("npm.cmd")))
+    out = []
+    for sp in _SUBSCRIPTION_PLANS:
+        pid = sp["id"]
+        ready, cbin, detail = _mgw.probe_cli_oauth(pid)
+        ent = store.get(pid) if isinstance(store.get(pid), dict) else {}
+        enabled = bool(ent and ent.get("enabled", True) and ent.get("verified", False))
+        cli_installed = bool(cbin)
+        if cli_installed:
+            setup_cmd = sp["login_cmd"]
+        elif is_win:
+            setup_cmd = f"npm install -g {sp['pkg']}; {sp['login_cmd']}"
+        else:
+            setup_cmd = f"npm install -g {sp['pkg']} && {sp['login_cmd']}"
+        out.append({
+            "id": pid,
+            "name": sp["name"],
+            "ready": bool(ready),
+            "enabled": enabled,
+            "cli_installed": cli_installed,
+            "npm_installed": npm_ok,
+            "detail": detail,
+            "setup_cmd": setup_cmd,
+            "models": ent.get("models") or _cli_oauth_default_models(pid),
+        })
+    return {"ok": True, "os_label": os_label, "is_windows": is_win, "plans": out}
+
+
+def launch_plan_login(pid: str) -> dict:
+    sp = next((x for x in _SUBSCRIPTION_PLANS if x["id"] == pid), None)
+    if not sp:
+        return {"ok": False, "message": "Unknown subscription plan."}
+    try:
+        import mccarthy_gateway as _mgw
+    except ImportError:
+        from antigravity_ui import mccarthy_gateway as _mgw
+    _ready, cbin, _detail = _mgw.probe_cli_oauth(pid)
+    is_win = os.name == "nt"
+    if cbin:
+        cmd_str = sp["login_cmd"]
+    else:
+        npm_bin = shutil.which("npm") or (shutil.which("npm.cmd") if is_win else None)
+        if not npm_bin:
+            return {
+                "ok": False,
+                "message": f"Node.js / npm is required first ([https://nodejs.org](https://nodejs.org)). After installing Node.js, run: npm install -g {sp['pkg']} && {sp['login_cmd']}",
+            }
+        cmd_str = f"npm install -g {sp['pkg']}; {sp['login_cmd']}" if is_win else f"npm install -g {sp['pkg']} && {sp['login_cmd']}"
+    try:
+        if is_win:
+            ps_script = f"Write-Host 'McCarthy V15 — {sp['name']} Sign-In' -ForegroundColor Cyan; {cmd_str}; Write-Host ''; Write-Host 'Sign-in finished! Return to McCarthy Studio and click Verify & Enable.' -ForegroundColor Green; Pause"
+            subprocess.Popen(
+                ["powershell.exe", "-NoProfile", "-NoExit", "-Command", ps_script],
+                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010),
+            )
+            return {"ok": True, "message": f"Opened PowerShell window for {sp['name']}. Complete browser sign-in, then click 'Verify & Enable'."}
+        if sys.platform == "darwin":
+            osa = f'tell application "Terminal" to do script "{cmd_str}"'
+            subprocess.Popen(["osascript", "-e", osa])
+            return {"ok": True, "message": f"Opened macOS Terminal for {sp['name']}. Complete login, then click 'Verify & Enable'."}
+        for term, args in (
+            ("konsole", ["--hold", "-e", "bash", "-lc", f"{cmd_str}; echo; echo 'Done! Return to McCarthy Studio and click Verify & Enable.'"]),
+            ("gnome-terminal", ["--", "bash", "-lc", f"{cmd_str}; echo; read -p 'Done! Press Enter to close...' _"]),
+            ("xfce4-terminal", ["--hold", "-e", f"bash -lc '{cmd_str}'"]),
+            ("x-terminal-emulator", ["-e", "bash", "-lc", f"{cmd_str}; read -p 'Press Enter...' _"]),
+            ("xterm", ["-hold", "-e", "bash", "-lc", cmd_str]),
+        ):
+            tbin = shutil.which(term)
+            if tbin:
+                subprocess.Popen([tbin, *args], start_new_session=True)
+                return {"ok": True, "message": f"Opened {term} for {sp['name']}. Complete browser login, then click 'Verify & Enable'."}
+        return {"ok": False, "message": f"No desktop terminal found. Run manually: {cmd_str}"}
+    except Exception as exc:
+        return {"ok": False, "message": f"Could not open terminal ({exc}). Run manually: {cmd_str}"}
+
+
+def connect_subscription_plan(pid: str) -> dict:
+    sp = next((x for x in _SUBSCRIPTION_PLANS if x["id"] == pid), None)
+    if not sp:
+        return {"ok": False, "message": "Unknown subscription plan."}
+    check = test_provider_connection(pid, "", sp["base"])
+    if not check.get("ok"):
+        return {"ok": False, "message": check.get("message") or "Sign-in not detected yet. Complete login first."}
+    store = read_providers_store(include_env=False)
+    models = _cli_oauth_default_models(pid)
+    store[pid] = {
+        "api_key": "",
+        "base_url": sp["base"],
+        "env": sp["env"],
+        "enabled": True,
+        "verified": True,
+        "verify_msg": check.get("message", "OAuth verified"),
+        "models": models,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    write_providers_store(store)
+    write_mode_models(auto_pick_models(read_providers_store(include_env=True)))
+    return {"ok": True, "message": f"Connected {sp['name']} ({len(models)} models synced to Studio & Cathy Rankings)."}
+
+
+def disconnect_subscription_plan(pid: str) -> dict:
+    sp = next((x for x in _SUBSCRIPTION_PLANS if x["id"] == pid), None)
+    if not sp:
+        return {"ok": False, "message": "Unknown subscription plan."}
+    store = read_providers_store(include_env=False)
+    store.pop(pid, None)
+    write_providers_store(store)
+    write_mode_models(auto_pick_models(read_providers_store(include_env=True)))
+    return {"ok": True, "message": f"Disabled {sp['name']} in Studio (your local CLI sign-in is untouched)."}
 
 
 def test_provider_connection(pid: str, key: str, base_url: str) -> dict:
@@ -1383,6 +1525,19 @@ a{color:var(--accent2);text-decoration:none}
   </div>
 
   <section id="sec-providers" class="section active">
+    <div id="planOAuthPanel" style="margin-bottom:16px;padding:14px 16px;border-radius:12px;border:1px solid rgba(34,211,238,.28);background:rgba(34,211,238,.05)">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">
+        <div>
+          <strong style="font-size:14px">Connect Subscription Plans (ChatGPT Plus/Pro &amp; Gemini Plan — No API Key Required)</strong>
+          <div style="font-size:12px;opacity:.75;margin-top:2px">Use your existing ChatGPT or Google Gemini account via official local OAuth CLI on Windows, Linux, or macOS. Credentials stay local on your machine.</div>
+        </div>
+        <button type="button" class="btn" style="padding:5px 10px;font-size:12px" onclick="refreshPlansUI()">↻ Recheck Plans</button>
+      </div>
+      <div id="planCardsGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:10px">
+        <div style="opacity:.7;font-size:12.5px">Checking local OAuth CLI plans…</div>
+      </div>
+      <div id="planActionMsg" style="font-size:12px;margin-top:8px;min-height:16px;opacity:.9"></div>
+    </div>
     <div class="controls">
       <select id="providerSelect" style="min-width:250px"><option value="">-- Quick Select Provider --</option></select>
       <input id="searchBox" class="search" type="text" placeholder="Search 70+ providers...">
@@ -1877,9 +2032,70 @@ async function api(path, opts) {
   return await res.json();
 }
 
+async function refreshPlansUI(){
+  const grid = document.getElementById("planCardsGrid");
+  if (!grid) return;
+  try {
+    const res = await fetch("/api/plans/status", {cache:"no-store"});
+    if (!res.ok) return;
+    const data = await res.json();
+    const plans = Array.isArray(data.plans) ? data.plans : [];
+    const esc = v => String(v ?? "").split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;").split('"').join("&quot;");
+    grid.innerHTML = plans.map(pl => {
+      const badgeColor = pl.enabled && pl.ready
+        ? "border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.14);color:#86efac"
+        : (pl.ready
+          ? "border-color:rgba(34,211,238,.45);background:rgba(34,211,238,.14);color:#67e8f9"
+          : "border-color:rgba(251,191,36,.40);background:rgba(251,191,36,.12);color:#fde68a");
+      const badgeText = pl.enabled && pl.ready
+        ? "● Connected & Active"
+        : (pl.ready ? "● Signed In — Click Enable" : (pl.cli_installed ? "○ Sign-In Needed" : "○ CLI Not Installed"));
+      const primaryBtn = pl.enabled && pl.ready
+        ? '<button type="button" class="btn" style="padding:5px 10px;font-size:12px" onclick="planAction(\'disconnect\',\'' + esc(pl.id) + '\')">Disable Plan</button>'
+        : (pl.ready
+          ? '<button type="button" class="btn primary" style="padding:5px 10px;font-size:12px" onclick="planAction(\'connect\',\'' + esc(pl.id) + '\')">Enable &amp; Sync Models</button>'
+          : '<button type="button" class="btn primary" style="padding:5px 10px;font-size:12px" onclick="planAction(\'login\',\'' + esc(pl.id) + '\')">' + (pl.cli_installed ? 'Sign In (Browser OAuth)' : 'Install &amp; Sign In') + '</button>');
+      const recheckBtn = !pl.ready
+        ? '<button type="button" class="btn" style="padding:5px 10px;font-size:12px" onclick="planAction(\'connect\',\'' + esc(pl.id) + '\')">Verify &amp; Enable</button>'
+        : '<button type="button" class="btn" style="padding:5px 10px;font-size:12px" onclick="planAction(\'login\',\'' + esc(pl.id) + '\')">Re-Sign In</button>';
+      const modelsTxt = (pl.models && pl.models.length) ? ("Models: " + pl.models.join(", ")) : "";
+      const cmdHint = !pl.ready ? ('<div style="margin-top:6px;font-size:11px;opacity:.75">Manual (' + esc(data.os_label || "Terminal") + '): <code style="user-select:all">' + esc(pl.setup_cmd) + '</code></div>') : "";
+      return '<div style="padding:11px 13px;border-radius:10px;border:1px solid rgba(148,163,184,.22);background:rgba(128,128,128,.06)">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px">' +
+          '<strong style="font-size:13.5px">' + esc(pl.name) + '</strong>' +
+          '<span style="padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid;' + badgeColor + '">' + badgeText + '</span>' +
+        '</div>' +
+        '<div style="font-size:12px;opacity:.78;margin-bottom:6px">' + esc(pl.detail) + '</div>' +
+        (modelsTxt ? '<div style="font-size:11.5px;opacity:.72;margin-bottom:8px">' + esc(modelsTxt) + '</div>' : '') +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px">' + primaryBtn + recheckBtn + '</div>' +
+        cmdHint +
+      '</div>';
+    }).join("");
+  } catch (_e) {}
+}
+
+async function planAction(action, pid){
+  const msgEl = document.getElementById("planActionMsg");
+  if (msgEl) msgEl.textContent = action === "login" ? "Opening sign-in window…" : "Updating plan…";
+  try {
+    const res = await fetch("/api/plans/" + action, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({id: pid})
+    });
+    const out = await res.json();
+    if (msgEl) msgEl.textContent = out.message || (out.ok ? "Done." : "Failed.");
+    await refreshPlansUI();
+    if (typeof loadState === "function") await loadState();
+    if (typeof refreshCathy === "function") await refreshCathy();
+  } catch (e) {
+    if (msgEl) msgEl.textContent = "Error: " + String(e);
+  }
+}
 async function loadState() {
   STATE = await api("/api/state");
   renderHeader();
+  if (typeof refreshPlansUI === 'function') refreshPlansUI();
   if (typeof renderCathyUI === 'function') renderCathyUI(CATHY_LAST_LIVE);
   renderCategories();
   renderProviderDropdown();
@@ -2423,6 +2639,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 return self._json(200, {"models": _rows, "catalog_size": len(_cat)})
             except Exception:
                 return self._json(200, {"models": [], "catalog_size": 0})
+        if path == "/api/plans/status":
+            return self._json(200, get_plans_status())
         if path == "/api/cathy":
             return self._json(200,cathy.telemetry())
         if path == "/api/state":
@@ -2511,6 +2729,12 @@ class StudioHandler(BaseHTTPRequestHandler):
             write_mode_models(auto_pick_models(read_providers_store(include_env=True)))
             return self._json(200, {"ok": True, "message": f"Added custom provider '{name}' ({len(models)} model(s) discovered) & re-ranked Best-10 pool."})
 
+        if path == "/api/plans/login":
+            return self._json(200, launch_plan_login(str(body.get("id", "")).strip()))
+        if path == "/api/plans/connect":
+            return self._json(200, connect_subscription_plan(str(body.get("id", "")).strip()))
+        if path == "/api/plans/disconnect":
+            return self._json(200, disconnect_subscription_plan(str(body.get("id", "")).strip()))
         if path == "/api/provider/save":
             pid = str(body.get("id", "")).strip()
             meta = PROVIDER_MAP.get(pid)
