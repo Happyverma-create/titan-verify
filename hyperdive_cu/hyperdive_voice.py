@@ -93,11 +93,11 @@ def merge_transcript(existing: str, chunk: str, max_chars: int = 240) -> str:
 
 def is_self_echo(heard: str, last_ai: str, elapsed_s: float) -> bool:
     """Detect when the microphone picked up the AI's own speaker output right after it spoke."""
-    if elapsed_s > 5.4:
+    if elapsed_s > 2.4:
         return False
     h_words = [w for w in re.findall(r"[a-z0-9'\u0900-\u097F]+", str(heard or "").casefold()) if len(w) > 1]
     a_words = set(re.findall(r"[a-z0-9'\u0900-\u097F]+", str(last_ai or "").casefold()))
-    if len(h_words) < 3 or len(a_words) < 3:
+    if len(h_words) < 4 or len(a_words) < 4:
         return False
     hits = sum(1 for w in h_words if w in a_words)
     return (hits / len(h_words)) >= 0.68
@@ -193,7 +193,7 @@ class SpeakerLoopbackTracker:
                     break
                 r = _pcm16_rms(data)
                 now = time.perf_counter()
-                if r >= self.peak_recent or (now - self._peak_ts) > 0.40:
+                if r >= self.peak_recent or (now - self._peak_ts) > 0.22:
                     self.peak_recent = r
                     self._peak_ts = now
         except Exception:

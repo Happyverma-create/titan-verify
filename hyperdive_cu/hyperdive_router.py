@@ -110,6 +110,7 @@ class SmartModelRouter:
         self.turn = threading.local()
         self._lock = threading.Lock()
         self._cooldown_until: Dict[str, float] = {}
+        self._max_cooldown_s: float = 45.0
         self._gemini_client = None
         self._http = httpx.Client(timeout=15.0, limits=httpx.Limits(max_connections=10, max_keepalive_connections=6)) if httpx else None
         self.last_model_used: str = ""
