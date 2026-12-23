@@ -136,7 +136,7 @@ The weights below are in **G / T / A / D / V / R / B** order. Each numbered Stud
 
 | Mode | Starting effort | Weights | Primary | Fallback 1 | Fallback 2 | Rescue or stop |
 |---|---|---|---|---|---|---|
-| Voice Live | Minimal | 0/30/0/20/35/0/15 | Gemini Live SDK | Reconnect after a transient error | Text HUD | Local intents |
+| Voice Live | Minimal | 0/30/0/20/35/0/15 | Gemini Live SDK | Opt-in OpenAI Live or Realtime | Opt-in Groq STT, Cerebras text, local TTS | Text HUD or local intents |
 | Hyper, Default, Def | Local then minimal | 30/40/0/15/0/0/15 | Accessibility or fast vision | Other fast vision | Multimodal JSON | Fourth eligible route or local OCR |
 | Pure30Hz | Minimal | 45/30/15/0/0/0/10 | Native crop and vision | Independent vision | Alternative vision | Hover check or stop |
 | Balanced | Low | 35/20/25/20/0/0/0 | Adaptive vision | Second vision family | Hosted vision | Remaining route |
@@ -150,7 +150,23 @@ The weights below are in **G / T / A / D / V / R / B** order. Each numbered Stud
 
 **Thinking ladder.** A clear local match uses `NONE` and no model tokens. Simple turns begin at `MINIMAL`. Compound anchors and jitter can move to `LOW`. Ambiguity, a failed tool or a three-step task can reach `MEDIUM`. Repeated failures or long plans move to `HIGH`. `MAX` requests independent agreement on critical vision fields. The gateway requires a second provider for this check. A mismatch over 12 ruler units or contradictory outcome flags fails the pair. A provider can implement fewer effort levels. The gateway only sends explicit effort fields to compatible APIs.
 
-Cooldowns are per provider and model. Live DNS failures and timeouts use 4 seconds, 503 responses use 6 seconds, rate limiting uses 65 seconds, and invalid models or access errors use 300 seconds. The historical pytest contract uses 30 seconds for transient failures. Provider errors are removed from the public ranking feed. Voice Live uses a separate native SDK path and reads the existing verified key in process. The Studio chat endpoint never returns a key. Other real-time voice protocols and automatic speech transcription and synthesis failover are not enabled in this build.
+Cooldowns are per provider and model. Live DNS failures and timeouts use 4 seconds, 503 responses use 6 seconds, rate limiting uses 65 seconds, and invalid models or access errors use 300 seconds. The historical pytest contract uses 30 seconds for transient failures. Provider errors are removed from the public ranking feed. Voice Live uses a separate native SDK path and reads the existing verified key in process. The Studio chat endpoint never returns a key. Backup speech services are off by default.
+
+### Optional voice backup
+
+The normal microphone route remains Gemini Live. You can explicitly enable speech-only backup using models already available on your verified accounts. OpenAI Live or Realtime receives audio after the primary fails or has no key. If you also enable the turn-based alternative, Groq receives a short in-memory WAV utterance and a verified Cerebras text model receives the transcript via Studio. Playback uses Windows speech synthesis or local `espeak-ng` on Linux. Without a local speech engine you can read the HUD reply. The backup sessions have no desktop tools or screen feed. Return to the ordinary HUD for desktop commands.
+
+1. Verify your chosen providers in Studio. Use their standard API base URLs. Both the speech and text services can incur charges.
+2. In the terminal that starts HyperDive, set only the backup variables you want. Replace each example value with a model ID from your own account. No new account or model is added. Use `export NAME="value"` on Linux.
+3. To turn the backups off, close the terminal and launch normally, or remove the variables. Stop a voice session if the HUD shows an unexpected provider.
+
+```powershell
+$env:HYPERDIVE_OPENAI_LIVE_MODEL = "<your existing gpt-live or gpt-realtime ID>"
+$env:HYPERDIVE_GROQ_STT_MODEL = "<your existing Whisper ID>"
+.\scripts\hyperdive_win.bat
+```
+
+The backup protocols have simulated audio tests. See the [OpenAI WebSocket guide](https://developers.openai.com/api/docs/guides/realtime-websocket) and [Groq speech documentation](https://console.groq.com/docs/speech-to-text) for service-specific requirements.
 
 ## Telemetry and privacy
 

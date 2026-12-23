@@ -8,3 +8,4 @@ rapidocr-onnxruntime>=1.3
 PyAudioWPatch>=0.2.12.6
 uiautomation>=2.0.20
 dxcam>=0.0.5
+websockets>=14

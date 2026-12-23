@@ -567,11 +567,7 @@ class SkydiveVoiceSession:
         from mccarthy_provider_bridge import live_key
         from mccarthy_cathy_ranker import CATHY
         api_key = live_key()
-        if not api_key:
-            CATHY.local("voice")
-            self.emit("error", message="Enable a verified Gemini key for Voice Live or use the text HUD.")
-            return
-
+        from mccarthy_voice import fallback
         audio_info = detect_audio_backends()
         if not audio_info["available"]:
             self.emit("error", message="No audio backend found.")
@@ -583,6 +579,12 @@ class SkydiveVoiceSession:
             for cmd in self._pending_text:
                 self._cmd_queue.put_nowait(cmd)
             self._pending_text.clear()
+        if not api_key:
+            if not await fallback(self, audio_info):
+                CATHY.local("voice")
+                self.emit("error", message="Enable a verified voice provider or use the text HUD.")
+            return
+        use_backup = False
         user_goal = ""
         local_result = None
         last_ai_text = ""
@@ -642,6 +644,8 @@ class SkydiveVoiceSession:
                         await _safe_send("realtime", force=True, video=types.Blob(data=post_fr.jpeg_bytes, mime_type="image/jpeg"))
                     except Exception:
                         pass
+                voice_ok = bool(res.get("ok") and res.get("reached_required", True))
+                CATHY.observe("google_gemini", self.model, ok=None, tool=100*int(voice_ok))
                 if res.get("ok"):
                     done_s = ", ".join(res.get("executed") or [str(res.get("command") or res.get("title") or res.get("launched") or res.get("opened_url") or res.get("resized") or res.get("media") or res.get("summary") or "ok")])[:115]
                     print(f"[EXEC_OK] {fn} -> {done_s} ({res.get('total_ms', 0)}ms)", file=sys.stderr, flush=True)
@@ -1032,7 +1036,7 @@ class SkydiveVoiceSession:
                                         else:
                                             caps["compression"] = False
                                     self.emit("state", state="connecting", detail="Reconnecting...")
-                                    self.emit("action", text=f"Reconnecting ({es[:45]})...")
+                                    self.emit("action", text="Voice connection interrupted. Reconnecting...")
                             finally:
                                 conn_dead.set()
 
@@ -1055,8 +1059,7 @@ class SkydiveVoiceSession:
                     CATHY.observe(*live_pair, ok=False)
                     print(f"[CONNECT_ERR] {type(exc).__name__}", file=sys.stderr, flush=True)
                     if attempt >= 4:
-                        CATHY.local("voice")
-                        self.emit("error", message="Voice unavailable. Check your key and audio device or switch to text.")
+                        use_backup = True
                         break
                     if "1007" in es and (caps.get("fast_vad") or caps.get("compression")):
                         if caps.get("fast_vad"):
@@ -1067,7 +1070,8 @@ class SkydiveVoiceSession:
                 if not self._stop_flag.is_set():
                     await asyncio.sleep(0.25)
         finally:
-            self._stop_flag.set()
+            if not use_backup:
+                self._stop_flag.set()
             self._cancel_evt.set()
             try:
                 if hasattr(client, "aio") and hasattr(client.aio, "aclose"):
@@ -1079,3 +1083,8 @@ class SkydiveVoiceSession:
             LIVE_WATCHER.set_ai_enabled(False)
             player.stop()
             screen.stop_background_capture()
+        if use_backup and not self._stop_flag.is_set():
+            if not await fallback(self, audio_info):
+                CATHY.local("voice")
+                self.emit("error", message="Voice unavailable. Check your provider or switch to text.")
+            self._stop_flag.set()
