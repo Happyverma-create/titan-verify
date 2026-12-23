@@ -1582,17 +1582,17 @@ a{color:var(--accent2);text-decoration:none}
 </div>
 <script>
 const CATHY_MODES = [
-  {id:"hyper_default", label:"⚡ Hyper · Default", effort:"NONE → MINIMAL", w:[30,40,0,15,0,0,15], p:"Accessibility / Fast Vision", f1:"Other Fast Vision", f2:"Multimodal JSON", r:"Local OCR"},
-  {id:"pure30hz", label:"✨ Pure30Hz", effort:"MINIMAL", w:[45,30,15,0,0,0,10], p:"Native 420×320 Crop Vision", f1:"Independent Vision", f2:"Alternative Vision", r:"Hover-Lock / Stop"},
-  {id:"voice_live", label:"🎙 Voice Live", effort:"MINIMAL", w:[0,30,0,20,35,0,15], p:"Gemini Live SDK", f1:"Opt-in OpenAI Realtime", f2:"Opt-in Groq STT + Cerebras", r:"Text HUD / Local"},
-  {id:"balanced", label:"⚖️ Balanced", effort:"LOW", w:[35,20,25,20,0,0,0], p:"Adaptive Vision", f1:"Second Vision Family", f2:"Hosted Vision", r:"Remaining Route"},
-  {id:"precision", label:"🎯 Precision", effort:"LOW → MEDIUM", w:[50,0,25,20,0,5,0], p:"Grounding + Pass-2 Zoom", f1:"Second Vision Family", f2:"Independent Check", r:"Stop on Unresolved"},
-  {id:"cdp", label:"🔌 CDP Mode", effort:"NONE → MINIMAL", w:[0,35,25,40,0,0,0], p:"Local DOM (15–45 ms)", f1:"Fast Selector Help", f2:"Alternative Vision", r:"Visible Controls"},
-  {id:"brain_auto", label:"🧠 Brain Auto", effort:"LOW → HIGH", w:[20,0,35,30,0,15,0], p:"Adaptive Tool Model", f1:"Tool Planner", f2:"Hosted Reasoner", r:"Remaining Route"},
-  {id:"brain_fast", label:"🚀 Brain Fast", effort:"MINIMAL", w:[30,40,0,15,0,0,15], p:"Fast Tools", f1:"Alternative Tools", f2:"Low-Latency Tools", r:"Local Steps"},
-  {id:"brain_deep", label:"🔬 Brain Deep", effort:"HIGH → MAX", w:[0,0,45,35,0,20,0], p:"Coding Reasoner", f1:"Independent Reasoner", f2:"Hosted Tool Model", r:"Local Diagnostics"},
-  {id:"live_verify", label:"👁 LiveVerify", effort:"NONE → MINIMAL", w:[20,45,0,35,0,0,0], p:"30Hz Pixel / DOM Evidence", f1:"Vision JSON", f2:"Independent Vision", r:"Leave Unverified"},
-  {id:"low_bw", label:"📶 Low Bandwidth", effort:"MINIMAL", w:[20,35,0,0,0,10,35], p:"Local / Compact Vision", f1:"Lowest Measured RTT", f2:"Small-Payload Route", r:"Local OCR / DOM"}
+  {id:"hyper_default", label:"⚡ Hyper · Default", cap:"vision", effort:"NONE → MINIMAL", w:[30,40,0,15,0,0,15], p:"Accessibility / Fast Vision", f1:"Other Fast Vision", f2:"Multimodal JSON", r:"Local OCR"},
+  {id:"pure30hz", label:"✨ Pure30Hz", cap:"vision", effort:"MINIMAL", w:[45,30,15,0,0,0,10], p:"Native 420×320 Crop Vision", f1:"Independent Vision", f2:"Alternative Vision", r:"Hover-Lock / Stop"},
+  {id:"voice_live", label:"🎙 Voice Live", cap:"chat", effort:"MINIMAL", w:[0,30,0,20,35,0,15], p:"Gemini Live SDK", f1:"Opt-in OpenAI Realtime", f2:"Opt-in Groq STT + Cerebras", r:"Text HUD / Local"},
+  {id:"balanced", label:"⚖️ Balanced", cap:"vision", effort:"LOW", w:[35,20,25,20,0,0,0], p:"Adaptive Vision", f1:"Second Vision Family", f2:"Hosted Vision", r:"Remaining Route"},
+  {id:"precision", label:"🎯 Precision", cap:"vision", effort:"LOW → MEDIUM", w:[50,0,25,20,0,5,0], p:"Grounding + Pass-2 Zoom", f1:"Second Vision Family", f2:"Independent Check", r:"Stop on Unresolved"},
+  {id:"cdp", label:"🔌 CDP Mode", cap:"tools", effort:"NONE → MINIMAL", w:[0,35,25,40,0,0,0], p:"Local DOM (15–45 ms)", f1:"Fast Selector Help", f2:"Alternative Vision", r:"Visible Controls"},
+  {id:"brain_auto", label:"🧠 Brain Auto", cap:"tools", effort:"LOW → HIGH", w:[20,0,35,30,0,15,0], p:"Adaptive Tool Model", f1:"Tool Planner", f2:"Hosted Reasoner", r:"Remaining Route"},
+  {id:"brain_fast", label:"🚀 Brain Fast", cap:"tools", effort:"MINIMAL", w:[30,40,0,15,0,0,15], p:"Fast Tools", f1:"Alternative Tools", f2:"Low-Latency Tools", r:"Local Steps"},
+  {id:"brain_deep", label:"🔬 Brain Deep", cap:"tools", effort:"HIGH → MAX", w:[0,0,45,35,0,20,0], p:"Coding Reasoner", f1:"Independent Reasoner", f2:"Hosted Tool Model", r:"Local Diagnostics"},
+  {id:"live_verify", label:"👁 LiveVerify", cap:"vision", effort:"NONE → MINIMAL", w:[20,45,0,35,0,0,0], p:"30Hz Pixel / DOM Evidence", f1:"Vision JSON", f2:"Independent Vision", r:"Leave Unverified"},
+  {id:"low_bw", label:"📶 Low Bandwidth", cap:"vision", effort:"MINIMAL", w:[20,35,0,0,0,10,35], p:"Local / Compact Vision", f1:"Lowest Measured RTT", f2:"Small-Payload Route", r:"Local OCR / DOM"}
 ];
 const CATHY_LADDER = [
   {lvl:"NONE", desc:"Local Reflex: CDP, AT-SPI2/UIA, 30Hz OCR, HyperWrite (0 tokens)"},
@@ -1604,94 +1604,67 @@ const CATHY_LADDER = [
 ];
 let CATHY_SELECTED_MODE = "hyper_default";
 let CATHY_LAST_LIVE = null;
+let CATHY_CATALOG_MODELS = [];
 
 function _cathyEsc(v){
   return String(v ?? "").split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;").split('"').join("&quot;");
 }
 function _cathyFamily(provider, model){
   const s = (String(provider||"") + " " + String(model||"")).toLowerCase();
-  if (s.includes("gemini") || s.includes("google") || s.includes("helium")) return "google";
+  if (s.includes("gemini") || s.includes("google") || s.includes("helium") || s.includes("hydrogen")) return "google";
   if (s.includes("claude") || s.includes("anthropic")) return "anthropic";
   if (s.includes("gpt") || s.includes("openai") || s.includes("codex") || s.includes("astra") || s.includes("o1") || s.includes("o3") || s.includes("o4")) return "openai";
   if (s.includes("deepseek")) return "deepseek";
   if (s.includes("qwen")) return "qwen";
   if (s.includes("llama") || s.includes("meta")) return "meta";
-  if (s.includes("mistral") || s.includes("pixtral")) return "mistral";
+  if (s.includes("mistral") || s.includes("pixtral") || s.includes("magistral")) return "mistral";
+  if (s.includes("cohere") || s.includes("command-") || s.includes("aya")) return "cohere";
+  if (s.includes("nemotron") || s.includes("nvidia")) return "nvidia";
   if (s.includes("grok") || s.includes("xai")) return "xai";
   return String(provider||"other").toLowerCase();
 }
-function _cathyPriors(provider, model){
+function _cathyPriors(provider, model, caps){
   const s = (String(provider||"") + " " + String(model||"")).toLowerCase();
-  let g=74, t=72, a=74, d=76, v=35, r=80, b=72;
-  if (s.includes("live") || s.includes("realtime") || s.includes("audio")) { v=95; t=88; b=82; }
-  if (s.includes("flash-lite") || s.includes("mini") || s.includes("haiku") || s.includes("nano") || s.includes("8b")) { t=93; b=90; g=82; a=72; d=81; r=85; }
-  else if (s.includes("flash") || s.includes("sonnet") || s.includes("4o") || s.includes("v4") || s.includes("pixtral")) { g=89; t=84; a=84; d=87; b=80; r=84; }
-  if (s.includes("astra") || s.includes("opus") || s.includes("pro") || s.includes("helium") || s.includes("r1") || s.includes("thinking") || s.includes("o3")) { a=95; d=92; g=90; t=62; r=82; }
-  if (s.includes("groq") || s.includes("cerebras") || s.includes("sambanova") || s.includes("fireworks")) { t=Math.min(98, t+12); b=Math.min(95, b+8); }
-  if (s.includes("gemini")) { v=Math.max(v, 78); g=Math.max(g, 85); }
+  const cset = new Set(Array.isArray(caps) ? caps : []);
+  let g = cset.has("vision") ? 76 : 25;
+  let t = 72, a = 74, d = cset.has("tools") ? 78 : 55, v = 35, r = 80, b = 72;
+  if (s.includes("live") || s.includes("realtime") || s.includes("audio") || s.includes("omni")) { v = 94; t = Math.max(t, 86); b = Math.max(b, 82); }
+  if (s.includes("flash-lite") || s.includes("mini") || s.includes("haiku") || s.includes("nano") || s.includes("8b") || s.includes("small")) {
+    t = 93; b = 90; if (cset.has("vision")) g = 84; a = 74; d = Math.max(d, 82); r = 86;
+  } else if (s.includes("flash") || s.includes("sonnet") || s.includes("4o") || s.includes("v4") || s.includes("pixtral") || s.includes("scout") || s.includes("maverick")) {
+    if (cset.has("vision")) g = 89; t = 85; a = 84; d = Math.max(d, 87); b = 81; r = 85;
+  }
+  if (s.includes("astra") || s.includes("opus") || s.includes("pro") || s.includes("helium") || s.includes("hydrogen") || s.includes("r1") || s.includes("reasoning") || s.includes("thinking") || s.includes("o3") || s.includes("magistral")) {
+    a = 95; d = Math.max(d, 92); if (cset.has("vision")) g = Math.max(g, 90); t = Math.min(t, 66); r = 83;
+  }
+  if (s.includes("groq") || s.includes("cerebras") || s.includes("sambanova") || s.includes("fireworks")) { t = Math.min(98, t + 12); b = Math.min(95, b + 8); }
+  if (s.includes("google_gemini") || s.includes("gemini")) { v = Math.max(v, 82); if (cset.has("vision")) g = Math.max(g, 87); }
+  if (s.includes("cohere") && s.includes("vision")) { g = Math.max(g, 83); d = Math.max(d, 80); }
+  if (s.includes("free")) { r = Math.max(60, r - 8); }
   return [g, t, a, d, v, r, b];
 }
-function _cathyCollectStudioModels(){
-  const out = [];
-  const seen = new Set();
-  const add = (pid, mid) => {
-    if (!pid || !mid) return;
-    const ml = String(mid).toLowerCase();
-    if (ml.includes("embed") || ml.includes("whisper") || ml.includes("tts") || ml.includes("dall-e") || ml.includes("imagen") || ml.includes("veo")) return;
-    const key = pid + "::" + mid;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({provider: String(pid), model: String(mid)});
-  };
-  if (typeof STATE !== "undefined" && STATE && STATE.providers) {
-    const list = Array.isArray(STATE.providers) ? STATE.providers : Object.entries(STATE.providers).map(([k,v]) => Object.assign({id:k}, v||{}));
-    for (const p of list) {
-      const pid = p.id || p.provider_id || p.name;
-      const active = Boolean(p.configured || p.has_key || p.verified || p.enabled || p.env_locked || p.status === "ok" || p.status === "verified");
-      if (!active) continue;
-      const models = p.discovered_models || p.models || p.available_models || p.default_models || [];
-      if (Array.isArray(models) && models.length) {
-        for (const m of models.slice(0, 8)) {
-          const mid = typeof m === "string" ? m : (m && (m.id || m.name || m.model));
-          add(pid, mid);
-        }
-      } else if (p.default_model) {
-        add(pid, p.default_model);
-      }
-    }
-  }
-  if (typeof STATE !== "undefined" && STATE && STATE.mode_models && typeof STATE.mode_models === "object") {
-    for (const cfg of Object.values(STATE.mode_models)) {
-      if (!cfg || typeof cfg !== "object") continue;
-      const lists = [cfg.primary, cfg.active, cfg.critics, cfg.reserves, cfg.models];
-      for (const item of lists) {
-        if (!item) continue;
-        const arr = Array.isArray(item) ? item : [item];
-        for (const e of arr) {
-          if (typeof e === "string" && e.includes(":")) { const parts = e.split(":"); add(parts[0], parts.slice(1).join(":")); }
-          else if (e && typeof e === "object" && e.provider && e.model) add(e.provider, e.model);
-        }
-      }
-    }
-  }
-  return out;
-}
 function _cathyScoreStudioPool(modeObj){
-  const pool = _cathyCollectStudioModels();
+  const reqCap = modeObj.cap || "chat";
+  const pool = (CATHY_CATALOG_MODELS || []).filter(item => {
+    const caps = Array.isArray(item.capabilities) ? item.capabilities : ["chat"];
+    return reqCap === "chat" ? caps.includes("chat") : caps.includes(reqCap);
+  });
   const scored = pool.map(item => {
-    const ax = _cathyPriors(item.provider, item.model);
+    const caps = Array.isArray(item.capabilities) ? item.capabilities : ["chat"];
+    const ax = _cathyPriors(item.provider, item.model, caps);
     let sum = 0;
     for (let i = 0; i < 7; i++) sum += modeObj.w[i] * ax[i];
     const score = Math.max(0, Math.min(100, sum / 100.0));
     return {
       provider: item.provider,
       model: item.model,
+      caps: caps,
       family: _cathyFamily(item.provider, item.model),
       axes: ax,
       score: score,
       p95_ms: null,
       slot: "",
-      status: "Studio Prior (0 samples)"
+      status: caps.join(" · ")
     };
   }).sort((a, b) => b.score - a.score);
 
@@ -1714,7 +1687,9 @@ function _cathyScoreStudioPool(modeObj){
       usedProv.add(row.provider);
     }
   }
-  return scored;
+  const assigned = scored.filter(r => r.slot);
+  const rest = scored.filter(r => !r.slot);
+  return assigned.concat(rest);
 }
 function renderCathyUI(liveData){
   const modeTabs = document.getElementById("cathyModeTabs");
@@ -1723,6 +1698,9 @@ function renderCathyUI(liveData){
   const rankBody = document.getElementById("cathyRankBody");
   const pill = document.getElementById("cathyStatusPill");
   if (!modeTabs || !rankBody) return;
+
+  const hasLive = Boolean(liveData && liveData.lane && Array.isArray(liveData.ranking));
+  const curMode = CATHY_MODES.find(m => m.id === CATHY_SELECTED_MODE) || CATHY_MODES[0];
 
   modeTabs.innerHTML = CATHY_MODES.map(m =>
     '<button type="button" class="cathy-mbtn' + (m.id === CATHY_SELECTED_MODE ? ' active' : '') + '" data-cmode="' + m.id + '">' + _cathyEsc(m.label) + '</button>'
@@ -1737,10 +1715,7 @@ function renderCathyUI(liveData){
     ).join("");
   }
 
-  const hasLive = Boolean(liveData && liveData.lane && Array.isArray(liveData.ranking));
-  const curMode = CATHY_MODES.find(m => m.id === CATHY_SELECTED_MODE) || CATHY_MODES[0];
   const activeEffort = hasLive ? String(liveData.thinking || curMode.effort).toUpperCase() : curMode.effort.split(" ")[0];
-
   if (ladderEl) {
     ladderEl.innerHTML = CATHY_LADDER.map(r =>
       '<div class="cathy-rung' + (activeEffort.includes(r.lvl) ? ' active' : '') + '"><b>' + r.lvl + '</b>' + _cathyEsc(r.desc) + '</div>'
@@ -1748,8 +1723,21 @@ function renderCathyUI(liveData){
   }
 
   const studioRows = _cathyScoreStudioPool(curMode);
-  const useLive = hasLive && (liveData.ranking.length > 0);
-  const rows = useLive ? liveData.ranking.map((x, idx) => ({
+  const liveMap = new Map();
+  if (hasLive) {
+    for (const x of (liveData.ranking || [])) {
+      liveMap.set(String(x.provider || "") + "::" + String(x.model || ""), x);
+    }
+  }
+  const rows = studioRows.length ? studioRows.map(row => {
+    const lv = liveMap.get(row.provider + "::" + row.model);
+    if (!lv) return row;
+    return Object.assign({}, row, {
+      score: Number(lv.score || row.score),
+      p95_ms: lv.p95_ms,
+      status: lv.cooldown_s ? ("Cooldown " + lv.cooldown_s + "s") : (lv.samples ? ("Live · " + lv.samples + " samples") : row.status)
+    });
+  }) : (hasLive ? (liveData.ranking || []).map((x, idx) => ({
     slot: x.slot || (idx === 0 ? "Primary" : (idx <= 2 ? ("Fallback " + idx) : "Candidate")),
     score: Number(x.score || 0),
     provider: x.provider || "—",
@@ -1757,11 +1745,16 @@ function renderCathyUI(liveData){
     axes: x.axes || null,
     p95_ms: x.p95_ms,
     status: x.cooldown_s ? ("Cooldown " + x.cooldown_s + "s") : (x.samples ? (x.samples + " samples") : "Live")
-  })) : studioRows;
+  })) : []);
+
+  const provCount = new Set(rows.map(r => r.provider)).size;
+  const totalCatalog = (CATHY_CATALOG_MODELS || []).length;
 
   if (pill) {
     pill.className = "cathy-pill " + (hasLive ? "live" : "preview");
-    pill.textContent = hasLive ? ("● Live HyperDive (" + liveData.lane + ")") : "○ Studio Prior Preview (Open HyperDive for Live Telemetry)";
+    pill.textContent = hasLive
+      ? ("● Live HyperDive (" + liveData.lane + " · " + provCount + " providers)")
+      : ("● Studio Live Catalog (" + totalCatalog + " models · " + provCount + " providers)");
   }
 
   const laneEl = document.getElementById("cathyLaneVal");
@@ -1770,19 +1763,19 @@ function renderCathyUI(liveData){
   const poolEl = document.getElementById("cathyPoolVal");
   const noteEl = document.getElementById("cathySourceNote");
 
-  if (laneEl) laneEl.textContent = hasLive ? (liveData.lane + " · " + (liveData.thinking || "MINIMAL")) : (curMode.label + " · " + curMode.effort);
+  if (laneEl) laneEl.textContent = curMode.label + " · " + (hasLive ? (liveData.thinking || curMode.effort) : curMode.effort);
   if (primEl) {
     const pRow = rows[0];
-    primEl.textContent = hasLive ? ((liveData.provider || "—") + " / " + (liveData.model || "—")) : (pRow ? (pRow.provider + " / " + pRow.model) : "No enabled provider keys yet");
+    primEl.textContent = pRow ? (pRow.provider + " / " + pRow.model) : "No enabled models for this lane";
   }
   if (wEl) wEl.textContent = curMode.w.join(" / ");
-  if (poolEl) poolEl.textContent = String(rows.length) + (hasLive ? " live ranked" : " from Studio keys");
-  if (noteEl) noteEl.textContent = hasLive ? "Source: Live HyperDive 127.0.0.1:8765/api/cathy" : "Source: Studio verified providers (cold-start CAS priors until HyperDive runs)";
+  if (poolEl) poolEl.textContent = rows.length + " eligible (" + provCount + " providers · " + totalCatalog + " total)";
+  if (noteEl) noteEl.textContent = "Showing top " + Math.min(rows.length, 30) + " of " + rows.length + " " + (curMode.cap || "chat") + "-capable models from your configured Studio providers";
 
   if (!rows.length) {
-    rankBody.innerHTML = '<tr><td colspan="6" style="opacity:.75">No verified/enabled providers with discovered models yet. Open <b>1. Providers &amp; API Keys</b>, verify at least one provider, and click <b>↻ Refresh</b>.</td></tr>';
+    rankBody.innerHTML = '<tr><td colspan="6" style="opacity:.75">No verified/enabled providers with discovered models for this lane yet. Open <b>1. Providers &amp; API Keys</b>, verify providers, and click <b>↻ Refresh</b>.</td></tr>';
   } else {
-    rankBody.innerHTML = rows.slice(0, 14).map((row, idx) => {
+    rankBody.innerHTML = rows.slice(0, 30).map((row, idx) => {
       const cls = row.slot === "Primary" ? "p0" : (row.slot === "Fallback 1" ? "p1" : (row.slot === "Fallback 2" ? "p2" : ""));
       const pct = Math.max(0, Math.min(100, Number(row.score || 0)));
       const axTxt = Array.isArray(row.axes) ? row.axes.map(v => Math.round(v)).join("·") : (row.axes && typeof row.axes === "object" ? Object.values(row.axes).map(v => Math.round(Number(v)||0)).join("·") : "live");
@@ -1805,10 +1798,17 @@ function selectCathyMode(modeId){
 async function refreshCathy(){
   const box = document.getElementById("cathyBoard");
   try {
+    const catRes = await fetch("/api/cathy/catalog", {cache:"no-store"});
+    if (catRes.ok) {
+      const cat = await catRes.json();
+      if (cat && Array.isArray(cat.models)) CATHY_CATALOG_MODELS = cat.models;
+    }
+  } catch (_ce) {}
+  try {
     const s = await (await fetch("/api/cathy", {cache:"no-store"})).json();
     if (!s || !s.lane) {
       CATHY_LAST_LIVE = null;
-      if (box) box.textContent = "HyperDive telemetry (127.0.0.1:8765) not active yet — showing Studio CAS prior rankings above. Open HyperDive to stream live p95 latencies & failover history.";
+      if (box) box.textContent = "HyperDive live telemetry (127.0.0.1:8765) idle — displaying all " + CATHY_CATALOG_MODELS.length + " eligible models from your configured Studio providers above.";
       renderCathyUI(null);
       return;
     }
@@ -1827,6 +1827,7 @@ async function refreshCathy(){
 }
 refreshCathy();
 setInterval(refreshCathy, 4000);
+
 let STATE = null;
 let ACTIVE_CAT = "All";
 let SELECTED_PID = null;
@@ -2369,6 +2370,20 @@ class StudioHandler(BaseHTTPRequestHandler):
             return self._send(200, HTML_PAGE.encode("utf-8"), "text/html; charset=utf-8")
         if path == "/api/cathy/providers":
             return cathy.serve(self,sys.modules[__name__],False)
+        if path == "/api/cathy/catalog":
+            try:
+                try:
+                    import mccarthy_gateway as _mgw
+                except ImportError:
+                    from antigravity_ui import mccarthy_gateway as _mgw
+                _cat = get_all_providers()
+                _st = read_providers_store()
+                _hp = TITAN_DIR / "redteam_health.json"
+                _hl = json.loads(_hp.read_text()) if _hp.is_file() else {}
+                _rows = _mgw.inventory(_cat, _st, MEDIA_ONLY_PROVIDERS, _hl, _mgw.probe_local)
+                return self._json(200, {"models": _rows, "catalog_size": len(_cat)})
+            except Exception:
+                return self._json(200, {"models": [], "catalog_size": 0})
         if path == "/api/cathy":
             return self._json(200,cathy.telemetry())
         if path == "/api/state":
