@@ -1,25 +1,20 @@
 #!/usr/bin/env python3
 """McCarthy V15 — based on Cathy Architecture Web Setup Studio: 70+ providers, key manager, Top-10 model picker per mode, and 1-click installer."""
 import base64
-import contextlib
+import mccarthy_gateway as cathy
 import json
 import os
+import sys
 import re
 import shutil
 import stat
-import subprocess  # nosec B404
-import sys
+import subprocess
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
 from urllib.parse import urlparse
-
-from orion_commands import run as run_local_tool
-from orion_http import open_http
-import mccarthy_gateway as cathy
 
 HOST, PORT = "127.0.0.1", 50889
 HOME = Path.home()
@@ -121,7 +116,7 @@ PROVIDER_MAP = {p["id"]: p for p in PROVIDERS}
 CUSTOM_PROVIDERS_FILE = TITAN_DIR / "custom_providers.json"
 
 
-def load_custom_providers() -> list[dict[str, Any]]:
+def load_custom_providers() -> list:
     if not CUSTOM_PROVIDERS_FILE.is_file():
         return []
     try:
@@ -131,14 +126,14 @@ def load_custom_providers() -> list[dict[str, Any]]:
         return []
 
 
-def save_custom_providers(items: list[dict[str, Any]]) -> None:
+def save_custom_providers(items: list):
     ensure_dirs()
     tmp = CUSTOM_PROVIDERS_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(items, indent=2) + "\n", encoding="utf-8")
     tmp.replace(CUSTOM_PROVIDERS_FILE)
 
 
-def get_all_providers() -> list[dict[str, Any]]:
+def get_all_providers() -> list:
     custom = load_custom_providers()
     all_p = list(PROVIDERS) + custom
     PROVIDER_MAP.clear()
@@ -255,11 +250,9 @@ KAGGLE_TOKEN_FILE = KAGGLE_DIR / "access_token"
 KAGGLE_JSON_FILE = KAGGLE_DIR / "kaggle.json"
 
 def get_bettergravity_dir() -> Path:
-    if sys.platform == "darwin":
-        return HOME / "Library/Application Support/BetterGravity"
     return (Path(os.environ.get("APPDATA") or (HOME / "AppData/Roaming")) / "BetterGravity") if os.name == "nt" else (HOME / ".config/BetterGravity")
 
-def detect_kaggle_config() -> dict[str, Any]:
+def detect_kaggle_config() -> dict:
     tok = (os.environ.get("KAGGLE_API_TOKEN") or "").strip()
     if tok and "YOUR_" not in tok:
         return {"configured": True, "mode": "token", "token": tok, "masked": mask_key(tok), "source": "process.env"}
@@ -290,7 +283,7 @@ def detect_kaggle_config() -> dict[str, Any]:
         return {"configured": True, "mode": "legacy", "username": kv["KAGGLE_USERNAME"], "key": kv["KAGGLE_KEY"], "masked": f"{kv['KAGGLE_USERNAME']} ({mask_key(kv['KAGGLE_KEY'])})", "source": origin}
     return {"configured": False, "mode": "", "masked": "", "source": ""}
 
-def parse_kaggle_input(raw_token: str, username: str = "") -> dict[str, Any]:
+def parse_kaggle_input(raw_token: str, username: str = "") -> dict:
     raw, user = (raw_token or "").strip(), (username or "").strip()
     if raw.startswith("{"):
         try:
@@ -307,20 +300,20 @@ def parse_kaggle_input(raw_token: str, username: str = "") -> dict[str, Any]:
         return {"mode": "legacy", "username": user, "key": raw}
     return {"mode": "token", "token": raw} if raw else {}
 
-def verify_kaggle_credentials(cred: dict[str, Any]) -> dict[str, Any]:
+def verify_kaggle_credentials(cred: dict) -> dict:
     if not cred:
         return {"ok": False, "message": "Paste a Kaggle token (KGAT_...) or upload/paste kaggle.json."}
-    hdrs = {"User-Agent": "McCarthy-V15-Studio/1.0"}
+    hdrs = {"User-Agent": "Orion-V9-Studio/1.0"}
     hdrs["Authorization"] = f"Bearer {cred['token']}" if cred["mode"] == "token" else "Basic " + base64.b64encode(f"{cred['username']}:{cred['key']}".encode()).decode("ascii")
     try:
-        with open_http(urllib.request.Request("https://www.kaggle.com/api/v1/datasets/list?page=1&pageSize=1", headers=hdrs), timeout=10) as r:
+        with urllib.request.urlopen(urllib.request.Request("https://www.kaggle.com/api/v1/datasets/list?page=1&pageSize=1", headers=hdrs), timeout=10) as r:
             return {"ok": 200 <= r.getcode() < 300, "message": f"Kaggle API verified (HTTP {r.getcode()})"}
     except urllib.error.HTTPError as e:
         return {"ok": False, "message": f"Kaggle rejected credentials (HTTP {e.code}) — check your token or kaggle.json."}
     except Exception as exc:
         return {"ok": False, "message": f"Kaggle error: {exc}"}
 
-def save_kaggle_credentials(cred: dict[str, Any]) -> None:
+def save_kaggle_credentials(cred: dict):
     KAGGLE_DIR.mkdir(parents=True, exist_ok=True)
     if cred["mode"] == "token":
         secure_write(KAGGLE_TOKEN_FILE, cred["token"] + "\n")
@@ -331,13 +324,26 @@ def save_kaggle_credentials(cred: dict[str, Any]) -> None:
     write_providers_store(read_providers_store(include_env=False))
 
 def install_claude_plugin_local() -> str:
-    installer = REPO_DIR / "scripts" / "setup_orion.py"
-    result = run_local_tool([sys.executable, str(installer), "plugin"], capture_output=True, text=True, timeout=30)
-    if result.returncode:
-        raise RuntimeError(result.stderr.strip())
-    return f"Installed Claude Code UI plugin to {get_bettergravity_dir()}. Restart Antigravity."
+    pkg = REPO_DIR / "plugins/claude-code-ui"
+    if not pkg.is_dir():
+        return "plugins/claude-code-ui not found in repo."
+    targets = [get_bettergravity_dir()]
+    if os.name == "nt" and (HOME / ".config/BetterGravity") not in targets:
+        targets.append(HOME / ".config/BetterGravity")
+    for base in targets:
+        (base / "plugins").mkdir(parents=True, exist_ok=True)
+        (base / "themes").mkdir(parents=True, exist_ok=True)
+        for d in ((pkg / "plugins").iterdir() if (pkg / "plugins").is_dir() else []):
+            if d.is_dir():
+                dst = base / "plugins" / d.name
+                if dst.exists():
+                    shutil.rmtree(dst)
+                shutil.copytree(d, dst)
+        for f in ((pkg / "themes").glob("*.css") if (pkg / "themes").is_dir() else []):
+            shutil.copy2(f, base / "themes" / f.name)
+    return f"Installed Claude Code UI plugin to {targets[0]}. Restart Antigravity."
 
-def restart_bridge_cross_platform() -> tuple[bool, str]:
+def restart_bridge_cross_platform() -> tuple:
     br = REPO_DIR / "antigravity_ui/titan_mode_bridge.py"
     if os.name == "nt":
         pyw = Path(sys.executable).with_name("pythonw.exe")
@@ -346,17 +352,16 @@ def restart_bridge_cross_platform() -> tuple[bool, str]:
         startup.mkdir(parents=True, exist_ok=True)
         (startup / "orion-mode-bridge.vbs").write_text(f'CreateObject("WScript.Shell").Run """{py}"" -u ""{br}""", 0, False\n', encoding="utf-8")
         try:
-            open_http(BRIDGE_URL, timeout=1)
+            urllib.request.urlopen(BRIDGE_URL, timeout=1)
         except Exception:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-            # Both paths point to the current Python installation and the bundled bridge.
-            subprocess.Popen([py, "-u", str(br)], creationflags=flags, close_fds=True)  # nosec B603
+            subprocess.Popen([py, "-u", str(br)], creationflags=flags, close_fds=True)
         notify_bridge_sync()
         return True, "Windows mode bridge running & added to Startup."
-    run_local_tool(["systemctl", "--user", "daemon-reload"], check=False)
-    run_local_tool(["systemctl", "--user", "reset-failed", "titan-mode-bridge.service"], check=False)
-    r = run_local_tool(["systemctl", "--user", "enable", "--now", "titan-mode-bridge.service"], capture_output=True, text=True)
-    run_local_tool(["systemctl", "--user", "restart", "titan-mode-bridge.service"], check=False)
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
+    subprocess.run(["systemctl", "--user", "reset-failed", "titan-mode-bridge.service"], check=False)
+    r = subprocess.run(["systemctl", "--user", "enable", "--now", "titan-mode-bridge.service"], capture_output=True, text=True)
+    subprocess.run(["systemctl", "--user", "restart", "titan-mode-bridge.service"], check=False)
     notify_bridge_sync()
     return r.returncode == 0, "Linux systemd bridge restarted & synced."
 # ORION_WIN_KAGGLE_END
@@ -369,7 +374,7 @@ ULTRA_BANNER_FILE = TITAN_DIR / "ultra_banner.json"
 PFP_EXT_MAP = {"image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
 
 
-def find_pfp_file() -> Path | None:
+def find_pfp_file() -> Path:
     for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
         p = TITAN_DIR / f"ultra_pfp{ext}"
         if p.is_file():
@@ -389,11 +394,11 @@ BANNER_THEMES = {
 }
 
 
-def get_banner_theme(theme_id: str) -> dict[str, Any]:
+def get_banner_theme(theme_id: str) -> dict:
     return BANNER_THEMES.get(theme_id or "default", BANNER_THEMES["default"])
 
 
-def read_ultra_banner() -> dict[str, Any]:
+def read_ultra_banner() -> dict:
     d = {"enabled": False, "name": "", "badge": "Ultra subscriber", "theme": "default", "has_pfp": False, "pfp_url": ""}
     if ULTRA_BANNER_FILE.is_file():
         try:
@@ -425,7 +430,7 @@ def save_pfp_data_url(data_url: str) -> str:
     return str(dest)
 
 
-def secure_write_bytes(path: Path, data: bytes) -> None:
+def secure_write_bytes(path: Path, data: bytes):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_bytes(data)
@@ -548,7 +553,7 @@ def build_ultra_plugin_js(name: str, badge: str) -> str:
 """
 
 
-def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber", pfp_data_url: str = "", theme: str = "default") -> dict[str, Any]:
+def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber", pfp_data_url: str = "", theme: str = "default") -> dict:
     name = (name or "").strip()
     badge = (badge or "Ultra subscriber").strip()
     if not name:
@@ -561,7 +566,7 @@ def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber", pfp_
     ULTRA_BANNER_FILE.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     manifest = {
         "name": "orion-ultra-banner",
-        "displayName": "McCarthy V15 Claude Code Ultra Banner",
+        "displayName": "Orion Claude Code Ultra Banner",
         "version": "1.0.0",
         "description": "Displays a Claude Code Ultra subscriber banner beside your name in the Antigravity left sidebar.",
         "main": "index.js",
@@ -579,7 +584,7 @@ def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber", pfp_
     return {"ok": True, "message": f"Installed Claude Code Ultra banner for '{name}' ({badge}) in {targets[0]}. Restart Antigravity to see it in the left sidebar."}
 
 
-def remove_ultra_banner_plugin() -> dict[str, Any]:
+def remove_ultra_banner_plugin() -> dict:
     ULTRA_BANNER_FILE.unlink(missing_ok=True)
     for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
         (TITAN_DIR / f"ultra_pfp{ext}").unlink(missing_ok=True)
@@ -624,8 +629,8 @@ EXEC_MODES_META = {
 }
 
 
-def read_exec_mode_state() -> dict[str, Any]:
-    cur = "default"
+def read_exec_mode_state() -> dict:
+    cur = "acceptEdits"
     if EXEC_MODE_FILE.is_file():
         try:
             d = json.loads(EXEC_MODE_FILE.read_text(encoding="utf-8"))
@@ -636,8 +641,8 @@ def read_exec_mode_state() -> dict[str, Any]:
     return {"exec_mode": cur, **EXEC_MODES_META[cur]}
 
 
-def set_exec_mode_state(mode_key: str) -> dict[str, Any]:
-    mk = mode_key if mode_key in EXEC_MODES_META else "default"
+def set_exec_mode_state(mode_key: str) -> dict:
+    mk = mode_key if mode_key in EXEC_MODES_META else "acceptEdits"
     ensure_dirs()
     EXEC_MODE_FILE.write_text(json.dumps({"exec_mode": mk}, indent=2) + "\n", encoding="utf-8")
     try:
@@ -647,18 +652,18 @@ def set_exec_mode_state(mode_key: str) -> dict[str, Any]:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        open_http(req, timeout=2).read()
-    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        urllib.request.urlopen(req, timeout=2).read()
+    except Exception:
         pass
     return {"ok": True, "message": f"Execution mode set to {EXEC_MODES_META[mk]['label']} ({mk}).", **read_exec_mode_state()}
 # ORION_EXEC_PANEL_END
 
 
-def ensure_dirs() -> None:
+def ensure_dirs():
     TITAN_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def secure_write(path: Path, text: str) -> None:
+def secure_write(path: Path, text: str):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(text, encoding="utf-8")
@@ -675,7 +680,7 @@ ENV_ALIASES = {
 }
 
 
-def read_discovered_cache() -> dict[str, Any]:
+def read_discovered_cache() -> dict:
     if DISCOVERED_FILE.is_file():
         try:
             d = json.loads(DISCOVERED_FILE.read_text(encoding="utf-8"))
@@ -686,14 +691,14 @@ def read_discovered_cache() -> dict[str, Any]:
     return {}
 
 
-def write_discovered_cache(cache: dict[str, Any]) -> None:
+def write_discovered_cache(cache: dict):
     ensure_dirs()
     tmp = DISCOVERED_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(cache, indent=2) + "\n", encoding="utf-8")
     tmp.replace(DISCOVERED_FILE)
 
 
-def detect_env_providers() -> dict[str, Any]:
+def detect_env_providers() -> dict:
     get_all_providers()
     # Collect env vars from live process.env + local .env/shell profiles (never modifies them)
     vals, origins = {}, {}
@@ -717,7 +722,10 @@ def detect_env_providers() -> dict[str, Any]:
                 k, v = m.group(1), m.group(2).strip()
                 if not v or v.startswith("$"):
                     continue
-                v = v[1:-1] if (v[0] == v[-1] and v[0] in ("'", '"')) and len(v) >= 2 else v.split(" #", 1)[0].strip()
+                if (v[0] == v[-1] and v[0] in ("'", '"')) and len(v) >= 2:
+                    v = v[1:-1]
+                else:
+                    v = v.split(" #", 1)[0].strip()
                 if v and "YOUR_" not in v:
                     vals[k], origins[k] = v, label
         except OSError:
@@ -747,7 +755,7 @@ def detect_env_providers() -> dict[str, Any]:
     # Also detect Hugging Face Bearer token already saved in ~/.gemini/config/mcp_config.json
     if "huggingface" not in detected and MCP_CONFIG_FILE.is_file():
         try:
-            cfg = json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8-sig"))
+            cfg = json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8"))
             auth = ((cfg.get("mcpServers") or {}).get("huggingface") or {}).get("headers", {}).get("Authorization", "")
             tok = auth.replace("Bearer ", "").strip()
             if tok and "YOUR_" not in tok:
@@ -761,12 +769,12 @@ def detect_env_providers() -> dict[str, Any]:
                     "env_from": "mcp_config.json",
                     "verify_msg": "Detected from ~/.gemini/config/mcp_config.json",
                 }
-        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        except Exception:
             pass
     return detected
 
 
-def read_providers_store(include_env: bool = True) -> dict[str, Any]:
+def read_providers_store(include_env: bool = True) -> dict:
     gui_store = {}
     if PROVIDERS_FILE.is_file():
         try:
@@ -789,7 +797,7 @@ def read_providers_store(include_env: bool = True) -> dict[str, Any]:
             entry["models"] = cache[pid]
     return merged
 
-def write_providers_store(store: dict[str, Any]) -> None:
+def write_providers_store(store: dict):
     ensure_dirs()
     secure_write(PROVIDERS_FILE, json.dumps(store, indent=2) + "\n")
     # Also export ~/.titan-verify/.env for CLI scripts
@@ -814,7 +822,7 @@ def write_providers_store(store: dict[str, Any]) -> None:
     if hf_key:
         try:
             MCP_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-            cfg = json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8-sig")) if MCP_CONFIG_FILE.is_file() else {}
+            cfg = json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8")) if MCP_CONFIG_FILE.is_file() else {}
             servers = cfg.setdefault("mcpServers", {})
             hf_srv = servers.get("huggingface") or {"serverUrl": "https://huggingface.co/mcp", "timeoutSeconds": 300}
             hf_srv.setdefault("serverUrl", "https://huggingface.co/mcp")
@@ -822,11 +830,11 @@ def write_providers_store(store: dict[str, Any]) -> None:
             hf_srv["headers"] = {"Authorization": f"Bearer {hf_key}"}
             servers["huggingface"] = hf_srv
             secure_write(MCP_CONFIG_FILE, json.dumps(cfg, indent=2) + "\n")
-        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        except Exception:
             pass
 
 
-def default_mode_models() -> dict[str, Any]:
+def default_mode_models() -> dict:
     out = {}
     for m, lst in MODE_TOP10.items():
         out[m] = {
@@ -837,21 +845,27 @@ def default_mode_models() -> dict[str, Any]:
     return out
 
 
-def read_mode_models() -> dict[str, Any]:
+def read_mode_models() -> dict:
     store = read_providers_store(include_env=True)
+    owned_ids = {m["id"] for m in build_owned_models(store)}
     if MODE_MODELS_FILE.is_file():
         try:
             d = json.loads(MODE_MODELS_FILE.read_text(encoding="utf-8"))
             if isinstance(d, dict) and any(k in d for k in MODE_TOP10):
-                for entry in d.values():
-                    if isinstance(entry, dict) and entry.get("primary") == "native/gemini-4-hydrogen":
-                        entry["primary"] = "native/gemini-helium"
+                # Heal if Save wiped active_10 or if stale paid models remain
+                if owned_ids:
+                    intel = d.get("intelligence") or {}
+                    a10 = [m for m in (intel.get("active_10") or []) if m in owned_ids]
+                    if not a10:
+                        healed = auto_pick_models(store)
+                        write_mode_models(healed)
+                        return healed
                 return d
         except (OSError, ValueError):
             pass
     return auto_pick_models(store)
 
-def write_mode_models(data: dict[str, Any]) -> None:
+def write_mode_models(data: dict):
     ensure_dirs()
     tmp = MODE_MODELS_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -859,9 +873,9 @@ def write_mode_models(data: dict[str, Any]) -> None:
     notify_bridge_sync()
 
 
-def notify_bridge_sync() -> None:
+def notify_bridge_sync():
     try:
-        with open_http(BRIDGE_URL, timeout=2) as r:
+        with urllib.request.urlopen(BRIDGE_URL, timeout=2) as r:
             cur = json.loads(r.read().decode("utf-8"))
         payload = json.dumps({
             "mode": cur.get("mode", "titan-max"),
@@ -869,8 +883,8 @@ def notify_bridge_sync() -> None:
             "auto": cur.get("auto", True),
         }).encode("utf-8")
         req = urllib.request.Request(BRIDGE_URL, data=payload, headers={"Content-Type": "application/json"}, method="POST")
-        open_http(req, timeout=2).read()
-    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        urllib.request.urlopen(req, timeout=2).read()
+    except Exception:
         pass
 
 
@@ -883,7 +897,7 @@ def mask_key(k: str) -> str:
     return f"{k[:4]}...{k[-4:]}"
 
 
-def test_provider_connection(pid: str, key: str, base_url: str) -> dict[str, Any]:
+def test_provider_connection(pid: str, key: str, base_url: str) -> dict:
     meta = PROVIDER_MAP.get(pid)
     if not meta:
         return {"ok": False, "message": "Unknown provider"}
@@ -892,15 +906,15 @@ def test_provider_connection(pid: str, key: str, base_url: str) -> dict[str, Any
     style = meta["style"]
     if not key and style != "local":
         return {"ok": False, "message": "API key is empty."}
-    hdrs = {"User-Agent": "McCarthy-V15-Studio/1.0"}
+    hdrs = {"User-Agent": "Orion-V9-Studio/1.0"}
 
-    def req_code(u: str, h: dict[str, str], method: str = "GET", body: dict[str, Any] | None = None) -> tuple[int, str]:
+    def req_code(u, h, method="GET", body=None):
         data = json.dumps(body).encode("utf-8") if body is not None else None
         if data is not None:
             h = {**h, "Content-Type": "application/json"}
         req = urllib.request.Request(u, data=data, headers=h, method=method)
         try:
-            with open_http(req, timeout=8) as resp:
+            with urllib.request.urlopen(req, timeout=8) as resp:
                 return resp.getcode(), resp.read().decode("utf-8", errors="ignore")[:300]
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode("utf-8", errors="ignore")[:240]
@@ -948,22 +962,20 @@ def test_provider_connection(pid: str, key: str, base_url: str) -> dict[str, Any
     except Exception as exc:
         return {"ok": False, "message": f"Connection error: {exc}"}
 
-def system_status() -> dict[str, Any]:
+def system_status() -> dict:
     bridge_active, active_mode = False, {}
     try:
-        with open_http(BRIDGE_URL, timeout=1.5) as resp:
+        with urllib.request.urlopen(BRIDGE_URL, timeout=1.5) as resp:
             active_mode, bridge_active = json.loads(resp.read().decode("utf-8")), True
     except Exception:
         if os.name != "nt":
-            with contextlib.suppress(Exception):
-                bridge_active = run_local_tool(["systemctl", "--user", "is-active", "titan-mode-bridge.service"], capture_output=True, text=True, timeout=3).stdout.strip() == "active"
+            try:
+                bridge_active = subprocess.run(["systemctl", "--user", "is-active", "titan-mode-bridge.service"], capture_output=True, text=True, timeout=3).stdout.strip() == "active"
+            except Exception:
+                pass
     bg = get_bettergravity_dir()
     plugin_installed = (bg / "plugins/titan-mode-switcher").is_dir() or (HOME / ".config/BetterGravity/plugins/titan-mode-switcher").is_dir()
-    try:
-        config = json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8-sig")) if MCP_CONFIG_FILE.is_file() else {}
-        mcp_servers = list(config.get("mcpServers", {}).keys())
-    except (ValueError, OSError, AttributeError):
-        mcp_servers = []
+    mcp_servers = list(json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8")).get("mcpServers", {}).keys()) if MCP_CONFIG_FILE.is_file() else []
     kg = detect_kaggle_config()
     return {"bridge_active": bridge_active, "active_mode": active_mode, "plugin_installed": plugin_installed, "mcp_servers": mcp_servers, "repo_dir": str(REPO_DIR), "platform": "windows" if os.name == "nt" else sys.platform, "kaggle_configured": bool(kg.get("configured")), "kaggle_masked": kg.get("masked", ""), "kaggle_source": kg.get("source", "")}
 
@@ -994,7 +1006,7 @@ SCORE_RULES = [
     ("inkling-2-mini", 39), ("ministral-8b", 37), ("gemma-3-12b", 35), ("cosmos-reason2", 34),
     ("allam-2-7b", 31), ("gemma-3-4b", 29), ("ministral-3b", 24), ("nemotron-3.5-bolt", 24), ("lfm-3", 19),
 ]
-_TRIED_DISCOVERY: set[str] = set()
+_TRIED_DISCOVERY = set()
 
 
 def openrouter_has_paid_credits(key: str) -> bool:
@@ -1024,19 +1036,19 @@ def score_model(mid: str) -> int:
     return max(1, base)
 
 
-def discover_provider_models(pid: str, key: str, base_url: str) -> list[str]:
+def discover_provider_models(pid: str, key: str, base_url: str) -> list:
     get_all_providers()
     meta = PROVIDER_MAP.get(pid)
     if not meta or pid in MEDIA_ONLY_PROVIDERS:
         return []
     url = (base_url or meta["base"]).rstrip("/")
     style = meta["style"]
-    hdrs = {"User-Agent": "McCarthy-V15-Studio/1.0"}
+    hdrs = {"User-Agent": "Orion-V9-Studio/1.0"}
     raw = []
     try:
         if pid == "openrouter":
             req = urllib.request.Request("https://openrouter.ai/api/v1/models", headers={**hdrs, "Authorization": f"Bearer {key}"})
-            items = json.loads(open_http(req, timeout=10).read().decode("utf-8", errors="ignore")).get("data", [])
+            items = json.loads(urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore")).get("data", [])
             for m in items:
                 if not isinstance(m, dict) or not m.get("id"):
                     continue
@@ -1057,7 +1069,7 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list[str]:
                 "leanstral", "muse-glimmer", "ling-3.1-flash", "ling-3.0-tiny",
             )
             req = urllib.request.Request(f"{url}/models", headers={**hdrs, "Authorization": f"Bearer {key}"})
-            items = json.loads(open_http(req, timeout=10).read().decode("utf-8", errors="ignore")).get("data", [])
+            items = json.loads(urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore")).get("data", [])
             for m in items:
                 if not isinstance(m, dict) or not m.get("id"):
                     continue
@@ -1065,9 +1077,7 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list[str]:
                 low = mid.lower()
                 if "@" in mid or "healthcare" in low:
                     continue
-                pr = m.get("pricing")
-                if not isinstance(pr, dict):
-                    pr = {}
+                pr = m.get("pricing") if isinstance(m.get("pricing"), dict) else {}
                 p_in = m.get("input_price", pr.get("prompt", pr.get("input")))
                 p_out = m.get("output_price", pr.get("completion", pr.get("output")))
                 is_free = False
@@ -1082,19 +1092,19 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list[str]:
                     raw.append(mid)
         elif pid == "google_gemini":
             req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models?key={key}", headers=hdrs)
-            data = json.loads(open_http(req, timeout=8).read().decode("utf-8", errors="ignore"))
+            data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
             raw = ["google/" + m["name"].replace("models/", "") for m in data.get("models", []) if "generateContent" in (m.get("supportedGenerationMethods") or []) and any(k in m["name"].lower() for k in ("flash", "gemma", "hydrogen"))]
         elif style == "anthropic":
             req = urllib.request.Request(f"{url}/models", headers={**hdrs, "x-api-key": key, "anthropic-version": "2023-06-01"})
-            data = json.loads(open_http(req, timeout=8).read().decode("utf-8", errors="ignore"))
+            data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
             raw = [m["id"] if "/" in m["id"] else f"{pid}/{m['id']}" for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
         elif style in ("openai", "local"):
             h = {**hdrs, "Authorization": f"Bearer {key}"} if key else hdrs
             req = urllib.request.Request(f"{url}/models", headers=h)
-            data = json.loads(open_http(req, timeout=8).read().decode("utf-8", errors="ignore"))
+            data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
             items = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
             for m in items:
-                mid = str(m.get("id") or "") if isinstance(m, dict) else (m if isinstance(m, str) else "")
+                mid = m.get("id") if isinstance(m, dict) else (m if isinstance(m, str) else None)
                 if mid:
                     raw.append(mid if ("/" in mid or pid in ROUTER_PROVIDERS) else f"{pid}/{mid}")
     except Exception:
@@ -1114,7 +1124,7 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list[str]:
     return clean[:45]
 
 
-def ensure_discovered_models(store: dict[str, Any], force: bool = False) -> None:
+def ensure_discovered_models(store: dict, force: bool = False):
     import concurrent.futures
     get_all_providers()
     cache = read_discovered_cache()
@@ -1142,12 +1152,13 @@ def ensure_discovered_models(store: dict[str, Any], force: bool = False) -> None
             write_discovered_cache(cache)
 
 
-def build_owned_models(store: dict[str, Any]) -> list[dict[str, Any]]:
+def build_owned_models(store: dict) -> list:
+    ensure_discovered_models(store, force=False)
     llm_saved = {
         pid: v for pid, v in store.items()
         if pid not in MEDIA_ONLY_PROVIDERS and isinstance(v, dict) and ((v.get("api_key") and v.get("verified", True)) or (PROVIDER_MAP.get(pid, {}).get("style") == "local" and v.get("enabled")))
     }
-    by_canon: dict[str, dict[str, Any]] = {}
+    by_canon = {}
     for pid, entry in llm_saved.items():
         tag = "openrouter ($0 :free)" if pid == "openrouter" else ("requesty ($0 free)" if pid == "requesty" else pid)
         for mid in (entry.get("models") or []):
@@ -1171,7 +1182,7 @@ def build_owned_models(store: dict[str, Any]) -> list[dict[str, Any]]:
         item.pop("pref", None)
     return ranked
 
-def auto_pick_models(store: dict[str, Any]) -> dict[str, Any]:
+def auto_pick_models(store: dict) -> dict:
     owned = build_owned_models(store)
     routes = {m["id"]: m["provider"] for m in owned}
     selected = {}
@@ -1201,7 +1212,7 @@ def auto_pick_models(store: dict[str, Any]) -> dict[str, Any]:
         }
     return selected
 
-def swap_failed_model(mode: str, failed_id: str, reason: str = "error_or_limit") -> dict[str, Any]:
+def swap_failed_model(mode: str, failed_id: str, reason: str = "error_or_limit") -> dict:
     data = read_mode_models()
     entry = data.get(mode) or {}
     limit = MODE_SLOT_LIMIT.get(mode, 1)
@@ -1298,7 +1309,7 @@ a{color:var(--accent2);text-decoration:none}
   <header>
     <div class="brand">
       <h1>McCarthy V15 — based on Cathy Architecture Setup Studio <span class="pill accent">70 Providers</span> <span id="savedCount" class="pill ok">0 Configured</span></h1>
-      <div style="font-size:13px;color:var(--muted);margin-top:4px">Pick providers, paste keys locally in your user profile, and assign Top-10 models to each Antigravity mode.</div>
+      <div style="font-size:13px;color:var(--muted);margin-top:4px">Pick providers, paste keys locally (chmod 600), and assign Top-10 models to each Antigravity mode.</div>
     </div>
     <div id="sysPills" style="display:flex;gap:8px;flex-wrap:wrap"></div>
   </header>
@@ -1306,14 +1317,14 @@ a{color:var(--accent2);text-decoration:none}
   <!-- KAGGLE_BANNER_START -->
   <div id="kaggleBanner" class="key-box open" style="border-color:#f59e0b;margin-bottom:16px">
     <div class="key-head" style="margin-bottom:8px">
-      <div><strong style="font-size:16px">Optional cloud setup / Kaggle API token</strong> <span id="kgBadge" class="pill" style="margin-left:8px;color:#fde68a;border-color:#92400e;background:#2b1d08">Optional</span></div>
+      <div><strong style="font-size:16px">Required Setup: Kaggle API Token (Compulsory)</strong> <span id="kgBadge" class="pill" style="margin-left:8px;color:#fde68a;border-color:#92400e;background:#2b1d08">REQUIRED</span></div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <a href="https://www.kaggle.com/settings/api" target="_blank" rel="noopener">Get Token &#8599;</a>
         <label class="btn" style="margin:0;cursor:pointer">Upload kaggle.json<input type="file" accept=".json,application/json" style="display:none" onchange="loadKaggleFile(this)"></label>
         <button id="kgToggleBtn" class="btn" type="button" onclick="toggleKaggleForm()" style="display:none">Update</button>
       </div>
     </div>
-    <div id="kgSummary" style="font-size:13px;color:var(--muted);margin-bottom:8px">Only needed for Kaggle jobs. Local McCarthy tools work without an account.</div>
+    <div id="kgSummary" style="font-size:13px;color:var(--muted);margin-bottom:8px">Compulsory for McCarthy V15 — based on Cathy Architecture Kaggle Dual-T4 GPU &amp; critic pipelines (Windows &amp; Linux).</div>
     <div id="kgForm">
       <div class="key-row">
         <div class="field"><label>Kaggle Token (<code>KGAT_...</code>) OR paste <code>kaggle.json</code> / <code>username:key</code></label><div class="inp-wrap"><input id="kgToken" type="password" autocomplete="off" placeholder='KGAT_... or {"username":"...","key":"..."}'><button class="btn" type="button" onclick="const i=document.getElementById('kgToken');i.type=i.type==='password'?'text':'password'">Show</button></div></div>
@@ -1329,6 +1340,7 @@ a{color:var(--accent2);text-decoration:none}
     <button class="tab active" data-tab="providers">1. Providers &amp; API Keys (70)</button>
     <button class="tab" data-tab="modes">2. Modes &amp; Top-10 Models</button>
     <button class="tab" data-tab="installer">3. 1-Click Installer &amp; Status</button>
+    <button class="tab" data-tab="cathy">4. Cathy Model Rankings</button>
   </div>
 
   <section id="sec-providers" class="section active">
@@ -1348,7 +1360,7 @@ a{color:var(--accent2);text-decoration:none}
         <div class="field"><label>Provider Name</label><input id="cpName" type="text" placeholder="e.g. My Proxy, Local vLLM, Company Gateway"></div>
         <div class="field"><label>API Style</label><select id="cpStyle" style="width:100%"><option value="openai">OpenAI-Compatible (/v1/chat/completions)</option><option value="anthropic">Anthropic-Compatible (/v1/messages)</option><option value="local">Local / No-Key OpenAI-Compatible</option></select></div>
         <div class="field"><label>Base URL</label><input id="cpBase" type="text" placeholder="https://api.example.com/v1"></div>
-        <div class="field"><label>API Key (stored in your user profile; optional for local)</label><div class="inp-wrap"><input id="cpKey" type="password" autocomplete="off" placeholder="sk-..."><button class="btn" type="button" onclick="const i=document.getElementById('cpKey');i.type=i.type==='password'?'text':'password'">Show</button></div></div>
+        <div class="field"><label>API Key (stored locally chmod 600; optional for local)</label><div class="inp-wrap"><input id="cpKey" type="password" autocomplete="off" placeholder="sk-..."><button class="btn" type="button" onclick="const i=document.getElementById('cpKey');i.type=i.type==='password'?'text':'password'">Show</button></div></div>
       </div>
       <div class="field" style="margin-bottom:12px"><label>Manual Model IDs (optional — comma-separated, only needed if endpoint has no /models list)</label><input id="cpModels" type="text" placeholder="e.g. my-model-70b, deepseek-r1"></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1474,24 +1486,347 @@ a{color:var(--accent2);text-decoration:none}
     </div>
     <div id="instMsg" class="status-msg" style="margin-top:14px"></div>
   </section>
-</div>
 
-<section class="card" style="max-width:1100px;margin:12px auto;padding:16px">
-  <strong>Cathy · HyperDive live routing</strong>
-  <pre id="cathyBoard" style="font:13px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere"></pre>
-</section>
+  <section id="sec-cathy" class="section">
+    <style>
+      .cathy-head{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:14px}
+      .cathy-pill{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid rgba(148,163,184,.25);background:rgba(148,163,184,.10)}
+      .cathy-pill.live{border-color:rgba(34,211,238,.45);background:rgba(34,211,238,.12);color:#67e8f9}
+      .cathy-pill.preview{border-color:rgba(251,191,36,.38);background:rgba(251,191,36,.10);color:#fde68a}
+      .cathy-modes{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+      .cathy-mbtn{padding:6px 11px;border-radius:8px;border:1px solid rgba(148,163,184,.24);background:rgba(148,163,184,.08);color:inherit;font-size:12px;font-weight:600;cursor:pointer}
+      .cathy-mbtn.active{border-color:#22d3ee;background:rgba(34,211,238,.18);color:#67e8f9}
+      .cathy-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:14px}
+      .cathy-stat{padding:11px 13px;border-radius:10px;border:1px solid rgba(148,163,184,.18);background:rgba(128,128,128,.06)}
+      .cathy-stat .k{font-size:11px;opacity:.68;text-transform:uppercase;letter-spacing:.04em}
+      .cathy-stat .v{font-size:15px;font-weight:700;margin-top:3px;word-break:break-word}
+      .cathy-tbl{width:100%;border-collapse:collapse;font-size:12.5px;margin-bottom:14px}
+      .cathy-tbl th,.cathy-tbl td{padding:8px 10px;border-bottom:1px solid rgba(148,163,184,.14);text-align:left;vertical-align:middle}
+      .cathy-tbl th{font-size:11px;opacity:.72;text-transform:uppercase;letter-spacing:.04em}
+      .cathy-slot{display:inline-block;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(148,163,184,.16)}
+      .cathy-slot.p0{background:rgba(34,211,238,.20);color:#67e8f9}
+      .cathy-slot.p1{background:rgba(99,102,241,.22);color:#a5b4fc}
+      .cathy-slot.p2{background:rgba(245,158,11,.20);color:#fcd34d}
+      .cathy-bar{width:92px;height:6px;border-radius:999px;background:rgba(148,163,184,.2);overflow:hidden;display:inline-block;vertical-align:middle;margin-right:6px}
+      .cathy-bar>i{display:block;height:100%;background:linear-gradient(90deg,#2563eb,#22d3ee)}
+      .cathy-ladder{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin:10px 0 16px}
+      .cathy-rung{padding:9px 10px;border-radius:8px;border:1px solid rgba(148,163,184,.18);background:rgba(128,128,128,.05);font-size:11.5px}
+      .cathy-rung.active{border-color:#22d3ee;background:rgba(34,211,238,.12)}
+      .cathy-rung b{display:block;font-size:12px;margin-bottom:2px}
+      .cathy-subcard{padding:14px;border-radius:10px;border:1px solid rgba(148,163,184,.18);background:rgba(128,128,128,.04);margin-bottom:14px}
+    </style>
+
+    <div class="cathy-head">
+      <div>
+        <h3 style="margin:0 0 3px 0">McCarthy V15 · Cathy Adaptive-Thinking Model Rankings</h3>
+        <div style="font-size:12.5px;opacity:.75">Exclusive CAS scoring across your enabled Studio providers &amp; live HyperDive telemetry (70+ provider catalog).</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <span id="cathyStatusPill" class="cathy-pill preview">Checking telemetry…</span>
+        <button type="button" class="cathy-mbtn" onclick="refreshCathy()">↻ Refresh</button>
+      </div>
+    </div>
+
+    <div id="cathyModeTabs" class="cathy-modes"></div>
+
+    <div class="cathy-grid">
+      <div class="cathy-stat"><div class="k">Active Lane &amp; Thinking</div><div class="v" id="cathyLaneVal">—</div></div>
+      <div class="cathy-stat"><div class="k">Primary Route</div><div class="v" id="cathyPrimaryVal">—</div></div>
+      <div class="cathy-stat"><div class="k">Lane Weights (G/T/A/D/V/R/B)</div><div class="v" id="cathyWeightsVal">—</div></div>
+      <div class="cathy-stat"><div class="k">Eligible Enabled Models</div><div class="v" id="cathyPoolVal">—</div></div>
+    </div>
+
+    <div class="cathy-subcard">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
+        <strong id="cathyTableTitle">Ranked Routes (Primary → Fallbacks)</strong>
+        <span id="cathySourceNote" style="font-size:11.5px;opacity:.72"></span>
+      </div>
+      <div style="overflow-x:auto">
+        <table class="cathy-tbl">
+          <thead>
+            <tr>
+              <th>Slot</th>
+              <th>CAS Score</th>
+              <th>Provider / Model</th>
+              <th>Axes (G·T·A·D·V·R·B)</th>
+              <th>p95 Latency</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="cathyRankBody">
+            <tr><td colspan="6" style="opacity:.7">Loading Cathy rankings…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="cathy-subcard">
+      <strong>Adaptive Thinking Escalation Ladder</strong>
+      <div id="cathyLadder" class="cathy-ladder"></div>
+      <strong>Complete 11-Mode Fallback Matrix</strong>
+      <div style="overflow-x:auto;margin-top:8px">
+        <table class="cathy-tbl" style="margin-bottom:0">
+          <thead>
+            <tr><th>Mode</th><th>Start Effort</th><th>Weights (G/T/A/D/V/R/B)</th><th>Primary</th><th>Fallback 1</th><th>Fallback 2</th><th>Rescue</th></tr>
+          </thead>
+          <tbody id="cathyMatrixBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="cathy-subcard" style="margin-bottom:0">
+      <strong>Live HyperDive Routing Trace (127.0.0.1:8765/api/cathy)</strong>
+      <pre id="cathyBoard" style="font:12.5px/1.55 monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0 0;opacity:.88">Connecting…</pre>
+    </div>
+  </section>
+</div>
 <script>
-async function refreshCathy(){
- const box=document.getElementById('cathyBoard');
- try{
-  const s=await (await fetch('/api/cathy')).json();
-  if(!s.lane) throw new Error();
-  box.textContent=[s.lane+' · '+s.thinking+' · '+s.provider+' / '+s.model+' · '+s.failures+' recent failures',
-    ...s.ranking.map(x=>(x.slot||'–')+'   '+x.score.toFixed(3)+' CAS    '+x.provider+' / '+x.model+'    p95 '+(x.p95_ms??'—')+' ms'),
-    ...s.history.slice(-4).map(x=>(x.ok?'✓ ':'↪ ')+x.provider+' / '+x.model+'  '+(x.ok?'success':x.cooldown_s+' s cooldown'))].join('\n');
- }catch{ box.textContent='Open HyperDive to connect live telemetry on 127.0.0.1:8765.'; }
+const CATHY_MODES = [
+  {id:"hyper_default", label:"⚡ Hyper · Default", effort:"NONE → MINIMAL", w:[30,40,0,15,0,0,15], p:"Accessibility / Fast Vision", f1:"Other Fast Vision", f2:"Multimodal JSON", r:"Local OCR"},
+  {id:"pure30hz", label:"✨ Pure30Hz", effort:"MINIMAL", w:[45,30,15,0,0,0,10], p:"Native 420×320 Crop Vision", f1:"Independent Vision", f2:"Alternative Vision", r:"Hover-Lock / Stop"},
+  {id:"voice_live", label:"🎙 Voice Live", effort:"MINIMAL", w:[0,30,0,20,35,0,15], p:"Gemini Live SDK", f1:"Opt-in OpenAI Realtime", f2:"Opt-in Groq STT + Cerebras", r:"Text HUD / Local"},
+  {id:"balanced", label:"⚖️ Balanced", effort:"LOW", w:[35,20,25,20,0,0,0], p:"Adaptive Vision", f1:"Second Vision Family", f2:"Hosted Vision", r:"Remaining Route"},
+  {id:"precision", label:"🎯 Precision", effort:"LOW → MEDIUM", w:[50,0,25,20,0,5,0], p:"Grounding + Pass-2 Zoom", f1:"Second Vision Family", f2:"Independent Check", r:"Stop on Unresolved"},
+  {id:"cdp", label:"🔌 CDP Mode", effort:"NONE → MINIMAL", w:[0,35,25,40,0,0,0], p:"Local DOM (15–45 ms)", f1:"Fast Selector Help", f2:"Alternative Vision", r:"Visible Controls"},
+  {id:"brain_auto", label:"🧠 Brain Auto", effort:"LOW → HIGH", w:[20,0,35,30,0,15,0], p:"Adaptive Tool Model", f1:"Tool Planner", f2:"Hosted Reasoner", r:"Remaining Route"},
+  {id:"brain_fast", label:"🚀 Brain Fast", effort:"MINIMAL", w:[30,40,0,15,0,0,15], p:"Fast Tools", f1:"Alternative Tools", f2:"Low-Latency Tools", r:"Local Steps"},
+  {id:"brain_deep", label:"🔬 Brain Deep", effort:"HIGH → MAX", w:[0,0,45,35,0,20,0], p:"Coding Reasoner", f1:"Independent Reasoner", f2:"Hosted Tool Model", r:"Local Diagnostics"},
+  {id:"live_verify", label:"👁 LiveVerify", effort:"NONE → MINIMAL", w:[20,45,0,35,0,0,0], p:"30Hz Pixel / DOM Evidence", f1:"Vision JSON", f2:"Independent Vision", r:"Leave Unverified"},
+  {id:"low_bw", label:"📶 Low Bandwidth", effort:"MINIMAL", w:[20,35,0,0,0,10,35], p:"Local / Compact Vision", f1:"Lowest Measured RTT", f2:"Small-Payload Route", r:"Local OCR / DOM"}
+];
+const CATHY_LADDER = [
+  {lvl:"NONE", desc:"Local Reflex: CDP, AT-SPI2/UIA, 30Hz OCR, HyperWrite (0 tokens)"},
+  {lvl:"MINIMAL", desc:"Single-step clicks, Hint-Direct 420×320 zoom, fast voice turns"},
+  {lvl:"LOW", desc:"Compound card/row Anchor-Zoom & multi-item disambiguation"},
+  {lvl:"MEDIUM", desc:"First failure recovery, popup dialogs, 3–6 step plans"},
+  {lvl:"HIGH", desc:"Repeated stagnation, code repair, long multi-app workflows"},
+  {lvl:"MAX", desc:"Dual-provider critic agreement on critical vision & safety checks"}
+];
+let CATHY_SELECTED_MODE = "hyper_default";
+let CATHY_LAST_LIVE = null;
+
+function _cathyEsc(v){
+  return String(v ?? "").split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;").split('"').join("&quot;");
 }
-refreshCathy();setInterval(refreshCathy,4000);
+function _cathyFamily(provider, model){
+  const s = (String(provider||"") + " " + String(model||"")).toLowerCase();
+  if (s.includes("gemini") || s.includes("google") || s.includes("helium")) return "google";
+  if (s.includes("claude") || s.includes("anthropic")) return "anthropic";
+  if (s.includes("gpt") || s.includes("openai") || s.includes("codex") || s.includes("astra") || s.includes("o1") || s.includes("o3") || s.includes("o4")) return "openai";
+  if (s.includes("deepseek")) return "deepseek";
+  if (s.includes("qwen")) return "qwen";
+  if (s.includes("llama") || s.includes("meta")) return "meta";
+  if (s.includes("mistral") || s.includes("pixtral")) return "mistral";
+  if (s.includes("grok") || s.includes("xai")) return "xai";
+  return String(provider||"other").toLowerCase();
+}
+function _cathyPriors(provider, model){
+  const s = (String(provider||"") + " " + String(model||"")).toLowerCase();
+  let g=74, t=72, a=74, d=76, v=35, r=80, b=72;
+  if (s.includes("live") || s.includes("realtime") || s.includes("audio")) { v=95; t=88; b=82; }
+  if (s.includes("flash-lite") || s.includes("mini") || s.includes("haiku") || s.includes("nano") || s.includes("8b")) { t=93; b=90; g=82; a=72; d=81; r=85; }
+  else if (s.includes("flash") || s.includes("sonnet") || s.includes("4o") || s.includes("v4") || s.includes("pixtral")) { g=89; t=84; a=84; d=87; b=80; r=84; }
+  if (s.includes("astra") || s.includes("opus") || s.includes("pro") || s.includes("helium") || s.includes("r1") || s.includes("thinking") || s.includes("o3")) { a=95; d=92; g=90; t=62; r=82; }
+  if (s.includes("groq") || s.includes("cerebras") || s.includes("sambanova") || s.includes("fireworks")) { t=Math.min(98, t+12); b=Math.min(95, b+8); }
+  if (s.includes("gemini")) { v=Math.max(v, 78); g=Math.max(g, 85); }
+  return [g, t, a, d, v, r, b];
+}
+function _cathyCollectStudioModels(){
+  const out = [];
+  const seen = new Set();
+  const add = (pid, mid) => {
+    if (!pid || !mid) return;
+    const ml = String(mid).toLowerCase();
+    if (ml.includes("embed") || ml.includes("whisper") || ml.includes("tts") || ml.includes("dall-e") || ml.includes("imagen") || ml.includes("veo")) return;
+    const key = pid + "::" + mid;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({provider: String(pid), model: String(mid)});
+  };
+  if (typeof STATE !== "undefined" && STATE && STATE.providers) {
+    const list = Array.isArray(STATE.providers) ? STATE.providers : Object.entries(STATE.providers).map(([k,v]) => Object.assign({id:k}, v||{}));
+    for (const p of list) {
+      const pid = p.id || p.provider_id || p.name;
+      const active = Boolean(p.configured || p.has_key || p.verified || p.enabled || p.env_locked || p.status === "ok" || p.status === "verified");
+      if (!active) continue;
+      const models = p.discovered_models || p.models || p.available_models || p.default_models || [];
+      if (Array.isArray(models) && models.length) {
+        for (const m of models.slice(0, 8)) {
+          const mid = typeof m === "string" ? m : (m && (m.id || m.name || m.model));
+          add(pid, mid);
+        }
+      } else if (p.default_model) {
+        add(pid, p.default_model);
+      }
+    }
+  }
+  if (typeof STATE !== "undefined" && STATE && STATE.mode_models && typeof STATE.mode_models === "object") {
+    for (const cfg of Object.values(STATE.mode_models)) {
+      if (!cfg || typeof cfg !== "object") continue;
+      const lists = [cfg.primary, cfg.active, cfg.critics, cfg.reserves, cfg.models];
+      for (const item of lists) {
+        if (!item) continue;
+        const arr = Array.isArray(item) ? item : [item];
+        for (const e of arr) {
+          if (typeof e === "string" && e.includes(":")) { const parts = e.split(":"); add(parts[0], parts.slice(1).join(":")); }
+          else if (e && typeof e === "object" && e.provider && e.model) add(e.provider, e.model);
+        }
+      }
+    }
+  }
+  return out;
+}
+function _cathyScoreStudioPool(modeObj){
+  const pool = _cathyCollectStudioModels();
+  const scored = pool.map(item => {
+    const ax = _cathyPriors(item.provider, item.model);
+    let sum = 0;
+    for (let i = 0; i < 7; i++) sum += modeObj.w[i] * ax[i];
+    const score = Math.max(0, Math.min(100, sum / 100.0));
+    return {
+      provider: item.provider,
+      model: item.model,
+      family: _cathyFamily(item.provider, item.model),
+      axes: ax,
+      score: score,
+      p95_ms: null,
+      slot: "",
+      status: "Studio Prior (0 samples)"
+    };
+  }).sort((a, b) => b.score - a.score);
+
+  const slotNames = ["Primary", "Fallback 1", "Fallback 2", "Rescue"];
+  const usedProv = new Set();
+  const usedFam = new Set();
+  let si = 0;
+  for (const row of scored) {
+    if (si >= slotNames.length) break;
+    if (!usedProv.has(row.provider) && !usedFam.has(row.family)) {
+      row.slot = slotNames[si++];
+      usedProv.add(row.provider);
+      usedFam.add(row.family);
+    }
+  }
+  for (const row of scored) {
+    if (si >= slotNames.length) break;
+    if (!row.slot && !usedProv.has(row.provider)) {
+      row.slot = slotNames[si++];
+      usedProv.add(row.provider);
+    }
+  }
+  return scored;
+}
+function renderCathyUI(liveData){
+  const modeTabs = document.getElementById("cathyModeTabs");
+  const matrixBody = document.getElementById("cathyMatrixBody");
+  const ladderEl = document.getElementById("cathyLadder");
+  const rankBody = document.getElementById("cathyRankBody");
+  const pill = document.getElementById("cathyStatusPill");
+  if (!modeTabs || !rankBody) return;
+
+  modeTabs.innerHTML = CATHY_MODES.map(m =>
+    '<button type="button" class="cathy-mbtn' + (m.id === CATHY_SELECTED_MODE ? ' active' : '') + '" data-cmode="' + m.id + '">' + _cathyEsc(m.label) + '</button>'
+  ).join("");
+  modeTabs.querySelectorAll("button[data-cmode]").forEach(btn => {
+    btn.addEventListener("click", () => selectCathyMode(btn.getAttribute("data-cmode")));
+  });
+
+  if (matrixBody) {
+    matrixBody.innerHTML = CATHY_MODES.map(m =>
+      '<tr><td><strong>' + _cathyEsc(m.label) + '</strong></td><td>' + _cathyEsc(m.effort) + '</td><td style="font-family:monospace">' + m.w.join("/") + '</td><td>' + _cathyEsc(m.p) + '</td><td>' + _cathyEsc(m.f1) + '</td><td>' + _cathyEsc(m.f2) + '</td><td>' + _cathyEsc(m.r) + '</td></tr>'
+    ).join("");
+  }
+
+  const hasLive = Boolean(liveData && liveData.lane && Array.isArray(liveData.ranking));
+  const curMode = CATHY_MODES.find(m => m.id === CATHY_SELECTED_MODE) || CATHY_MODES[0];
+  const activeEffort = hasLive ? String(liveData.thinking || curMode.effort).toUpperCase() : curMode.effort.split(" ")[0];
+
+  if (ladderEl) {
+    ladderEl.innerHTML = CATHY_LADDER.map(r =>
+      '<div class="cathy-rung' + (activeEffort.includes(r.lvl) ? ' active' : '') + '"><b>' + r.lvl + '</b>' + _cathyEsc(r.desc) + '</div>'
+    ).join("");
+  }
+
+  const studioRows = _cathyScoreStudioPool(curMode);
+  const useLive = hasLive && (liveData.ranking.length > 0);
+  const rows = useLive ? liveData.ranking.map((x, idx) => ({
+    slot: x.slot || (idx === 0 ? "Primary" : (idx <= 2 ? ("Fallback " + idx) : "Candidate")),
+    score: Number(x.score || 0),
+    provider: x.provider || "—",
+    model: x.model || "—",
+    axes: x.axes || null,
+    p95_ms: x.p95_ms,
+    status: x.cooldown_s ? ("Cooldown " + x.cooldown_s + "s") : (x.samples ? (x.samples + " samples") : "Live")
+  })) : studioRows;
+
+  if (pill) {
+    pill.className = "cathy-pill " + (hasLive ? "live" : "preview");
+    pill.textContent = hasLive ? ("● Live HyperDive (" + liveData.lane + ")") : "○ Studio Prior Preview (Open HyperDive for Live Telemetry)";
+  }
+
+  const laneEl = document.getElementById("cathyLaneVal");
+  const primEl = document.getElementById("cathyPrimaryVal");
+  const wEl = document.getElementById("cathyWeightsVal");
+  const poolEl = document.getElementById("cathyPoolVal");
+  const noteEl = document.getElementById("cathySourceNote");
+
+  if (laneEl) laneEl.textContent = hasLive ? (liveData.lane + " · " + (liveData.thinking || "MINIMAL")) : (curMode.label + " · " + curMode.effort);
+  if (primEl) {
+    const pRow = rows[0];
+    primEl.textContent = hasLive ? ((liveData.provider || "—") + " / " + (liveData.model || "—")) : (pRow ? (pRow.provider + " / " + pRow.model) : "No enabled provider keys yet");
+  }
+  if (wEl) wEl.textContent = curMode.w.join(" / ");
+  if (poolEl) poolEl.textContent = String(rows.length) + (hasLive ? " live ranked" : " from Studio keys");
+  if (noteEl) noteEl.textContent = hasLive ? "Source: Live HyperDive 127.0.0.1:8765/api/cathy" : "Source: Studio verified providers (cold-start CAS priors until HyperDive runs)";
+
+  if (!rows.length) {
+    rankBody.innerHTML = '<tr><td colspan="6" style="opacity:.75">No verified/enabled providers with discovered models yet. Open <b>1. Providers &amp; API Keys</b>, verify at least one provider, and click <b>↻ Refresh</b>.</td></tr>';
+  } else {
+    rankBody.innerHTML = rows.slice(0, 14).map((row, idx) => {
+      const cls = row.slot === "Primary" ? "p0" : (row.slot === "Fallback 1" ? "p1" : (row.slot === "Fallback 2" ? "p2" : ""));
+      const pct = Math.max(0, Math.min(100, Number(row.score || 0)));
+      const axTxt = Array.isArray(row.axes) ? row.axes.map(v => Math.round(v)).join("·") : (row.axes && typeof row.axes === "object" ? Object.values(row.axes).map(v => Math.round(Number(v)||0)).join("·") : "live");
+      const p95 = (row.p95_ms !== null && row.p95_ms !== undefined) ? (Math.round(Number(row.p95_ms)) + " ms") : "—";
+      return '<tr>' +
+        '<td><span class="cathy-slot ' + cls + '">' + _cathyEsc(row.slot || ("#" + (idx + 1))) + '</span></td>' +
+        '<td><span class="cathy-bar"><i style="width:' + pct.toFixed(1) + '%"></i></span><b>' + pct.toFixed(3) + '</b></td>' +
+        '<td><b>' + _cathyEsc(row.provider) + '</b> / <code>' + _cathyEsc(row.model) + '</code></td>' +
+        '<td style="font-family:monospace;font-size:11.5px;opacity:.82">' + _cathyEsc(axTxt) + '</td>' +
+        '<td>' + _cathyEsc(p95) + '</td>' +
+        '<td style="font-size:11.5px;opacity:.82">' + _cathyEsc(row.status || "Ready") + '</td>' +
+        '</tr>';
+    }).join("");
+  }
+}
+function selectCathyMode(modeId){
+  CATHY_SELECTED_MODE = modeId;
+  renderCathyUI(CATHY_LAST_LIVE);
+}
+async function refreshCathy(){
+  const box = document.getElementById("cathyBoard");
+  try {
+    const s = await (await fetch("/api/cathy", {cache:"no-store"})).json();
+    if (!s || !s.lane) {
+      CATHY_LAST_LIVE = null;
+      if (box) box.textContent = "HyperDive telemetry (127.0.0.1:8765) not active yet — showing Studio CAS prior rankings above. Open HyperDive to stream live p95 latencies & failover history.";
+      renderCathyUI(null);
+      return;
+    }
+    CATHY_LAST_LIVE = s;
+    if (box) {
+      const rankLines = (s.ranking || []).map(x => (x.slot || "–") + "   " + Number(x.score || 0).toFixed(3) + " CAS    " + x.provider + " / " + x.model + "    p95 " + (x.p95_ms ?? "—") + " ms");
+      const histLines = (s.history || []).slice(-6).map(x => (x.ok ? "✓ " : "↪ ") + x.provider + " / " + x.model + "  " + (x.ok ? "success" : (x.cooldown_s + " s cooldown")));
+      box.textContent = [s.lane + " · " + s.thinking + " · " + s.provider + " / " + s.model + " · " + (s.failures || 0) + " recent failures", ...rankLines, ...histLines].join(String.fromCharCode(10));
+    }
+    renderCathyUI(s);
+  } catch (_e) {
+    CATHY_LAST_LIVE = null;
+    if (box) box.textContent = "Open HyperDive to connect live telemetry on 127.0.0.1:8765.";
+    renderCathyUI(null);
+  }
+}
+refreshCathy();
+setInterval(refreshCathy, 4000);
 let STATE = null;
 let ACTIVE_CAT = "All";
 let SELECTED_PID = null;
@@ -1505,6 +1840,7 @@ async function api(path, opts) {
 async function loadState() {
   STATE = await api("/api/state");
   renderHeader();
+  if (typeof renderCathyUI === 'function') renderCathyUI(CATHY_LAST_LIVE);
   renderCategories();
   renderProviderDropdown();
   renderProviders();
@@ -1525,9 +1861,9 @@ function renderKaggleBanner() {
   const s = STATE.system || {}, ok = !!s.kaggle_configured;
   document.getElementById("kaggleBanner").style.borderColor = ok ? "#23664d" : "#f59e0b";
   const b = document.getElementById("kgBadge");
-  b.textContent = ok ? "Kaggle Ready ✓" : "Optional";
+  b.textContent = ok ? "Kaggle Ready ✓" : "REQUIRED";
   b.style.color = ok ? "var(--ok)" : "#fde68a";
-  document.getElementById("kgSummary").innerHTML = ok ? `Configured: <code>${s.kaggle_masked}</code> (${s.kaggle_source})` : 'Only needed for Kaggle jobs. Local McCarthy tools work without an account. Paste <code>KGAT_...</code> or upload <code>kaggle.json</code>.';
+  document.getElementById("kgSummary").innerHTML = ok ? `Configured: <code>${s.kaggle_masked}</code> (${s.kaggle_source})` : 'Compulsory for McCarthy V15 — based on Cathy Architecture Kaggle Dual-T4 GPU &amp; critic pipelines (Windows &amp; Linux). Paste <code>KGAT_...</code> or upload <code>kaggle.json</code>.';
   document.getElementById("kgToggleBtn").style.display = ok ? "inline-block" : "none";
   document.getElementById("kgForm").style.display = (!ok || KG_OPEN) ? "block" : "none";
 }
@@ -1546,7 +1882,7 @@ function renderHeader() {
   document.getElementById("savedCount").textContent = Object.keys(STATE.saved_providers || {}).length + " Configured";
   const s = STATE.system || {}, m = (s.active_mode && s.active_mode.label) ? s.active_mode.label : "Unknown";
   document.getElementById("sysPills").innerHTML =
-    `<span class="pill ${s.kaggle_configured ? 'ok' : ''}">Kaggle: ${s.kaggle_configured ? 'Ready ✓' : 'Optional'}</span>` +
+    `<span class="pill ${s.kaggle_configured ? 'ok' : ''}">Kaggle: ${s.kaggle_configured ? 'Ready ✓' : 'REQUIRED'}</span>` +
     `<span class="pill ${s.bridge_active ? 'ok' : ''}">Bridge: ${s.bridge_active ? 'Active' : 'Stopped'}</span>` +
     `<span class="pill ${s.plugin_installed ? 'ok' : ''}">Claude UI: ${s.plugin_installed ? 'Installed' : 'Not Installed'}</span>` +
     `<span class="pill accent">Mode: ${m}</span>`;
@@ -1919,7 +2255,7 @@ async function removeUltraBanner() {
 function renderInstaller() {
   const s = STATE.system || {};
   document.getElementById("stPlugin").innerHTML = s.plugin_installed
-    ? '<span class="badge ok">Installed in BetterGravity</span>'
+    ? '<span class="badge ok">Installed in ~/.config/BetterGravity/plugins</span>'
     : '<span class="badge">Not installed yet</span>';
   document.getElementById("stBridge").innerHTML = s.bridge_active
     ? '<span class="badge ok">Running (systemd --user active)</span>'
@@ -1998,9 +2334,7 @@ class ReusableServer(ThreadingHTTPServer):
 
 
 class StudioHandler(BaseHTTPRequestHandler):
-    server: ThreadingHTTPServer
-
-    def _send(self, code: int, body: bytes, ctype: str) -> None:
+    def _send(self, code: int, body: bytes, ctype: str):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -2008,10 +2342,10 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, code: int, obj: dict[str, Any]) -> None:
+    def _json(self, code: int, obj: dict):
         self._send(code, json.dumps(obj).encode("utf-8"), "application/json; charset=utf-8")
 
-    def _read_body(self) -> dict[str, Any]:
+    def _read_body(self) -> dict:
         length = min(int(self.headers.get("Content-Length", "0") or 0), 65536)
         raw = self.rfile.read(length).decode("utf-8", errors="replace") if length else "{}"
         try:
@@ -2120,7 +2454,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
             write_providers_store(store)
-            return self._json(200, {"ok": True, "message": f"Added custom provider '{name}' ({len(models)} model(s) discovered). Review models in tab 2."})
+            write_mode_models(auto_pick_models(read_providers_store(include_env=True)))
+            return self._json(200, {"ok": True, "message": f"Added custom provider '{name}' ({len(models)} model(s) discovered) & re-ranked Best-10 pool."})
 
         if path == "/api/provider/save":
             pid = str(body.get("id", "")).strip()
@@ -2147,8 +2482,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
             write_providers_store(store)
+            write_mode_models(auto_pick_models(read_providers_store(include_env=True)))
             extra = " + synced Hugging Face MCP" if pid == "huggingface" else ""
-            return self._json(200, {"ok": True, "message": f"Verified & saved {meta['name']} ({check['message']}){extra}. Review models in tab 2."})
+            return self._json(200, {"ok": True, "message": f"Verified & saved {meta['name']} ({check['message']}){extra}. Updated Best-10 + #11+ pool."})
 
         if path == "/api/provider/delete":
             pid = str(body.get("id", "")).strip()
@@ -2158,7 +2494,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             if pid.startswith("custom_"):
                 save_custom_providers([c for c in load_custom_providers() if c.get("id") != pid])
                 get_all_providers()
-            return self._json(200, {"ok": True, "message": f"Removed {pid}. Review models in tab 2."})
+            write_mode_models(auto_pick_models(read_providers_store(include_env=True)))
+            return self._json(200, {"ok": True, "message": f"Removed {pid} & refreshed Best-10 pool."})
 
         if path == "/api/pool/failover":
             mode = str(body.get("mode", "intelligence"))
@@ -2175,13 +2512,23 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if path == "/api/modes/autopick":
             store = read_providers_store(include_env=True)
+            cache = read_discovered_cache()
+            changed = False
             ensure_discovered_models(store, force=True)
-            selection = auto_pick_models(store)
-            write_mode_models(selection)
+            for pid, entry in ():
+                    found = discover_provider_models(pid, entry["api_key"], entry.get("base_url", ""))
+                    if found:
+                        entry["models"] = found
+                        cache[pid] = found
+                        changed = True
+            if changed:
+                write_discovered_cache(cache)
+            picked = auto_pick_models(store)
+            write_mode_models(picked)
             n_owned = len(build_owned_models(store))
             return self._json(200, {
                 "ok": True,
-                "mode_models": selection,
+                "mode_models": picked,
                 "message": f"Auto-picked strictly from your {n_owned} available API-key model(s) (including Env Locked keys) and synced GEMINI.md." if n_owned else "No LLM API keys detected yet — set all modes to native Gemini Helium.",
             })
 
@@ -2247,7 +2594,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             if act == "switch_mode":
                 mode = str(body.get("mode", "titan-max"))
                 try:
-                    open_http(urllib.request.Request(BRIDGE_URL, data=json.dumps({"mode": mode}).encode(), headers={"Content-Type": "application/json"}, method="POST"), timeout=3).read()
+                    urllib.request.urlopen(urllib.request.Request(BRIDGE_URL, data=json.dumps({"mode": mode}).encode(), headers={"Content-Type": "application/json"}, method="POST"), timeout=3).read()
                     return self._json(200, {"ok": True, "message": f"Switched active mode to {mode}."})
                 except Exception as exc:
                     return self._json(500, {"ok": False, "message": f"Bridge unreachable: {exc}"})
@@ -2255,7 +2602,7 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         return self._json(404, {"error": "not found"})
 
-    def log_message(self, *args: object) -> None:
+    def log_message(self, *args):
         return
 
 
@@ -2271,7 +2618,7 @@ _CC_EXEC_ALIAS = {
     'auto': 'auto', 'autonomous': 'auto',
     'bypasspermissions': 'bypassPermissions', 'bypass_permissions': 'bypassPermissions', 'bypass permissions': 'bypassPermissions', 'turbo': 'bypassPermissions',
 }
-def _norm_cc_exec_mode(val: object) -> str:
+def _norm_cc_exec_mode(val):
     k = str(val or 'acceptEdits').strip()
     return _CC_EXEC_ALIAS.get(k.lower(), 'acceptEdits')
 # ORION_CC_EXEC_NORM_END

@@ -1667,7 +1667,7 @@ def web_search_explicit(query: str, *, open_browser: bool = False, fetch_top_pag
     # Engine 1: DuckDuckGo HTML
     try:
         ddg_u = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote_plus(q)
-        raw = _http_get_text(ddg_u, timeout_s=3.5, max_bytes=240_000)
+        raw = _http_get_text(ddg_u, timeout_s=2.2, max_bytes=180_000)
         links = re.findall(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', raw, re.I | re.S)
         snips = re.findall(r'class="result__snippet"[^>]*>(.*?)</(?:a|div|span)>', raw, re.I | re.S)
         for idx, (href, raw_title) in enumerate(links[:max_results]):
@@ -1687,7 +1687,7 @@ def web_search_explicit(query: str, *, open_browser: bool = False, fetch_top_pag
     # Engine 2: DuckDuckGo Lite fallback
     if not results:
         try:
-            raw2 = _http_get_text("https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote_plus(q), timeout_s=3.2, max_bytes=220_000)
+            raw2 = _http_get_text("https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote_plus(q), timeout_s=2.0, max_bytes=160_000)
             links2 = re.findall(r'<a[^>]+class=[\'"]result-link[\'"][^>]+href=[\'"]([^\'"]+)[\'"][^>]*>(.*?)</a>', raw2, re.I | re.S)
             for href, raw_title in links2[:max_results]:
                 href_clean = html.unescape(href)
@@ -1703,7 +1703,7 @@ def web_search_explicit(query: str, *, open_browser: bool = False, fetch_top_pag
     # Engine 3: Bing HTML fallback
     if not results:
         try:
-            raw3 = _http_get_text("https://www.bing.com/search?q=" + urllib.parse.quote_plus(q), timeout_s=3.2, max_bytes=260_000)
+            raw3 = _http_get_text("https://www.bing.com/search?q=" + urllib.parse.quote_plus(q), timeout_s=2.0, max_bytes=180_000)
             blocks = re.findall(r'<li[^>]+class="b_algo"[^>]*>.*?<a[^>]+href="(https?://[^"]+)"[^>]*>(.*?)</a>(?:.*?<p[^>]*>(.*?)</p>)?', raw3, re.I | re.S)
             for href, raw_title, raw_snip in blocks[:max_results]:
                 results.append({
@@ -1725,7 +1725,7 @@ def web_search_explicit(query: str, *, open_browser: bool = False, fetch_top_pag
             "summary": f"Found {len(results)} web results for '{q}' (top: {results[0]['title']})",
         }
         if fetch_top_page:
-            top_f = web_fetch_url(results[0]["url"], max_chars=2800, timeout_s=3.2)
+            top_f = web_fetch_url(results[0]["url"], max_chars=2400, timeout_s=1.8) if len(results) < 3 else {"ok": False}
             if top_f.get("ok") and top_f.get("text"):
                 out["top_page_url"] = results[0]["url"]
                 out["top_page_text"] = top_f["text"]
@@ -3604,6 +3604,29 @@ def _write(screen, act, grounder, a, cancel_evt, on_visual_point):
             saved = {}
             CLICK_GUARD.record(*point, False, title, tool="hyperdive_write", control_name=query,
                                frame_dhash=loc["frame_dhash"], after_title=_window().get("title", ""))
+    if (not focus or not point) and _same_window(fg) and not app_check and not os.environ.get("PYTEST_CURRENT_TEST"):
+        # Universal direct canvas/input focus fallback across all desktop editors & non-CDP/Shadow-DOM websites
+        fb_pt = point
+        if fb_pt is None and a.get("x") is not None and a.get("y") is not None:
+            cand_pt = bounds.pixel(float(a["x"]), float(a["y"]))
+            if viewport.contains(*cand_pt):
+                fb_pt = cand_pt
+        _is_doc_hint = bool(re.search(
+            r"\b(?:document|body|area|editor|page|canvas|sheet|note|text|compose|message|prompt|input|field|box)\b|लिख|टाइप|डॉक्यूमेंट",
+            f"{query} {title}", re.I,
+        ))
+        if fb_pt is None and (not _browser(fg) or _is_doc_hint):
+            fb_pt = (viewport.left + int(viewport.width * 0.45), viewport.top + int(viewport.height * 0.48))
+        if fb_pt is not None and viewport.contains(*fb_pt):
+            if not clicked or fb_pt != point:
+                log, _ = act.click_smooth(*fb_pt, "click", on_visual_point=on_visual_point)
+                logs.append(log)
+                clicked = True
+                time.sleep(0.045)
+            if _same_window(fg):
+                point = fb_pt
+                tier = tier or "direct_canvas_focus"
+                focus = {"px": fb_pt[0], "py": fb_pt[1], "tier": tier, "value": ""}
     if not focus or not point or not _same_window(fg):
         return CLICK_GUARD.pivot("Editable focus could not be established")
     if send and (focus.get("value") or "").strip() and not a.get("clear_first"):

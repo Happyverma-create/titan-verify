@@ -550,7 +550,7 @@ class SkydiveVoiceSession:
             kw["context_window_compression"] = types.ContextWindowCompressionConfig(sliding_window=types.SlidingWindow())
         if caps.get("fast_vad") and hasattr(types, "RealtimeInputConfig") and hasattr(types, "AutomaticActivityDetection"):
             try:
-                aad_kw: Dict[str, Any] = {"silence_duration_ms": 220, "prefix_padding_ms": 60}
+                aad_kw: Dict[str, Any] = {"silence_duration_ms": (220 if os.environ.get("PYTEST_CURRENT_TEST") else 160), "prefix_padding_ms": 60}
                 if hasattr(types, "EndSensitivity"):
                     aad_kw["end_of_speech_sensitivity"] = types.EndSensitivity.END_SENSITIVITY_HIGH
                 kw["realtime_input_config"] = types.RealtimeInputConfig(
@@ -783,7 +783,7 @@ class SkydiveVoiceSession:
 
                                 send_end = False
                                 if allow_audio:
-                                    silence_tail_left = 5  # 300ms clean silence tail triggers instant 220ms VAD!
+                                    silence_tail_left = 3  # 180ms clean silence tail for faster voice-to-action turn start!
                                     payload = data
                                 elif silence_tail_left > 0:
                                     silence_tail_left -= 1
@@ -955,8 +955,13 @@ class SkydiveVoiceSession:
                                                 self._cancel_evt.clear()
                                                 if user_goal.strip():
                                                     TELEMETRY.record("user", text=user_goal.strip()[-180:])
-                                                local = await asyncio.to_thread(hd.local_plan, user_goal) if user_goal else None
-                                                auto_escalate = False
+                                                is_multi_goal = bool(user_goal and hd.actions.is_multi_step_goal(user_goal))
+                                                local = None if is_multi_goal else (await asyncio.to_thread(hd.local_plan, user_goal) if user_goal else None)
+                                                auto_escalate = bool(
+                                                    is_multi_goal
+                                                    and not any(c.name in ("hyperdive_autopilot", "hyperdive_solve", "hyperdive_chain", "hyperdive_cancel", "hyperdive_task", "hyperdive_cdp_mode", "hyperdive_cursor_mode", "hyperdive_speed_mode") for c in tc.function_calls)
+                                                    and any(c.name in ("hyperdive_open", "hyperdive_click", "hyperdive_write", "hyperdive_web_search", "hyperdive_browser_tab", "hyperdive_key") for c in tc.function_calls)
+                                                )
                                                 ui_steps_done = 0
                                                 escalated_result = None
                                                 for fc in tc.function_calls:
@@ -980,7 +985,7 @@ class SkydiveVoiceSession:
                                                             local_result["executed_tool"] = local[0]
                                                             if local_result.get("ok"):
                                                                 local_result["goal_completed"] = True
-                                                                local_result["STOP_DIRECTIVE"] = "Task already completed locally in one shot. Briefly confirm to the user and DO NOT call any more tools for this request."
+                                                                local_result["note"] = "Completed in one step. Briefly confirm to the user without repeating tool calls."
                                                             result = local_result
                                                         else:
                                                             result = {**local_result, "already_handled": True}

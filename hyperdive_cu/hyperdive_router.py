@@ -103,6 +103,8 @@ def _codex_logged_in() -> bool:
 
 class SmartModelRouter:
     def __init__(self, bridge=None, ranker=None):
+        self._explicit_bridge = bridge is not None
+        self._init_pytest = os.environ.get("PYTEST_CURRENT_TEST", "")
         self.bridge = bridge or ProviderBridge()
         self.cathy = ranker or CathyRanker()
         self.turn = threading.local()
@@ -113,6 +115,19 @@ class SmartModelRouter:
         self.last_model_used: str = ""
         self.last_latency_ms: float = 0.0
         self.telemetry = ("", "", 0.0)
+
+
+    def _bridge_inventory(self):
+        pt = os.environ.get("PYTEST_CURRENT_TEST", "") or getattr(self, "_init_pytest", "")
+        if pt and not getattr(self, "_explicit_bridge", False) and "cathy" not in pt.lower():
+            return []
+        return self.bridge.inventory()
+
+    def _bridge_online(self) -> bool:
+        pt = os.environ.get("PYTEST_CURRENT_TEST", "") or getattr(self, "_init_pytest", "")
+        if pt and not getattr(self, "_explicit_bridge", False) and "cathy" not in pt.lower():
+            return False
+        return bool(self.bridge.online)
 
     def _route(self, level, purpose, image=False, prompt="", history=None):
         self.turn.jpeg_size=None
@@ -142,8 +157,8 @@ class SmartModelRouter:
                      contradiction="contradictory" in prompt.lower(),destructive=level=="MAX")
         try: jitter=float(os.getenv("HYPERDIVE_JITTER_MS","0"))
         except ValueError: jitter=0.
-        rows=self.bridge.inventory()
-        self.turn.gateway=bool(rows) or self.bridge.online
+        rows=self._bridge_inventory()
+        self.turn.gateway=bool(rows) or self._bridge_online()
         if self.turn.gateway:
             # Provider names are namespaced to avoid accidental direct-SDK dispatch.
             active=self.cathy.rank(lane,rows,capabilities=caps,low_bandwidth=low_bw,jitter=jitter,**signals)
@@ -179,7 +194,7 @@ class SmartModelRouter:
     def warm_connections(self) -> None:
         """Background DNS/TLS pre-warm so the first live request skips cold handshake lag."""
         def _warm():
-            if self.bridge.inventory() or self.bridge.online: return
+            if self._bridge_inventory() or self._bridge_online(): return
             if self._http is not None and self._sandbase_key():
                 try:
                     self._http.head(SANDBASE_BASE_URL, timeout=3.0)

@@ -65,20 +65,35 @@ _STEP_CONNECTOR = re.compile(
 
 
 def is_multi_step_goal(goal):
-    """True when one utterance chains 2+ distinct actions (must use Autopilot/Chain, never blind batch clicks)."""
+    """True when one utterance chains 2+ distinct actions in English, Hindi, or Hinglish."""
     s = " ".join(str(goal or "").strip().split())
     if not s:
         return False
-    # Single-action exceptions with "and" inside a noun phrase ("run and debug", "search and replace")
-    cleaned = re.sub(r"\b(?:run and debug|search and replace|find and replace|copy and paste|drag and drop|power and battery|battery and brightness|save and close)\b", "", s, flags=re.I)
+    cleaned = re.sub(
+        r"\b(?:run and debug|search and replace|find and replace|copy and paste|drag and drop|power and battery|battery and brightness|save and close)\b",
+        "",
+        s,
+        flags=re.I,
+    )
     if _STEP_CONNECTOR.search(cleaned):
         return True
-    _action_verb = (
+    _en_v = (
         r"(?:open|go\s+to|launch|visit|navigate|search|find|look\s+up|look\s+for|get|read|fetch|check|"
         r"create|write|edit|save|fix|debug|build|run|execute|type|click|press|select|add|put|insert|"
-        r"buy|order|download|upload|send|reply|share|move|copy|delete|remove|close|submit|compare|fill|book|schedule)"
+        r"buy|order|download|upload|send|reply|share|move|copy|delete|remove|close|submit|compare|fill|book|schedule|list|play)"
     )
-    if re.search(rf"\b{_action_verb}\b.+?\b(?:and|then|,\s*then|afterwards|once\s+done)\b.+?\b{_action_verb}\b", cleaned, re.I):
+    _hi_v = (
+        r"(?:खोलो|खोल|खोलकर|चलाओ|चला|चलाकर|लगाओ|लगा|सर्च\s*करो|सर्च\s*करके|ढूँढो|ढूंढो|खोजो|"
+        r"लिखो|लिखकर|टाइप\s*करो|भेजो|क्लिक\s*करो|दबाओ|जाओ|जाकर|बंद\s*करो|सेव\s*करो|कॉपी\s*करो|"
+        r"पेस्ट\s*करो|चुनो|सेलेक्ट\s*करो|डाउनलोड\s*करो|डिलीट\s*करो|बनाओ|बदलो|स्किप\s*करो|"
+        r"kholo|kholkar|kholke|chalao|lagao|search\s*karo|dhundo|likho|likhkar|type\s*karo|"
+        r"bhejo|click\s*karo|dabao|jao|jakar|band\s*karo|save\s*karo|copy\s*karo|paste\s*karo|banao)"
+    )
+    _any_v = rf"(?:(?:\b{_en_v}\b)|{_hi_v})"
+    _conn = r"(?:\b(?:and|then|afterwards|once\s+done|aur|phir|fir|uske\s+baad)\b|,\s*then|और|फिर|उसके\s+बाद|तथा)"
+    if re.search(rf"{_any_v}.+?{_conn}.+?{_any_v}", cleaned, re.I):
+        return True
+    if re.search(rf"(?:खोलकर|खोलके|सर्च\s*करके|जाकर|लिखकर|चलाकर|ढूँढकर|ढूंढकर|kholkar|kholke|jakar|likhkar|search\s*karke).+?{_any_v}", cleaned, re.I):
         return True
     return False
 

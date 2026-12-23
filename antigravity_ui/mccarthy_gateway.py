@@ -153,6 +153,60 @@ def anthropic_request(messages, tools):
     return result
 
 
+
+_AGGREGATOR_PROVIDERS = frozenset({
+    "openrouter", "requesty", "together", "together_ai", "fireworks", "fireworks_ai",
+    "nvidia_nim", "deepinfra", "replicate", "huggingface", "novita", "siliconflow",
+    "aimlapi", "sandbase", "poe", "vercel", "cloudflare", "featherless", "nebius",
+    "hyperbolic", "chutes", "glhf", "kluster", "lambda", "lepton", "octoai", "anyscale",
+    "baseten", "modal", "fal", "avalai", "litellm", "portkey", "helicone", "unify",
+    "martian", "notdiamond", "aws_bedrock", "bedrock", "azure_ai", "vertex_ai",
+})
+
+_DIRECT_VENDOR_PREFIXES = {
+    "google_gemini": ("google", "gemini", "models"),
+    "gemini": ("google", "gemini", "models"),
+    "openai": ("openai",),
+    "anthropic": ("anthropic",),
+    "cohere": ("cohere",),
+    "mistral": ("mistral", "mistralai"),
+    "xai": ("xai", "x-ai"),
+    "deepseek": ("deepseek",),
+    "groq": ("groq",),
+    "cerebras": ("cerebras",),
+    "perplexity": ("perplexity",),
+    "sambanova": ("sambanova",),
+    "moonshot": ("moonshot", "moonshotai"),
+    "dashscope": ("qwen", "alibaba", "dashscope"),
+    "zhipu": ("zhipu", "zai", "glm"),
+    "minimax": ("minimax",),
+    "ai21": ("ai21",),
+    "stepfun": ("stepfun",),
+    "yi": ("01-ai", "yi"),
+}
+
+
+def _wire_model_id(pid: str, model: str, base: str = "") -> str:
+    """Strip redundant catalog vendor prefix for direct providers while keeping aggregator paths intact."""
+    m = str(model or "").strip()
+    p = str(pid or "").strip().lower()
+    if "/" not in m or p in _AGGREGATOR_PROVIDERS:
+        return m
+    bl = str(base or "").lower()
+    if any(k in bl for k in ("openrouter.ai", "requesty.ai", "together.xyz", "fireworks.ai", "integrate.api.nvidia.com", "deepinfra.com", "huggingface.co", "sandbase.ai")):
+        return m
+    prefix, rest = m.split("/", 1)
+    if not rest:
+        return m
+    pl = prefix.lower()
+    allowed = _DIRECT_VENDOR_PREFIXES.get(p)
+    if allowed and pl in allowed:
+        return rest
+    if pl == p or p.startswith(pl + "_") or p.endswith("_" + pl):
+        return rest
+    return m
+
+
 def forward(payload, rows, store, catalog, transport=open_http):
     pid, model = payload["provider"], payload["model"]
     row = next((r for r in rows if r["provider"] == pid and r["model"] == model), None)
@@ -184,7 +238,8 @@ def forward(payload, rows, store, catalog, transport=open_http):
     if tier not in ("MINIMAL", "LOW", "MEDIUM", "HIGH", "MAX"):
         raise ValueError("Invalid level")
     headers = {"Content-Type": "application/json"}
-    wire = {"model": model, "max_tokens": min(8192, max(128, int(payload.get("max_tokens", 1024))))}
+    wire_model = _wire_model_id(pid, model, base)
+    wire = {"model": wire_model, "max_tokens": min(8192, max(128, int(payload.get("max_tokens", 1024))))}
     key = entry.get("api_key", "")
     if p["style"] == "anthropic":
         endpoint = base if base.endswith("/messages") else base + "/messages"
@@ -199,17 +254,29 @@ def forward(payload, rows, store, catalog, transport=open_http):
             wire["tools"] = tools
         elif payload.get("json_mode"):
             wire["response_format"] = {"type": "json_object"}
-        if pid == "openai" and re.match(r"^(gpt-[56]|o[134])", model):
+        if pid == "openai" and re.match(r"^(gpt-[56]|o[134])", wire_model):
             wire["max_completion_tokens"] = wire.pop("max_tokens")
             wire["reasoning_effort"] = {"MINIMAL": "low", "MAX": "high"}.get(tier, tier.lower())
-        elif pid == "google_gemini" and model.startswith("gemini-3"):
+        elif pid == "google_gemini" and wire_model.startswith("gemini-3"):
             wire["reasoning_effort"] = {"MINIMAL": "low", "MAX": "high"}.get(tier, tier.lower())
-    request = urllib.request.Request(endpoint, data=json.dumps(wire).encode(), headers=headers)
-    with transport(request, timeout=min(60.0, max(0.05, float(payload.get("timeout", 10))))) as stream:
-        raw = stream.read(2_097_153)
-        if len(raw) > 2_097_152:
-            raise ValueError("Response too large")
-        response = json.loads(raw)
+    timeout_val = min(60.0, max(0.05, float(payload.get("timeout", 10))))
+    def _send_wire(body_dict):
+        req = urllib.request.Request(endpoint, data=json.dumps(body_dict).encode(), headers=headers)
+        with transport(req, timeout=timeout_val) as stream:
+            raw_b = stream.read(2_097_153)
+            if len(raw_b) > 2_097_152:
+                raise ValueError("Response too large")
+            return json.loads(raw_b)
+    try:
+        response = _send_wire(wire)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 400 and ("response_format" in wire or "reasoning_effort" in wire):
+            retry_wire = dict(wire)
+            retry_wire.pop("response_format", None)
+            retry_wire.pop("reasoning_effort", None)
+            response = _send_wire(retry_wire)
+        else:
+            raise
     if p["style"] == "anthropic":
         blocks = response["content"]
         msg = {

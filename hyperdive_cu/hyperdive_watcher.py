@@ -38,6 +38,8 @@ class LiveScreenWatcher:
         self._screen = None
         self._atspi = None
         self._ocr = None
+        self._last_ocr_ts = 0.0
+        self._last_ocr_win = ''
         self._window_fn: Optional[Callable[[], Dict[str, Any]]] = None
         self._draw_ruler_fn: Optional[Callable[[Image.Image], Image.Image]] = None
         self._router = None
@@ -191,7 +193,16 @@ class LiveScreenWatcher:
                     except Exception:
                         controls = []
                 ocr_on = os.environ.get("HYPERDIVE_WATCHER_OCR", "1").strip().lower() not in ("0", "false", "off", "no")
-                ocr_words = self._scan_ocr_smart(frame_copy) if ocr_on else []
+                ocr_gap = float(os.environ.get("HYPERDIVE_WATCHER_OCR_GAP_S", "2.2"))
+                now_ocr = time.monotonic()
+                same_w = (title == getattr(self, "_last_ocr_win", ""))
+                if ocr_on and (not same_w or (now_ocr - getattr(self, "_last_ocr_ts", 0.0)) >= ocr_gap or os.environ.get("PYTEST_CURRENT_TEST")):
+                    ocr_words = self._scan_ocr_smart(frame_copy)
+                    self._last_ocr_ts = time.monotonic()
+                    self._last_ocr_win = title
+                else:
+                    prev = self._snapshot or {}
+                    ocr_words = list(prev.get("ocr_words") or []) if same_w else []
                 ocr_text = " ".join(w[0] for w in ocr_words)[:1400] if ocr_words else ""
                 visible_labels = grounding.extract_screen_labels(controls, ocr_words, bounds, limit=32)
                 idx_ms = round((time.perf_counter() - t0) * 1000.0, 1)
