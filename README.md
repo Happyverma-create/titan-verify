@@ -1,4 +1,4 @@
-# McCarthy V15 — based on Cathy Architecture
+# McCarthy V15 — based on Carthy Architecture
 
 **Titan Verify 15.0.0 · HyperDive V35.5 Apex**
 [Download the release ZIP](https://github.com/Happyverma-create/titan-verify/releases/download/v15.0.0/McCarthy-15.0.0.zip) · [Checksums and release notes](https://github.com/Happyverma-create/titan-verify/releases/tag/v15.0.0) · [Windows checks](https://github.com/Happyverma-create/titan-verify/actions/workflows/windows.yml) · [MCP reference](docs/MCP.md) · [Changelog](CHANGELOG.md)
