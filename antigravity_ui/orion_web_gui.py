@@ -31,6 +31,8 @@ PROVIDERS = [
     {"id": "openai", "name": "OpenAI", "cat": "Frontier", "env": "OPENAI_API_KEY", "base": "https://api.openai.com/v1", "style": "openai", "key_url": "https://platform.openai.com/api-keys", "placeholder": "sk-proj-..."},
     {"id": "anthropic", "name": "Anthropic", "cat": "Frontier", "env": "ANTHROPIC_API_KEY", "base": "https://api.anthropic.com/v1", "style": "anthropic", "key_url": "https://console.anthropic.com/settings/keys", "placeholder": "sk-ant-..."},
     {"id": "google_gemini", "name": "Google Gemini (AI Studio)", "cat": "Frontier", "env": "GEMINI_API_KEY", "base": "https://generativelanguage.googleapis.com/v1beta/openai", "style": "openai", "key_url": "https://aistudio.google.com/apikey", "placeholder": "AIza..."},
+    {"id": "chatgpt_codex", "name": "ChatGPT Plan (Codex OAuth)", "cat": "Frontier", "env": "CODEX_OAUTH_MODE", "base": "cli://codex", "style": "cli_oauth", "key_url": "https://chatgpt.com/", "placeholder": "Uses `codex login` (~/.codex/auth.json) — leave blank & click Save"},
+    {"id": "gemini_plan_cli", "name": "Gemini Plan (Gemini CLI OAuth)", "cat": "Frontier", "env": "GEMINI_CLI_OAUTH_MODE", "base": "cli://gemini", "style": "cli_oauth", "key_url": "https://github.com/google-gemini/gemini-cli", "placeholder": "Uses `gemini` OAuth (~/.gemini/oauth_creds.json) — leave blank & click Save"},
     {"id": "xai", "name": "xAI (Grok)", "cat": "Frontier", "env": "XAI_API_KEY", "base": "https://api.x.ai/v1", "style": "openai", "key_url": "https://console.x.ai/", "placeholder": "xai-..."},
     {"id": "meta_ai", "name": "Meta Model API (Muse)", "cat": "Frontier", "env": "META_API_KEY", "base": "https://api.llama.com/v1", "style": "openai", "key_url": "https://llama.developer.meta.com/", "placeholder": "LLM|..."},
     {"id": "mistral", "name": "Mistral AI", "cat": "Frontier", "env": "MISTRAL_API_KEY", "base": "https://api.mistral.ai/v1", "style": "openai", "key_url": "https://console.mistral.ai/api-keys/", "placeholder": "mistral-..."},
@@ -897,6 +899,34 @@ def mask_key(k: str) -> str:
     return f"{k[:4]}...{k[-4:]}"
 
 
+
+def _cli_oauth_default_models(pid: str) -> list:
+    models = []
+    if pid == "chatgpt_codex":
+        cfg = HOME / ".codex" / "config.toml"
+        if cfg.is_file():
+            m = re.search(r'^\s*model\s*=\s*["\x27]([^"\x27]+)["\x27]', cfg.read_text(encoding="utf-8", errors="ignore"), re.M)
+            if m:
+                models.append(m.group(1).strip())
+        for d in ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"):
+            if d not in models:
+                models.append(d)
+    elif pid == "gemini_plan_cli":
+        cfg = HOME / ".gemini" / "settings.json"
+        if cfg.is_file():
+            try:
+                js = json.loads(cfg.read_text(encoding="utf-8", errors="ignore"))
+                cm = js.get("model") or (js.get("general") or {}).get("model")
+                if isinstance(cm, str) and cm.strip():
+                    models.append(cm.strip())
+            except Exception:
+                pass
+        for d in ("gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite"):
+            if d not in models:
+                models.append(d)
+    return models
+
+
 def test_provider_connection(pid: str, key: str, base_url: str) -> dict:
     meta = PROVIDER_MAP.get(pid)
     if not meta:
@@ -904,7 +934,7 @@ def test_provider_connection(pid: str, key: str, base_url: str) -> dict:
     key = (key or "").strip()
     url = (base_url or meta["base"]).rstrip("/")
     style = meta["style"]
-    if not key and style != "local":
+    if not key and style not in ("local", "cli_oauth"):
         return {"ok": False, "message": "API key is empty."}
     hdrs = {"User-Agent": "Orion-V9-Studio/1.0"}
 
@@ -941,6 +971,13 @@ def test_provider_connection(pid: str, key: str, base_url: str) -> dict:
         if pid == "elevenlabs":
             code, _ = req_code("https://api.elevenlabs.io/v1/user", {**hdrs, "xi-api-key": key})
             return {"ok": code == 200, "message": "Verified ElevenLabs key (HTTP 200)" if code == 200 else f"Invalid ElevenLabs key (HTTP {code})"}
+        if style == "cli_oauth":
+            try:
+                import mccarthy_gateway as _mgw
+            except ImportError:
+                from antigravity_ui import mccarthy_gateway as _mgw
+            ok_cli, _bin, msg_cli = _mgw.probe_cli_oauth(pid)
+            return {"ok": ok_cli, "message": msg_cli}
         if style == "local":
             code, _ = req_code(f"{url}/models" if pid != "pollinations" else url, hdrs)
             return {"ok": 200 <= code < 500, "message": f"Local/free endpoint reachable (HTTP {code})"}
@@ -1098,6 +1135,8 @@ def discover_provider_models(pid: str, key: str, base_url: str) -> list:
             req = urllib.request.Request(f"{url}/models", headers={**hdrs, "x-api-key": key, "anthropic-version": "2023-06-01"})
             data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore"))
             raw = [m["id"] if "/" in m["id"] else f"{pid}/{m['id']}" for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
+        elif style == "cli_oauth":
+            return _cli_oauth_default_models(pid)
         elif style in ("openai", "local"):
             h = {**hdrs, "Authorization": f"Bearer {key}"} if key else hdrs
             req = urllib.request.Request(f"{url}/models", headers=h)
@@ -1156,7 +1195,7 @@ def build_owned_models(store: dict) -> list:
     ensure_discovered_models(store, force=False)
     llm_saved = {
         pid: v for pid, v in store.items()
-        if pid not in MEDIA_ONLY_PROVIDERS and isinstance(v, dict) and ((v.get("api_key") and v.get("verified", True)) or (PROVIDER_MAP.get(pid, {}).get("style") == "local" and v.get("enabled")))
+        if pid not in MEDIA_ONLY_PROVIDERS and isinstance(v, dict) and ((v.get("api_key") and v.get("verified", True)) or (PROVIDER_MAP.get(pid, {}).get("style") in ("local", "cli_oauth") and v.get("enabled")))
     }
     by_canon = {}
     for pid, entry in llm_saved.items():
@@ -1629,7 +1668,7 @@ function _cathyPriors(provider, model, caps){
   let g = cset.has("vision") ? 76 : 25;
   let t = 72, a = 74, d = cset.has("tools") ? 78 : 55, v = 35, r = 80, b = 72;
   if (s.includes("live") || s.includes("realtime") || s.includes("audio") || s.includes("omni")) { v = 94; t = Math.max(t, 86); b = Math.max(b, 82); }
-  if (s.includes("flash-lite") || s.includes("mini") || s.includes("haiku") || s.includes("nano") || s.includes("8b") || s.includes("small")) {
+  if (s.includes("flash-lite") || s.includes("mini") || s.includes("haiku") || s.includes("nano") || s.includes("8b") || s.includes("small") || s.includes("luna")) {
     t = 93; b = 90; if (cset.has("vision")) g = 84; a = 74; d = Math.max(d, 82); r = 86;
   } else if (s.includes("flash") || s.includes("sonnet") || s.includes("4o") || s.includes("v4") || s.includes("pixtral") || s.includes("scout") || s.includes("maverick")) {
     if (cset.has("vision")) g = 89; t = 85; a = 84; d = Math.max(d, 87); b = 81; r = 85;
@@ -2481,7 +2520,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             prev = store.get(pid) or {}
             new_key = str(body.get("api_key", "")).strip() or str(prev.get("api_key", "")).strip()
             base_url = str(body.get("base_url", "")).strip() or meta["base"]
-            if not new_key and meta["style"] != "local":
+            if not new_key and meta["style"] not in ("local", "cli_oauth"):
                 return self._json(400, {"ok": False, "message": "Please paste an API key before saving."})
             check = test_provider_connection(pid, new_key, base_url)
             if not check["ok"] and meta["style"] != "local":

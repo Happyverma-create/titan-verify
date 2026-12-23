@@ -9,6 +9,9 @@ import json
 import os
 import re
 import secrets
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -55,6 +58,184 @@ def authorized(headers, token):
     )
 
 
+
+def _find_cli_bin(name: str) -> str:
+    hit = shutil.which(name)
+    if hit:
+        return hit
+    home = Path.home()
+    cands = [
+        home / ".npm-global" / "bin" / name,
+        home / ".local" / "bin" / name,
+        Path("/usr/local/bin") / name,
+        Path("/usr/bin") / name,
+    ]
+    if os.name == "nt":
+        appdata = Path(os.environ.get("APPDATA", str(home / "AppData" / "Roaming")))
+        cands.extend([appdata / "npm" / f"{name}.cmd", appdata / "npm" / f"{name}.exe"])
+    for c in cands:
+        if c.is_file():
+            return str(c)
+    return ""
+
+
+def probe_cli_oauth(pid: str) -> tuple[bool, str, str]:
+    """Return (ready, bin_path, message) for local OAuth subscription CLI providers."""
+    home = Path.home()
+    if pid == "chatgpt_codex":
+        cbin = _find_cli_bin("codex")
+        auth = home / ".codex" / "auth.json"
+        if not cbin:
+            return False, "", "Codex CLI not found. Install: npm i -g @openai/codex && codex login"
+        if not auth.is_file():
+            return False, cbin, "ChatGPT plan not signed in. Run `codex login` in terminal."
+        try:
+            data = json.loads(auth.read_text(encoding="utf-8", errors="ignore"))
+            toks = data.get("tokens") or {}
+            if toks.get("access_token") or toks.get("refresh_token") or data.get("OPENAI_API_KEY"):
+                return True, cbin, f"ChatGPT Plan OAuth verified ({cbin})"
+        except Exception:
+            pass
+        return False, cbin, "~/.codex/auth.json has no active OAuth tokens. Re-run `codex login`."
+    if pid == "gemini_plan_cli":
+        gbin = _find_cli_bin("gemini")
+        oauth = home / ".gemini" / "oauth_creds.json"
+        accts = home / ".gemini" / "google_accounts.json"
+        if not gbin:
+            return False, "", "Gemini CLI not found. Install: npm i -g @google/gemini-cli && gemini"
+        has_auth = (oauth.is_file() and oauth.stat().st_size > 10) or (accts.is_file() and accts.stat().st_size > 10)
+        if not has_auth:
+            return False, gbin, "Gemini plan not signed in. Run `gemini` in terminal and complete Google login."
+        return True, gbin, f"Gemini Plan OAuth verified ({gbin})"
+    return False, "", "Unsupported CLI OAuth provider"
+
+
+def _flatten_messages_for_cli(messages, tools=None, json_mode=False):
+    parts = []
+    img_bytes = None
+    for m in messages:
+        role = str(m.get("role") or "user").upper()
+        content = m.get("content")
+        if isinstance(content, list):
+            texts = []
+            for b in content:
+                if b.get("type") == "text":
+                    texts.append(str(b.get("text") or ""))
+                elif b.get("type") == "image_url":
+                    url = str((b.get("image_url") or {}).get("url") or "")
+                    if url.startswith("data:image/jpeg;base64,"):
+                        img_bytes = base64.b64decode(url.split(",", 1)[1])
+            txt = "\n".join(t for t in texts if t).strip()
+        else:
+            txt = str(content or "").strip()
+        if m.get("tool_calls"):
+            txt = (txt + "\n" if txt else "") + "tool_calls=" + json.dumps(m["tool_calls"], default=str)[:800]
+        if txt:
+            parts.append(f"[{role}] {txt}")
+    if tools:
+        tool_lines = []
+        for t in tools:
+            fn = t.get("function") or {}
+            props = list(((fn.get("parameters") or {}).get("properties") or {}).keys())
+            tool_lines.append(f"- {fn.get('name', '')}({', '.join(props)})")
+        parts.append(
+            "AVAILABLE TOOLS:\n" + "\n".join(tool_lines) +
+            '\nReturn ONLY raw JSON: {"done": false, "tool_calls": [{"name": "...", "args": {...}}], "final_answer": ""}'
+        )
+    elif json_mode:
+        parts.append("IMPORTANT: Reply with ONLY a single valid raw JSON object, no markdown fences and no extra prose.")
+    return "\n\n".join(parts), img_bytes
+
+
+def _extract_cli_json(txt: str):
+    s = str(txt or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z0-9_-]*\s*|\s*```$", "", s, flags=re.S).strip()
+    try:
+        obj = json.loads(s)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        pass
+    m = re.search(r"\{.*\}", s, flags=re.S)
+    if m:
+        try:
+            obj = json.loads(m.group(0))
+            return obj if isinstance(obj, dict) else None
+        except Exception:
+            pass
+    return None
+
+
+def _forward_cli_oauth(pid, model, messages, tools, tier, payload):
+    ready, cbin, detail = probe_cli_oauth(pid)
+    if not ready:
+        raise OSError(detail)
+    prompt_txt, img_bytes = _flatten_messages_for_cli(messages, tools=tools, json_mode=bool(payload.get("json_mode")))
+    timeout_val = min(60.0, max(5.0, float(payload.get("timeout", 25))))
+    effort = {"MINIMAL": "low", "LOW": "low", "MEDIUM": "medium", "HIGH": "high", "MAX": "high"}.get(tier, "low")
+    img_path = out_path = None
+    try:
+        if img_bytes:
+            fd_i, img_path = tempfile.mkstemp(prefix="mc_cli_img_", suffix=".jpg")
+            with os.fdopen(fd_i, "wb") as f:
+                f.write(img_bytes)
+        if pid == "chatgpt_codex":
+            fd_o, out_path = tempfile.mkstemp(prefix="mc_cli_out_", suffix=".txt")
+            os.close(fd_o)
+            cmd = [
+                cbin, "exec", "-m", model,
+                "-c", 'approval_policy="never"',
+                "-c", f'model_reasoning_effort="{effort}"',
+                "-s", "read-only", "--skip-git-repo-check",
+                "-o", out_path,
+            ]
+            if img_path:
+                cmd.extend(["-i", img_path])
+            p = subprocess.run(cmd, input=prompt_txt, capture_output=True, text=True, timeout=timeout_val, cwd=tempfile.gettempdir())
+            raw_txt = Path(out_path).read_text(encoding="utf-8", errors="ignore").strip() if os.path.isfile(out_path) else ""
+            if not raw_txt:
+                raw_txt = (p.stdout or "").strip()
+            if p.returncode != 0 and not raw_txt:
+                raise OSError(f"Codex CLI error: {(p.stderr or p.stdout or '')[:180]}")
+        elif pid == "gemini_plan_cli":
+            cmd = [cbin, "-m", model, "--output-format", "text"]
+            full_prompt = (f"[Image attached at {img_path}]\n" + prompt_txt) if img_path else prompt_txt
+            p = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout_val, cwd=tempfile.gettempdir())
+            raw_txt = (p.stdout or "").strip()
+            if p.returncode != 0 and not raw_txt:
+                raise OSError(f"Gemini CLI error: {(p.stderr or p.stdout or '')[:180]}")
+        else:
+            raise ValueError("Unsupported CLI OAuth provider")
+
+        if not raw_txt:
+            raise ValueError("Empty CLI reply")
+        if tools:
+            parsed = _extract_cli_json(raw_txt)
+            if parsed is not None:
+                tcs = []
+                if parsed.get("done") is not True:
+                    for ci, tc in enumerate(parsed.get("tool_calls") or []):
+                        if isinstance(tc, dict) and tc.get("name"):
+                            tcs.append({
+                                "id": f"cli_{int(time.time()*1000)}_{ci}",
+                                "type": "function",
+                                "function": {"name": str(tc["name"]), "arguments": json.dumps(tc.get("args") or {})},
+                            })
+                msg = {"content": str(parsed.get("final_answer") or "").strip()}
+                if tcs:
+                    msg["tool_calls"] = tcs
+                if msg["content"] or msg.get("tool_calls"):
+                    return {"choices": [{"message": msg}]}
+        return {"choices": [{"message": {"content": raw_txt}}]}
+    finally:
+        for fp in (img_path, out_path):
+            if fp:
+                try:
+                    os.unlink(fp)
+                except OSError:
+                    pass
+
+
 def inventory(catalog, store, media, health=None, probe=None):
     """Return an allowlist, never a config object. Ignore stale or unsupported transports."""
     health = health or {}
@@ -68,16 +249,23 @@ def inventory(catalog, store, media, health=None, probe=None):
         if health.get("blocked_providers", {}).get(pid, 0) > now:
             continue
         style = p.get("style", "openai")
-        if style not in ("openai", "anthropic", "local", "hf"):
+        if style not in ("openai", "anthropic", "local", "hf", "cli_oauth"):
             continue
-        url = urlsplit(e.get("base_url") or p.get("base", ""))
-        if not url.hostname or url.username or url.query or url.fragment:
-            continue
-        if style == "local":
-            if url.hostname not in ("127.0.0.1", "localhost", "::1") or not probe or not probe(url):
+        if style == "cli_oauth":
+            if not e.get("verified", False):
                 continue
-        elif not e.get("api_key") or not e.get("verified", False) or url.scheme != "https":
-            continue
+            ok_cli, _, _ = probe_cli_oauth(pid)
+            if not ok_cli:
+                continue
+        else:
+            url = urlsplit(e.get("base_url") or p.get("base", ""))
+            if not url.hostname or url.username or url.query or url.fragment:
+                continue
+            if style == "local":
+                if url.hostname not in ("127.0.0.1", "localhost", "::1") or not probe or not probe(url):
+                    continue
+            elif not e.get("api_key") or not e.get("verified", False) or url.scheme != "https":
+                continue
         for mid in dict.fromkeys(e.get("models") or []):
             if not isinstance(mid, str) or not IDENT.fullmatch(mid) or not IDENT.fullmatch(pid):
                 continue
@@ -237,6 +425,8 @@ def forward(payload, rows, store, catalog, transport=open_http):
     tier = payload.get("thinking", "MINIMAL")
     if tier not in ("MINIMAL", "LOW", "MEDIUM", "HIGH", "MAX"):
         raise ValueError("Invalid level")
+    if p.get("style") == "cli_oauth":
+        return _forward_cli_oauth(pid, model, messages, tools, tier, payload)
     headers = {"Content-Type": "application/json"}
     wire_model = _wire_model_id(pid, model, base)
     wire = {"model": wire_model, "max_tokens": min(8192, max(128, int(payload.get("max_tokens", 1024))))}
