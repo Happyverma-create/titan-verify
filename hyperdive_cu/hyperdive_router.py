@@ -229,7 +229,7 @@ class SmartModelRouter:
         if lvl in ("MINIMAL", "LOW"):
             flash = [("gemini", m) for m in ("gemini-3.5-flash-lite", "gemini-3.8-flash")] if gemini else []
             return flash + sb + helium
-        models = ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra")
+        models = ("gpt-6.1-terra", "gpt-6.3-astra", "gpt-6.2-sol")
         return ([("codex", m) for m in models] if _codex_logged_in() else []) + helium + sb
 
     def get_cascade(self, thinking_level: str = "LOW") -> List[Tuple[str, str]]:
@@ -336,6 +336,24 @@ class SmartModelRouter:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
+
+    def stream_gemini_actions(self, model_id: str, contents: Any, cfg_kw: Dict[str, Any], thinking_level: str = "MINIMAL"):
+        """Yield incremental Gemini chunks as soon as tokens arrive for concurrent execution."""
+        from google.genai import types
+        kw = dict(cfg_kw)
+        kw.pop("thinking_config", None)
+        kw.pop("thinkingConfig", None)
+        if str(thinking_level or "").upper() in ("NONE", "MINIMAL", "LOW") and "flash" in str(model_id).lower():
+            try:
+                kw["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+            except Exception:
+                pass
+        client = self._get_gemini_client()
+        for chunk in client.models.generate_content_stream(
+            model=model_id, contents=contents, config=types.GenerateContentConfig(**kw)
+        ):
+            yield chunk
+
     def _call_gemini_safe(self, model_id: str, contents: Any, cfg_kw: Dict[str, Any], thinking_level: str):
         from google.genai import types
         kw = dict(cfg_kw)
@@ -343,6 +361,11 @@ class SmartModelRouter:
         kw.pop("thinkingConfig", None)
         if model_id == "gemini-helium":
             kw["thinking_config"] = types.ThinkingConfig(thinking_level=thinking_level)
+        elif str(thinking_level or "").upper() in ("NONE", "MINIMAL", "LOW") and "flash" in str(model_id).lower():
+            try:
+                kw["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+            except Exception:
+                pass
         try:
             return self._get_gemini_client().models.generate_content(
                 model=model_id, contents=contents, config=types.GenerateContentConfig(**kw))

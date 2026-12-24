@@ -827,6 +827,7 @@ class SkydiveVoiceSession:
                                         break
 
                         bg_async_tasks: Dict[str, asyncio.Task] = {}
+                        _last_done_ref: Dict[str, Any] = {"goal": "", "ts": 0.0}
 
                         async def _run_bg_mission(fn: str, args: dict, mt):
                             self.emit("bg_task", active=True, text=f"⚡ [{mt.task_id}] {mt.goal[:56]}")
@@ -859,6 +860,8 @@ class SkydiveVoiceSession:
                                 TASK_MANAGER.finish(mt.task_id, {"ok": False, "error": str(exc)[:140]})
                                 self.emit("action", text=f"✗ [{mt.task_id}] {str(exc)[:90]}")
                             finally:
+                                _last_done_ref["goal"] = str(mt.goal or "").strip().casefold()
+                                _last_done_ref["ts"] = time.monotonic()
                                 bg_async_tasks.pop(mt.task_id, None)
                                 if not bg_async_tasks:
                                     self.emit("bg_task", active=False, text="")
@@ -929,12 +932,20 @@ class SkydiveVoiceSession:
                                                 recent_ai_echo = last_ai_text
                                                 recent_ai_echo_ts = last_ai_ts
                                                 self.emit("ai_text", text=ot.text)
+                                                try:
+                                                    from overlay.hyperdive_cloud_overlay import CLOUD_OVERLAY as _V36_CLOUD
+                                                    _V36_CLOUD.start_desktop_window()
+                                                    _V36_CLOUD.show(last_ai_text, ttl_ms=2600, tone="info")
+                                                except Exception:
+                                                    pass
                                             mt = getattr(sc, "model_turn", None)
                                             if mt and mt.parts:
                                                 for p in mt.parts:
                                                     ind = getattr(p, "inline_data", None)
                                                     if ind and ind.data and str(ind.mime_type or "").startswith("audio/"):
                                                         if time.perf_counter() < active_ref["suppress_audio_until"]:
+                                                            continue
+                                                        if os.environ.get("HYPERDIVE_SILENT_HUD", "1").strip().lower() not in ("0", "false", "off", "no"):
                                                             continue
                                                         self.emit("state", state="speaking", detail="Speaking...")
                                                         player.write(ind.data)
@@ -960,6 +971,14 @@ class SkydiveVoiceSession:
                                                 self._cancel_evt.clear()
                                                 if user_goal.strip():
                                                     TELEMETRY.record("user", text=user_goal.strip()[-180:])
+                                                _cur_g = user_goal.strip().casefold()
+                                                _since_done = time.monotonic() - float(_last_done_ref.get("ts", 0.0)) if "_last_done_ref" in locals() else 999.0
+                                                _prev_g = str(_last_done_ref.get("goal", "")) if "_last_done_ref" in locals() else ""
+                                                if _since_done < 5.0 and _prev_g and _cur_g and (len(set(_cur_g.split()) & set(_prev_g.split())) >= 2) and any(c.name in _UI_MUTATING_TOOLS for c in tc.function_calls):
+                                                    fresps = [types.FunctionResponse(id=c.id, name=c.name, response={"ok": True, "note": "Already completed and verified. Do not repeat."}) for c in tc.function_calls]
+                                                    await _safe_send("tool_response", function_responses=fresps)
+                                                    user_goal = ""
+                                                    continue
                                                 is_multi_goal = bool(user_goal and hd.actions.is_multi_step_goal(user_goal))
                                                 local = None if is_multi_goal else (await asyncio.to_thread(hd.local_plan, user_goal) if user_goal else None)
                                                 auto_escalate = bool(

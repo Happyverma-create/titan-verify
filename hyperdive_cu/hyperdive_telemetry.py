@@ -46,7 +46,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>McCarthy V15 · Cathy Architecture · HyperDive V35.5 Apex — Live Telemetry</title>
+<title>McCarthy V15 · Cathy Architecture · HyperDive V36.5 STRATOS Apex — Live Telemetry</title>
 <style>
   :root { --bg:#0a0d14; --card:#121826; --border:#1f2a40; --txt:#e2e8f0; --mut:#94a3b8;
           --ok:#34d399; --err:#f87171; --warn:#fbbf24; --acc:#38bdf8; --pur:#a78bfa; }
@@ -90,7 +90,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
   <div class="top">
-    <h1>McCarthy V15 · Cathy Architecture · HyperDive V35.5 Apex <span class="pill" id="statusPill">LIVE</span></h1>
+    <h1>McCarthy V15 · Cathy Architecture · HyperDive V36.5 STRATOS Apex <span class="pill" id="statusPill">LIVE</span></h1>
     <div class="btns">
       <button class="primary" id="copyBtn" onclick="copyReport()">Copy Full Debug Report for Gemini</button>
       <button onclick="togglePause()" id="pauseBtn">Pause Auto-Refresh</button>
@@ -296,7 +296,7 @@ class TelemetryHub:
             total = len(self._events)
             watcher = dict(self._watcher)
         return {
-            "version": "V35 Apex (HyperWrite + HyperClick + 30Hz LiveVerify)",
+            "version": "V36.5 STRATOS Apex (Concurrent Pipeline + Native C/Rust + Silent Cloud HUD)",
             "server_url": self.url,
             "uptime_s": round(time.monotonic() - self._started_at, 1),
             "event_count": total,

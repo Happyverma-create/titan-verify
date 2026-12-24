@@ -1843,6 +1843,18 @@ class HyperDiveLogoWindow(QWidget):
                 self.caption.set_pinned_live(True, hint)
                 self.caption.position_below(self)
         elif evt == "bg_task":
+            try:
+                if data.get("active"):
+                    if not hasattr(self, "_bg_watchdog_timer"):
+                        from PyQt6.QtCore import QTimer as _QT
+                        self._bg_watchdog_timer = _QT(self)
+                        self._bg_watchdog_timer.setSingleShot(True)
+                        self._bg_watchdog_timer.timeout.connect(lambda: self._on_engine_event("bg_task", {"active": False, "text": ""}))
+                    self._bg_watchdog_timer.start(14000)
+                elif hasattr(self, "_bg_watchdog_timer"):
+                    self._bg_watchdog_timer.stop()
+            except Exception:
+                pass
             active = bool(data.get("active"))
             d.btn_cancel.setVisible(active)
             if active:
