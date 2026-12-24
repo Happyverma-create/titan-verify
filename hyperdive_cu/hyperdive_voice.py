@@ -783,7 +783,7 @@ class SkydiveVoiceSession:
 
                                 send_end = False
                                 if allow_audio:
-                                    silence_tail_left = 3  # 180ms clean silence tail for faster voice-to-action turn start!
+                                    silence_tail_left = 2  # 120ms ultra-fast silence tail for instant voice-to-action start!
                                     payload = data
                                 elif silence_tail_left > 0:
                                     silence_tail_left -= 1
@@ -812,7 +812,7 @@ class SkydiveVoiceSession:
                             min_gap_s = max(0.55, min(2.5, float(os.environ.get("HYPERDIVE_STREAM_MIN_GAP_S", "2.00"))))
                             while not self._stop_flag.is_set() and not conn_dead.is_set():
                                 await asyncio.sleep(0.10)
-                                if active_ref["user_speaking"] or active_ref["tool_busy"]:
+                                if active_ref["user_speaking"]:
                                     continue
                                 fr = screen.get_latest_or_capture(max_age_ms=120.0)
                                 now = time.perf_counter()
@@ -925,6 +925,19 @@ class SkydiveVoiceSession:
                                                     active_ref["suppress_audio_until"] = 0.0
                                                     user_goal = cand_goal
                                                     self.emit("user_text", text=it.text)
+                                                    if re.search(r"(?:^|\b)(?:stop|cancel|abort|halt|ruko|roko|band\s+karo|रुको|रोको|बंद\s+करो)(?:$|\b)", cand_goal.strip(), re.I):
+                                                        self._cancel_evt.set()
+                                                        TASK_MANAGER.cancel()
+                                                        for _bt in list(bg_async_tasks.values()):
+                                                            _bt.cancel()
+                                                        bg_async_tasks.clear()
+                                                        active_ref["tool_busy"] = False
+                                                        self.emit("bg_task", active=False, text="")
+                                                        try:
+                                                            from overlay.hyperdive_cloud_overlay import CLOUD_OVERLAY as _V37_C
+                                                            _V37_C.show("Stopped immediately.", ttl_ms=1600, tone="warn")
+                                                        except Exception:
+                                                            pass
                                             ot = getattr(sc, "output_transcription", None)
                                             if ot and ot.text:
                                                 last_ai_text = merge_transcript(last_ai_text, ot.text, max_chars=600)
@@ -932,6 +945,12 @@ class SkydiveVoiceSession:
                                                 recent_ai_echo = last_ai_text
                                                 recent_ai_echo_ts = last_ai_ts
                                                 self.emit("ai_text", text=ot.text)
+                                                try:
+                                                    from overlay.hyperdive_cloud_overlay import CLOUD_OVERLAY as _V37_CLOUD
+                                                    _V37_CLOUD.start_desktop_window()
+                                                    _V37_CLOUD.show(last_ai_text, ttl_ms=2400, tone="info")
+                                                except Exception:
+                                                    pass
                                                 try:
                                                     from overlay.hyperdive_cloud_overlay import CLOUD_OVERLAY as _V36_CLOUD
                                                     _V36_CLOUD.start_desktop_window()
@@ -1015,9 +1034,19 @@ class SkydiveVoiceSession:
                                                             result = {**local_result, "already_handled": True}
                                                     elif auto_escalate:
                                                         if escalated_result is None:
-                                                            escalated_result = await _run_and_report("hyperdive_autopilot", {"goal": user_goal})
-                                                            escalated_result["executed_tool"] = "hyperdive_autopilot"
-                                                            escalated_result["auto_escalated_multi_step"] = True
+                                                            _esc_goal = str(user_goal or fn)
+                                                            _mt = TASK_MANAGER.create("hyperdive_autopilot", _esc_goal, cancel_evt=threading.Event())
+                                                            bg_async_tasks[_mt.task_id] = asyncio.create_task(_run_bg_mission("hyperdive_autopilot", {"goal": _esc_goal}, _mt))
+                                                            escalated_result = {
+                                                                "ok": True,
+                                                                "started_in_background": True,
+                                                                "executed_tool": "hyperdive_autopilot",
+                                                                "auto_escalated_multi_step": True,
+                                                                "task_id": _mt.task_id,
+                                                                "status": "running",
+                                                                "goal": _esc_goal[:140],
+                                                                "note": "Running concurrently in background so user can say stop or steer anytime without disconnecting voice.",
+                                                            }
                                                             result = escalated_result
                                                         else:
                                                             result = {**escalated_result, "already_handled": True}

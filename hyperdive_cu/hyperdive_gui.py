@@ -1850,7 +1850,7 @@ class HyperDiveLogoWindow(QWidget):
                         self._bg_watchdog_timer = _QT(self)
                         self._bg_watchdog_timer.setSingleShot(True)
                         self._bg_watchdog_timer.timeout.connect(lambda: self._on_engine_event("bg_task", {"active": False, "text": ""}))
-                    self._bg_watchdog_timer.start(14000)
+                    self._bg_watchdog_timer.start(8500)
                 elif hasattr(self, "_bg_watchdog_timer"):
                     self._bg_watchdog_timer.stop()
             except Exception:
@@ -1867,6 +1867,10 @@ class HyperDiveLogoWindow(QWidget):
                 self._state = "listening"
                 d.lbl_state.setText("Listening")
                 d.dot.setStyleSheet("color: #22c55e; font-size: 10px; background: transparent;")
+                try:
+                    self.caption.set_pinned_live(True, "Listening...")
+                except Exception:
+                    pass
         elif evt == "user_text":
             chunk = str(data.get("text", ""))
             now = time.monotonic()
