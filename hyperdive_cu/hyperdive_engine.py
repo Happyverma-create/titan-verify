@@ -8,6 +8,7 @@ import io
 import json
 import math
 import os
+import sys
 os.environ.setdefault("OMP_THREAD_LIMIT", "1")
 import re
 import shlex
@@ -1516,40 +1517,26 @@ class LinuxFastActuator:
         s = str(text or "")
         _tw_env = os.environ.get("HYPERDIVE_TYPEWRITER", "1").strip().lower()
         _want_tw = (_tw_env not in ("0", "false", "off", "no")) and (not os.environ.get("PYTEST_CURRENT_TEST") or mode in ("stream", "typewriter"))
-        if _want_tw and mode != "paste" and len(s) <= 2200 and (shutil.which("xdotool") or sys.platform == "win32"):
+        if _want_tw and mode != "paste" and len(s) <= 2200 and (s.isascii() or sys.platform == "win32") and (shutil.which("xdotool") or sys.platform == "win32"):
             if clear_first:
                 self.press_keys("ctrl+a")
                 time.sleep(0.012)
                 self.press_keys("BackSpace")
                 time.sleep(0.012)
             if s:
-                has_unicode = any(ord(c) > 126 for c in s)
-                if has_unicode and sys.platform != "win32":
-                    for _ck in re.findall(r"\S+\s*|\n", s):
-                        if _ck == "\n":
+                try:
+                    from hyperdive_typewriter import HumanTypewriter as _HTW
+                    _tw = _HTW()
+                    _res = _tw.type_text(s, cps=44 if SPEED_CTRL.is_fast() else 30, jitter_ms=10, press_enter=False, max_duration_s=10.0)
+                    if not _res.ok and _res.chars_typed == 0:
+                        raise RuntimeError(_res.aborted_reason or "typewriter_fallback")
+                except Exception:
+                    for _line_i, _line in enumerate(s.split("\n")):
+                        if _line_i > 0:
                             self.press_keys("Return")
-                            time.sleep(0.045)
-                            continue
-                        hyperwrite_fast(
-                            _ck, clipboard_op=clipboard_op, press_keys=self.press_keys,
-                            is_terminal=is_foreground_terminal, fast_mode=True, clear_first=False,
-                            ptr=self.ptr, xdotool_run=(lambda cmd: subprocess.run(cmd, check=True)) if shutil.which("xdotool") else None,
-                        )
-                        time.sleep(0.032)
-                else:
-                    try:
-                        from hyperdive_typewriter import HumanTypewriter as _HTW
-                        _tw = _HTW()
-                        _res = _tw.type_text(s, cps=44 if SPEED_CTRL.is_fast() else 30, jitter_ms=10, press_enter=False, max_duration_s=10.0)
-                        if not _res.ok and _res.chars_typed == 0:
-                            raise RuntimeError(_res.aborted_reason or "typewriter_fallback")
-                    except Exception:
-                        for _line_i, _line in enumerate(s.split("\n")):
-                            if _line_i > 0:
-                                self.press_keys("Return")
-                                time.sleep(0.04)
-                            if _line:
-                                subprocess.run(["xdotool", "type", "--delay", "22", "--clearmodifiers", "--", _line], check=True)
+                            time.sleep(0.04)
+                        if _line:
+                            subprocess.run(["xdotool", "type", "--delay", "22", "--clearmodifiers", "--", _line], check=True)
             return f"write({len(s)}c,human_typewriter,enter={press_enter})"
         out_log, _ms = hyperwrite_fast(
             s, clipboard_op=clipboard_op, press_keys=self.press_keys, is_terminal=is_foreground_terminal,

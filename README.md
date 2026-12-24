@@ -1,7 +1,7 @@
-# McCarthy V15 — based on Carthy Architecture
+# McCarthy V15 — based on Cathy Architecture
 
-**Titan Verify 15.0.0 · HyperDive V35.5 Apex**
-[Download the release ZIP](https://github.com/Happyverma-create/titan-verify/releases/download/v15.0.0/McCarthy-15.0.0.zip) · [Checksums and release notes](https://github.com/Happyverma-create/titan-verify/releases/tag/v15.0.0) · [Windows checks](https://github.com/Happyverma-create/titan-verify/actions/workflows/windows.yml) · [MCP reference](docs/MCP.md) · [Changelog](CHANGELOG.md)
+**Titan Verify 15.1.0 · HyperDive V37.5**
+[Download the release ZIP](https://github.com/Happyverma-create/titan-verify/releases/download/v15.1.0/McCarthy-15.1.0.zip) · [Checksums and release notes](https://github.com/Happyverma-create/titan-verify/releases/tag/v15.1.0) · [Windows checks](https://github.com/Happyverma-create/titan-verify/actions/workflows/windows.yml) · [MCP reference](docs/MCP.md) · [Changelog](CHANGELOG.md)
 
 McCarthy gives a coding agent 42 intelligence tools and 3 independent review tools. HyperDive adds a desktop assistant with a text box, live voice, screen grounding and action verification. Both can use the same Setup Studio provider accounts. You decide which providers to enable. Installation leaves `mode_models.json` and the native Helium effort controls intact.
 
@@ -39,8 +39,8 @@ Local screen work and external inference have different privacy boundaries. Open
 
 ## Windows desktop installation
 
-1. Download **McCarthy-15.0.0.zip** and **SHA256SUMS.txt** under **Releases → McCarthy V15 → Assets**. [Check the download](#1-download-and-check-on-windows). Install 64-bit CPython 3.12 with the Python launcher.
-2. Right-click the ZIP, select **Extract All**, and open the extracted **titan-verify-15.0.0** folder. Keep this folder in a writable location. Close BetterGravity before updating its settings.
+1. Download **McCarthy-15.1.0.zip** and **SHA256SUMS.txt** under **Releases → McCarthy V15 → Assets**. [Check the download](#1-download-and-check-on-windows). Install 64-bit CPython 3.12 with the Python launcher.
+2. Right-click the ZIP, select **Extract All**, and open the extracted **titan-verify-15.1.0** folder. Keep this folder in a writable location. Close BetterGravity before updating its settings.
 3. Right-click the folder background, choose **Open in Terminal**, select PowerShell, and run the following as your normal user.
 
 ```powershell
@@ -210,15 +210,15 @@ For just the new routing and Windows tests, run `python -m pytest -q tests/test_
 
 ## 1. Download and check on Windows
 
-1. Open [Releases](https://github.com/Happyverma-create/titan-verify/releases). Open **McCarthy V15** and expand **Assets**. Download **McCarthy-15.0.0.zip** and **SHA256SUMS.txt** to Downloads. The ZIP includes the project, launcher, setup scripts, plugin, both themes, native source, examples and tests.
+1. Open [Releases](https://github.com/Happyverma-create/titan-verify/releases). Open **McCarthy V15** and expand **Assets**. Download **McCarthy-15.1.0.zip** and **SHA256SUMS.txt** to Downloads. The ZIP includes the project, launcher, setup scripts, plugin, both themes, native source, examples and tests.
 2. To check the download, right-click **Start → Terminal** and use the PowerShell tab. Compare the long hex string printed by the first command with the ZIP row in the second. Stop if they differ.
    ```powershell
    Set-Location "$HOME\Downloads"
-   (Get-FileHash ".\McCarthy-15.0.0.zip" -Algorithm SHA256).Hash
+   (Get-FileHash ".\McCarthy-15.1.0.zip" -Algorithm SHA256).Hash
    Get-Content ".\SHA256SUMS.txt"
    ```
 3. Check Python in a new terminal with `python --version` or `py -3 --version`. Use Python 3.10 or newer. The Windows release workflow uses 64-bit CPython 3.12. If Python is missing, open [Python for Windows](https://www.python.org/downloads/windows/), choose a supported Python 3 Windows installer for your processor, and run it. With the traditional installer select **Add python.exe to PATH → Install Now**. Reopen Terminal and check again.
-4. In **File Explorer → Downloads**, right-click the ZIP, choose **Extract All…**, select a permanent writable location such as `C:\Users\YourName\Tools` and click **Extract**. Open the inner **titan-verify-15.0.0** folder. You should see `McCarthy.cmd`, `README.md`, `scripts` and `antigravity_ui` together. Avoid running the launcher inside the ZIP.
+4. In **File Explorer → Downloads**, right-click the ZIP, choose **Extract All…**, select a permanent writable location such as `C:\Users\YourName\Tools` and click **Extract**. Open the inner **titan-verify-15.1.0** folder. You should see `McCarthy.cmd`, `README.md`, `scripts` and `antigravity_ui` together. Avoid running the launcher inside the ZIP.
 5. Double-click **McCarthy.cmd**. Windows may hide the extension and show **McCarthy** with type **Windows Command Script**. Enter **1**. Look for these three lines. Missing optional tools are listed separately.
    ```text
    [OK] orion-intelligence / 42 tools
@@ -281,6 +281,15 @@ The included plugin changes the Antigravity interface and sends mode selections 
 | Gemini Helium | Base | Ordinary host behavior |
 
 These are **workflow labels**. Selecting one does not download a model, grant account access, establish a benchmark ranking or switch the host to a named frontier model. **Max** requests the host's highest supported effort. **Deep** is an independent McCarthy budget option. A selection in the UI does not by itself prove that a tool ran. Check tool output and receipts. The tagged verification workflows require the [skills and CLI](#6-install-the-optional-cli-and-skills).
+
+### Restore a missing Claude Code profile banner
+
+1. Save your work and fully quit Antigravity. Leave your saved profile in place.
+2. Open a terminal in the extracted folder. On Windows, run `.\McCarthy.cmd banner`. On Linux, run `sh scripts/mccarthy banner`. If no profile is enabled, open Setup Studio, choose the banner settings, enter your display name, optionally choose a photo, and save.
+3. Reopen Antigravity. Check above **Settings** and below the HyperDive card. Resize the sidebar once. The profile should remain visible even if the bridge is still starting.
+4. To remove the banner, use the removal control in Setup Studio and restart Antigravity. The installer keeps a copy of the previous BetterGravity settings in `settings.before-banner.bak` when updating the enabled list.
+
+The installed plugin contains a local copy of the display profile and photo for offline use. Keep that folder private. The release ZIP contains only the renderer. The display label has no effect on account access or model selection.
 
 ## 4. Configure providers in Setup Studio
 
@@ -382,6 +391,13 @@ From the extracted folder, run `python3 -B scripts/setup_orion.py check` and the
 
 
 ## Reasoning and cost controls
+
+In 15.1, choose **Fable 5.2 → High or Max** for adaptive review, or pass `mode="intelligence"` to the solver. Use `efficiency="deep"` for up to four analysis calls on the hardest plans or when supplied sources disagree. Set `max_rounds` and `limits.max_requests` to cap work. Economy keeps its shorter path. Supplying sources defaults to local processing. Only set `local_only=false` if you want selected excerpts sent to configured providers.
+
+- Two independent drafts can be followed by a targeted challenge and a synthesis. Orion checks differing values and polarity, citation errors, one-sided claims, and coverage of the question. A grounded draft can survive a weaker rewrite. Review signals flag items for inspection and never certify a factual answer.
+- Code retries use the actual failing check. A repeated wrong output on the same input triggers a different representation. The solver samples up to four public examples and keeps blind cases out of prompts.
+- Inspect `review`, `selected_proposal` (zero-based), `citations` and `usage` where present. Provider errors can leave a partial set of drafts. With zero permitted requests the solver uses local evidence when available.
+
 
 Use `adaptive_solve` for a single resource budget across the solve. `efficiency` is a McCarthy option. Antigravity's native reasoning effort and other workflows have separate controls. Changing a profile leaves the configured models, route order and prices intact.
 
@@ -555,7 +571,7 @@ Provide a trusted `eval_cmd` to `evolve_init`. Print one line such as `ORION_EVA
 
 ## Local verification
 
-The VINCE V8 verification package is version 15.0.0. Its workflows are `/intelligence`, `/titan`, `/titan-max`, `/titan-gpu`, `/redteam`, `/mutate`, `/diff-audit`, `/heal` and `/ship`. After installation, use `/reload-skills` and inspect `/hooks` in a supporting client. The intelligence stop hook requires a Fusion receipt. The max and GPU modes require a critic receipt.
+The VINCE V8 verification package is version 15.1.0. Its workflows are `/intelligence`, `/titan`, `/titan-max`, `/titan-gpu`, `/redteam`, `/mutate`, `/diff-audit`, `/heal` and `/ship`. After installation, use `/reload-skills` and inspect `/hooks` in a supporting client. The intelligence stop hook requires a Fusion receipt. The max and GPU modes require a critic receipt.
 
 ```bash
 python -m pytest -q

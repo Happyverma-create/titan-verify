@@ -1,5 +1,11 @@
 # Changelog
 
+## McCarthy 15.1.0
+
+- Restore saved Claude Code profiles on BetterGravity and keep one banner visible across offline startup and sidebar redraws.
+- Add evidence comparisons, targeted challenges within deep budgets, and code retries guided by verifier failures. Keep existing provider choices and Helium controls.
+- Include HyperDive V37.5, restore OCR precision and delayed echo detection, and preserve Unicode text when typing on Linux.
+
 ## McCarthy V15 — based on Cathy Architecture (15.0.0)
 
 - Bundle HyperDive V35.5 Apex, the BetterGravity sidebar and the 30 Hz local watcher.

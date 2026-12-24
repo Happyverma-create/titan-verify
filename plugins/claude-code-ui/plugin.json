@@ -1,7 +1,7 @@
 {
   "name": "orion-claude-code-ui",
   "displayName": "McCarthy V15 — based on Cathy Architecture \u2014 Claude Code UI & Model/Effort Switcher",
-  "version": "15.0.0",
+  "version": "15.1.0",
   "description": "Standalone BetterGravity plugin adding the Claude Code dark UI, centered prompt bar, silent model dropdown, and Gemini Helium effort switcher to Antigravity.",
   "plugins": [
     "titan-mode-switcher"

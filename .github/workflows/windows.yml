@@ -23,10 +23,10 @@ jobs:
       - name: Extract a clean, versioned ZIP in a path with spaces
         shell: pwsh
         run: |
-          git archive --format=zip --prefix=titan-verify-15.0.0/ -o "$env:RUNNER_TEMP\Orion.zip" HEAD
+          git archive --format=zip --prefix=titan-verify-15.1.0/ -o "$env:RUNNER_TEMP\Orion.zip" HEAD
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Expand-Archive -LiteralPath "$env:RUNNER_TEMP\Orion.zip" -DestinationPath "$env:RUNNER_TEMP\Orion Test"
-          "ORION_ROOT=$env:RUNNER_TEMP\Orion Test\titan-verify-15.0.0" >> $env:GITHUB_ENV
+          "ORION_ROOT=$env:RUNNER_TEMP\Orion Test\titan-verify-15.1.0" >> $env:GITHUB_ENV
       - name: Exercise the Windows launcher, MCP registration and plugin installation
         shell: pwsh
         run: |
@@ -56,7 +56,7 @@ jobs:
           Set-Location -LiteralPath $env:ORION_ROOT
           g++ --version
           rustc --version
-          python -m pytest -q --tb=short tests/test_release_setup.py tests/test_receipts.py tests/test_cross_platform.py tests/test_orion_v10.py tests/test_orion_v11.py tests/test_orion_v12.py tests/test_orion_v13.py tests/test_windows_platform.py tests/test_cathy.py -k "not test_cpp_sanitizer_and_oracle"
+          python -m pytest -q --tb=short tests/test_release_setup.py tests/test_receipts.py tests/test_cross_platform.py tests/test_orion_v10.py tests/test_orion_v11.py tests/test_orion_v12.py tests/test_orion_v13.py tests/test_windows_platform.py tests/test_cathy.py tests/test_orion_v15.py plugins/claude-code-ui/tests -k "not test_cpp_sanitizer_and_oracle"
       - name: Exercise the stdio API against a loopback fixture
         if: success() || failure()
         shell: pwsh

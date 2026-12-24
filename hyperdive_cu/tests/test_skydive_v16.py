@@ -526,7 +526,7 @@ LEVELS = ("MINIMAL", "LOW", "MEDIUM", "HIGH")
 SB = ("sandbase", "deepseek/deepseek-v4.1-flash-1214")
 FLASH = [("gemini", "gemini-3.5-flash-lite"), ("gemini", "gemini-3.8-flash")]
 HELIUM = ("gemini", "gemini-helium")
-DEEP = [("codex", name) for name in ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra")]
+DEEP = [("codex", name) for name in ("gpt-6.1-terra", "gpt-6.3-astra", "gpt-6.2-sol")]
 
 
 @pytest.fixture
@@ -604,7 +604,12 @@ class TestRouter:
         opts = constructor.call_args.kwargs["http_options"]
         assert opts.timeout == 15000 and opts.retry_options.attempts == 1
         actual = client.models.generate_content.call_args.kwargs["config"].model_dump(exclude_none=True)
-        assert ("thinking_config" in actual) == (model == HELIUM)
+        if model == HELIUM:
+            assert actual["thinking_config"]["thinking_level"] == level
+        elif level in ("MINIMAL", "LOW"):
+            assert actual["thinking_config"] == {"thinking_budget": 0}
+        else:
+            assert "thinking_config" not in actual
 
     @pytest.mark.parametrize("prefix", ["text", "{oops}", '{"stale":true}', "{}", "analysis {nested", chr(96)*3+"json\n"])
     @pytest.mark.parametrize("suffix", ["", "\n"+chr(96)*3, "noise", " {unfinished", "\nend."])

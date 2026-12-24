@@ -51,7 +51,7 @@ def check() -> None:
                     "params": {
                         "protocolVersion": "2024-11-05",
                         "capabilities": {},
-                        "clientInfo": {"name": "orion-setup", "version": "15.0.0"},
+                        "clientInfo": {"name": "orion-setup", "version": "15.1.0"},
                     },
                 },
                 {"method": "tools/list"},
@@ -111,6 +111,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("check")
+    commands.add_parser("banner", help="Reinstall and enable your saved sidebar profile")
     mcp = commands.add_parser("register")
     mcp.add_argument("--config", type=Path)
     mcp.add_argument("--media", action="store_true")
@@ -137,6 +138,11 @@ def main() -> int:
         command = ("check", "register", "plugin", "bridge", "studio")[int(choice) - 1]
     if command == "check":
         check()
+    elif command == "banner":
+        sys.path.insert(0, str(ROOT / "antigravity_ui"))
+        from orion_web_gui import repair_ultra_banner
+        repair_ultra_banner()
+        print("Restored the saved banner. Reload Antigravity to load the updated plugin.")
     elif command == "register":
         register(getattr(args, "config", None), media=getattr(args, "media", False))
     elif command == "plugin":

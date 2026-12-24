@@ -2,6 +2,7 @@
 """McCarthy V15 — based on Cathy Architecture Web Setup Studio: 70+ providers, key manager, Top-10 model picker per mode, and 1-click installer."""
 import base64
 import mccarthy_gateway as cathy
+import orion_banner as banner
 import json
 import os
 import sys
@@ -379,7 +380,7 @@ PFP_EXT_MAP = {"image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "
 def find_pfp_file() -> Path:
     for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
         p = TITAN_DIR / f"ultra_pfp{ext}"
-        if p.is_file():
+        if p.is_file() and not p.is_symlink():
             return p
     return None
 
@@ -416,184 +417,65 @@ def read_ultra_banner() -> dict:
 
 
 def save_pfp_data_url(data_url: str) -> str:
-    data_url = (data_url or "").strip()
-    if not data_url.startswith("data:") or ";base64," not in data_url:
-        return ""
-    header, b64 = data_url.split(";base64,", 1)
-    mime = header[5:].lower().strip()
-    ext = PFP_EXT_MAP.get(mime, ".png")
-    raw = base64.b64decode(b64, validate=False)
-    if not raw or len(raw) > 5 * 1024 * 1024:
-        return ""
-    for old_ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
-        (TITAN_DIR / f"ultra_pfp{old_ext}").unlink(missing_ok=True)
-    dest = TITAN_DIR / f"ultra_pfp{ext}"
-    secure_write_bytes(dest, raw)
+    header, marker, b64 = data_url.partition(";base64,")
+    mime = header.removeprefix("data:").lower()
+    if not marker or not header.startswith("data:") or mime not in PFP_EXT_MAP:
+        raise ValueError("Choose a PNG, JPEG, WebP or GIF image")
+    raw = base64.b64decode(b64, validate=True)
+    if not raw or len(raw) > banner.MAX_IMAGE:
+        raise ValueError("Choose an image up to 5 MiB")
+    dest = TITAN_DIR / ("ultra_pfp" + PFP_EXT_MAP[mime])
+    banner.replace(dest, raw)
+    for ext in banner.MIME:
+        other = TITAN_DIR / ("ultra_pfp" + ext)
+        if other != dest:
+            other.unlink(missing_ok=True)
     return str(dest)
 
 
-def secure_write_bytes(path: Path, data: bytes):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_bytes(data)
-    if os.name != "nt":
-        os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)
-    tmp.replace(path)
-
 def build_ultra_plugin_js(name: str, badge: str) -> str:
-    safe_name = json.dumps(name)
-    safe_badge = json.dumps(badge or "Ultra subscriber")
-    return f"""// McCarthy V15 — based on Cathy Architecture — Claude Code Ultra Sidebar Banner Plugin
-(function () {{
-  const USER_NAME = {safe_name};
-  const BADGE_TEXT = {safe_badge};
-  const BANNER_ID = "orion-claude-ultra-banner";
+    profile = read_ultra_banner()
+    profile.update(enabled=True, name=name, badge=badge or "Ultra subscriber")
+    return banner.render(REPO_DIR, profile, find_pfp_file())
 
-  function injectStyle() {{
-    if (document.getElementById(BANNER_ID + "-style")) return;
-    const st = document.createElement("style");
-    st.id = BANNER_ID + "-style";
-    st.textContent = `
-      #${{BANNER_ID}} {{
-        margin: 8px 10px 10px 10px;
-        padding: 10px 11px;
-        border-radius: 11px;
-        background: linear-gradient(135deg, rgba(217,119,87,0.16), rgba(30,28,32,0.95));
-        border: 1px solid rgba(217,119,87,0.55);
-        box-shadow: 0 2px 10px rgba(0,0,0,0.28);
-        display: flex;
-        align-items: center;
-        gap: 9px;
-        font-family: Inter, system-ui, -apple-system, sans-serif;
-        user-select: none;
-        flex-shrink: 0;
-      }}
-      #${{BANNER_ID}} .ou-avatar {{
-        width: 28px; height: 28px; border-radius: 8px;
-        background: linear-gradient(135deg, #d97757, #f59e0b);
-        color: #141210; font-weight: 800; font-size: 12px;
-        display: flex; align-items: center; justify-content: center; flex-shrink: 0;
-      }}
-      #${{BANNER_ID}} .ou-meta {{ min-width: 0; flex: 1; }}
-      #${{BANNER_ID}} .ou-row {{ display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }}
-      #${{BANNER_ID}} .ou-name {{
-        color: #f3f4f6; font-size: 12.5px; font-weight: 700;
-        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 115px;
-      }}
-      #${{BANNER_ID}} .ou-pill {{
-        font-size: 10px; font-weight: 700; letter-spacing: 0.2px;
-        padding: 2px 7px; border-radius: 999px;
-        background: linear-gradient(90deg, #d97757, #e89b6c);
-        color: #161311; white-space: nowrap;
-      }}
-      #${{BANNER_ID}} .ou-sub {{
-        color: #c8a293; font-size: 10.5px; margin-top: 2px; font-weight: 500;
-      }}
-    `;
-    document.head.appendChild(st);
-  }}
 
-  function findSidebar() {{
-    const els = Array.from(document.querySelectorAll("button, a, div, span"));
-    const anchor = els.find(el => {{
-      const t = (el.textContent || "").trim();
-      return t === "Settings" || t === "+ New Conversation" || t === "New Conversation";
-    }});
-    if (anchor) {{
-      let p = anchor.parentElement;
-      for (let i = 0; i < 8 && p; i++) {{
-        const r = p.getBoundingClientRect();
-        if (r.width >= 150 && r.width <= 420 && r.height >= 260 && r.left < 80) return p;
-        p = p.parentElement;
-      }}
-    }}
-    return document.querySelector("aside, nav") || null;
-  }}
-
-  function mount() {{
-    if (!USER_NAME) return;
-    injectStyle();
-    if (document.getElementById(BANNER_ID)) return;
-    const sidebar = findSidebar();
-    const initials = USER_NAME.split(/\\s+/).map(w => w[0] || "").join("").slice(0, 2).toUpperCase() || "U";
-    const card = document.createElement("div");
-    card.id = BANNER_ID;
-    card.innerHTML = `
-      <div class="ou-avatar">${{initials}}</div>
-      <div class="ou-meta">
-        <div class="ou-row">
-          <span class="ou-name" title="${{USER_NAME}}">${{USER_NAME}}</span>
-          <span class="ou-pill">${{BADGE_TEXT}}</span>
-        </div>
-        <div class="ou-sub">Claude Code Ultra</div>
-      </div>
-    `;
-    if (sidebar) {{
-      const settingsEl = Array.from(sidebar.querySelectorAll("button, a, div")).find(
-        el => (el.textContent || "").trim() === "Settings"
-      );
-      if (settingsEl && settingsEl.parentElement && sidebar.contains(settingsEl.parentElement)) {{
-        settingsEl.parentElement.insertBefore(card, settingsEl);
-      }} else {{
-        sidebar.appendChild(card);
-      }}
-    }} else {{
-      card.style.position = "fixed";
-      card.style.left = "10px";
-      card.style.bottom = "48px";
-      card.style.width = "220px";
-      card.style.zIndex = "9999";
-      document.body.appendChild(card);
-    }}
-  }}
-
-  const obs = new MutationObserver(() => mount());
-  if (document.body) obs.observe(document.body, {{ childList: true, subtree: true }});
-  setTimeout(mount, 600);
-  setInterval(mount, 2500);
-}})();
-"""
+def repair_ultra_banner() -> None:
+    profile = read_ultra_banner()
+    if not profile.get("enabled") or not str(profile.get("name") or "").strip():
+        raise ValueError("Save your profile in Setup Studio first")
+    banner.apply(REPO_DIR, get_bettergravity_dir(), profile, find_pfp_file())
 
 
 def install_ultra_banner_plugin(name: str, badge: str = "Ultra subscriber", pfp_data_url: str = "", theme: str = "default") -> dict:
-    name = (name or "").strip()
-    badge = (badge or "Ultra subscriber").strip()
-    if not name:
+    if not name.strip():
         return {"ok": False, "message": "Enter your name first."}
-    ensure_dirs()
-    if pfp_data_url:
-        save_pfp_data_url(pfp_data_url)
-    pfp = find_pfp_file()
-    cfg = {"enabled": True, "name": name, "badge": badge, "theme": theme if theme in BANNER_THEMES else "default", "has_pfp": bool(pfp), "pfp_url": f"http://127.0.0.1:50888/ultra-pfp?t={int(pfp.stat().st_mtime)}" if pfp else "", "updated_at": datetime.now(timezone.utc).isoformat()}
-    ULTRA_BANNER_FILE.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-    manifest = {
-        "name": "orion-ultra-banner",
-        "displayName": "Orion Claude Code Ultra Banner",
-        "version": "1.0.0",
-        "description": "Displays a Claude Code Ultra subscriber banner beside your name in the Antigravity left sidebar.",
-        "main": "index.js",
-    }
-    js_code = build_ultra_plugin_js(name, badge)
-    targets = [get_bettergravity_dir() / "plugins" / "orion-ultra-banner"]
-    if os.name == "nt":
-        alt = HOME / ".config/BetterGravity/plugins/orion-ultra-banner"
-        if alt not in targets:
-            targets.append(alt)
-    for dst in targets:
-        dst.mkdir(parents=True, exist_ok=True)
-        (dst / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        (dst / "index.js").write_text(js_code, encoding="utf-8")
-    return {"ok": True, "message": f"Installed Claude Code Ultra banner for '{name}' ({badge}) in {targets[0]}. Restart Antigravity to see it in the left sidebar."}
+    try:
+        with banner.LOCK:
+            folder = get_bettergravity_dir()
+            banner.settings(folder, True)
+            if pfp_data_url:
+                save_pfp_data_url(pfp_data_url)
+            cfg = read_ultra_banner()
+            cfg.update(enabled=True, name=name.strip()[:120], badge=badge.strip()[:80] or "Ultra subscriber",
+                       theme=theme if theme in BANNER_THEMES else "default",
+                       updated_at=datetime.now(timezone.utc).isoformat())
+            banner.apply(REPO_DIR, folder, cfg, find_pfp_file())
+            banner.replace(ULTRA_BANNER_FILE, (json.dumps(cfg, indent=2)+"\n").encode())
+    except (ValueError, OSError) as exc:
+        return {"ok": False, "message": f"Banner could not be saved. {exc}"}
+    return {"ok": True, "message": "Banner saved and enabled. Reload Antigravity to load the updated plugin."}
 
 
 def remove_ultra_banner_plugin() -> dict:
-    ULTRA_BANNER_FILE.unlink(missing_ok=True)
-    for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
-        (TITAN_DIR / f"ultra_pfp{ext}").unlink(missing_ok=True)
-    for dst in (get_bettergravity_dir() / "plugins" / "orion-ultra-banner", HOME / ".config/BetterGravity/plugins/orion-ultra-banner"):
-        if dst.exists():
-            shutil.rmtree(dst, ignore_errors=True)
-    return {"ok": True, "message": "Removed Claude Code Ultra sidebar banner plugin. Restart Antigravity."}
+    try:
+        with banner.LOCK:
+            banner.apply(REPO_DIR, get_bettergravity_dir(), None)
+            ULTRA_BANNER_FILE.unlink(missing_ok=True)
+            for ext in banner.MIME:
+                (TITAN_DIR / f"ultra_pfp{ext}").unlink(missing_ok=True)
+    except (ValueError, OSError) as exc:
+        return {"ok": False, "message": f"Banner could not be removed. {exc}"}
+    return {"ok": True, "message": "Banner disabled. Reload Antigravity."}
 # ORION_ULTRA_BANNER_END
 
 
@@ -2477,15 +2359,31 @@ function renderUltraPreview() {
   const badge = (document.getElementById("ubBadge")?.value || "").trim() || "Ultra subscriber";
   const th = UB_THEMES[document.getElementById("ubTheme")?.value || "default"] || UB_THEMES.default;
   const init = name.split(/\s+/).map(w => w[0] || "").join("").slice(0, 2).toUpperCase() || "U";
-  const avHtml = UB_PFP_URL
-    ? `<img src="${UB_PFP_URL}" alt="" style="width:28px;height:28px;border-radius:8px;object-fit:cover;flex-shrink:0">`
-    : `<div style="width:28px;height:28px;border-radius:8px;background:${th.av};color:#111;font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center;flex-shrink:0">${init}</div>`;
   const el = document.getElementById("ubPreview");
   if (!el) return;
-  el.innerHTML = `<div style="padding:10px 11px;border-radius:11px;background:${th.bg};border:1px solid ${th.bd};display:flex;align-items:center;gap:9px">
-    ${avHtml}
-    <div><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><strong style="font-size:13px">${name}</strong><span style="font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:${th.pill};color:${th.pfg}">${badge}</span></div><div style="font-size:10.5px;color:${th.sub};margin-top:2px">Claude Code Ultra</div></div>
-  </div>`;
+  const part = (tag, text, style) => {
+    const x = document.createElement(tag);
+    x.textContent = text;
+    Object.assign(x.style, style);
+    return x;
+  };
+  const card = part("div","",{border:"1px solid "+th.bd,background:th.bg,display:"flex",alignItems:"center",
+    gap:"9px",borderRadius:"11px",padding:"10px 11px",overflowWrap:"anywhere"});
+  const av = part("div",init,{width:"28px",height:"28px",flexShrink:"0",background:th.av,borderRadius:"8px",
+    display:"grid",placeItems:"center",overflow:"hidden"});
+  if (/^data:image\/(png|jpe?g|webp|gif);base64,|^http:\/\/127\.0\.0\.1:50888\/ultra-pfp\?t=\d+$/.test(UB_PFP_URL)) {
+    const img = part("img","",{width:"28px",height:"28px",objectFit:"cover"});
+    img.alt = "";
+    img.onerror = () => {av.textContent = init;};
+    img.src = UB_PFP_URL;
+    av.replaceChildren(img);
+  }
+  const text = part("div","",{minWidth:"0"});
+  text.append(part("strong",name,{fontSize:"13px",marginRight:"7px",color:"#f3f4f6"}),
+    part("span",badge,{background:th.pill,color:th.pfg,fontSize:"10px",fontWeight:"700",padding:"2px 7px",borderRadius:"999px"}),
+    part("div","Claude Code Ultra",{fontSize:"10.5px",color:th.sub,marginTop:"3px"}));
+  card.append(av,text);
+  el.replaceChildren(card);
 }
 
 async function saveUltraBanner() {
@@ -2502,7 +2400,7 @@ async function saveUltraBanner() {
 async function removeUltraBanner() {
   const msg = document.getElementById("instMsg");
   const res = await api("/api/ultra-banner/delete", {method: "POST"});
-  msg.className = "status-msg ok"; msg.textContent = res.message;
+  msg.className = "status-msg " + (res.ok ? "ok" : "err"); msg.textContent = res.message;
   UB_PFP_DATA = ""; UB_PFP_URL = "";
   if (document.getElementById("ubPfpName")) document.getElementById("ubPfpName").textContent = "No custom PFP selected (initials fallback)";
   await loadState();
@@ -2602,7 +2500,13 @@ class StudioHandler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(obj).encode("utf-8"), "application/json; charset=utf-8")
 
     def _read_body(self) -> dict:
-        length = min(int(self.headers.get("Content-Length", "0") or 0), 65536)
+        limit = 7 * 1024 * 1024 if urlparse(self.path).path == "/api/ultra-banner/save" else 65536
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            return {}
+        if not 0 <= length <= limit:
+            return {}
         raw = self.rfile.read(length).decode("utf-8", errors="replace") if length else "{}"
         try:
             d = json.loads(raw)

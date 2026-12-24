@@ -2128,7 +2128,7 @@ def main() -> None:
                         "protocolVersion": params.get("protocolVersion") or "2024-11-05",
                         "capabilities": {"tools": {}},
                         "instructions": "Start with adaptive_solve for new tasks. Use efficiency=economy to conserve requests, balanced by default, or deep for parallel alternatives. Check usage.requests for actual provider attempts and orion_usage for session totals. Poll job_id responses with orion_job_status on this server. For code, supply trusted test inputs, expected outputs or a reference. Treat analysis and smoke tests as unverified. For local work use synthesize_program, repair_program, research_evidence, solve_constraints or challenge_cases.",
-                        "serverInfo": {"name": "orion-intelligence", "version": "15.0.0"},
+                        "serverInfo": {"name": "orion-intelligence", "version": "15.1.0"},
                     },
                 }
             )

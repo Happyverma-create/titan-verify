@@ -719,7 +719,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "orion-redteam", "version": "15.0.0"},
+                "serverInfo": {"name": "orion-redteam", "version": "15.1.0"},
             },
         }
     if method in ("notifications/initialized", "notifications/cancelled") or mid is None:

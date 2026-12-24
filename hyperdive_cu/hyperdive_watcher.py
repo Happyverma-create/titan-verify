@@ -141,7 +141,7 @@ class LiveScreenWatcher:
         return buf.getvalue()
 
     def _scan_ocr_smart(self, img: Image.Image) -> List[tuple]:
-        """WarpSpeed 2-pass split-band OCR (~420ms instead of 1150ms): crisp top nav strip + compact 960px body."""
+        """Split-band OCR with a sharper header and a compact body."""
         if self._ocr is None or not getattr(self._ocr, "available", False) or not hasattr(self._ocr, "words"):
             return []
         if img.width >= 1200 and img.height >= 720:
@@ -150,9 +150,9 @@ class LiveScreenWatcher:
             # Pass 1: Single full-width header strip (resized to 1280px max so tabs/nav/URLs stay crisp in 1 call)
             try:
                 hdr = img.crop((0, 0, img.width, header_h))
-                h_scale = 960.0 / float(hdr.width) if hdr.width > 960 else 1.0
+                h_scale = 1280.0 / float(hdr.width) if hdr.width > 1280 else 1.0
                 if h_scale < 1.0:
-                    h_small = hdr.resize((960, max(1, round(hdr.height * h_scale))), Image.Resampling.BILINEAR)
+                    h_small = hdr.resize((1280, max(1, round(hdr.height * h_scale))), Image.Resampling.BILINEAR)
                     h_inv = 1.0 / h_scale
                     for w, lx, ly, rx, by in self._ocr.words(h_small):
                         words.append((w, int(round(lx * h_inv)), int(round(ly * h_inv)), int(round(rx * h_inv)), int(round(by * h_inv))))
@@ -161,12 +161,12 @@ class LiveScreenWatcher:
                         words.append((w, lx, ly, rx, by))
             except Exception:
                 pass
-            # Pass 2: Fast 960px body scan (cuts Tesseract latency ~60% while keeping buttons/links accurate)
+            # Pass 2: Compact 640px body scan
             try:
                 body_img = img.crop((0, header_h, img.width, img.height))
-                scale = 540.0 / float(body_img.width) if body_img.width > 540 else 1.0
+                scale = 640.0 / float(body_img.width) if body_img.width > 640 else 1.0
                 if scale < 1.0:
-                    small = body_img.resize((540, max(1, round(body_img.height * scale))), Image.Resampling.BILINEAR)
+                    small = body_img.resize((640, max(1, round(body_img.height * scale))), Image.Resampling.BILINEAR)
                     inv = 1.0 / scale
                     for w, lx, ly, rx, by in self._ocr.words(small):
                         words.append((w, int(round(lx * inv)), header_h + int(round(ly * inv)), int(round(rx * inv)), header_h + int(round(by * inv))))

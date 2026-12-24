@@ -2087,7 +2087,7 @@
     ];
     m.innerHTML = `<div class="ocp-box">
       <div class="ocp-top">
-        <div><strong style="font-size:17px">${cfg.name || "Account"} — ${cfg.badge || "Ultra subscriber"}</strong> <span style="font-size:12px;color:#9fa1a8;margin-left:8px">Active Plan: Ultra</span></div>
+        <div><strong class="ou-heading" style="font-size:17px"></strong> <span style="font-size:12px;color:#9fa1a8;margin-left:8px">Active Plan: Ultra</span></div>
         <button class="ocp-close" type="button">Close</button>
       </div>
       <div class="ocp-grid">${plans.map(p => `
@@ -2100,84 +2100,157 @@
           <ul class="ocp-list">${p.items.map(it => `<li>${it}</li>`).join("")}</ul>
         </div>`).join("")}</div>
     </div>`;
+    m.querySelector(".ou-heading").textContent = cfg.name + " — " + cfg.badge;
     m.querySelector(".ocp-close").addEventListener("click", () => m.classList.remove("open"));
     document.body.appendChild(m);
     requestAnimationFrame(() => m.classList.add("open"));
   }
 
-  function findSettingsAnchor() {
-    const nodes = Array.from(document.querySelectorAll("button, a, div, span"));
-    return nodes.find(el => {
-      const t = (el.textContent || "").trim();
-      if (t !== "Settings") return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 20 && r.height > 10 && r.left < 120;
-    }) || null;
+  function anchorBox() {
+    let best = null;
+    for (const el of document.querySelectorAll('button,a,[role="button"],[aria-label="Settings"],span,div')) {
+      if (el.children.length > 5) continue;
+      const label = el.getAttribute('aria-label') || el.textContent || '';
+      if (label.trim() !== "Settings") continue;
+      const target = el.closest('button,a,[role="button"]') || el;
+      const box = target.getBoundingClientRect();
+      if (box.top < innerHeight * .48 || box.left > 110 || box.height < 10 ||
+          box.top >= innerHeight || box.width < 16 || box.height > 100) continue;
+      for (let p = target.parentElement; p && p !== document.body; p = p.parentElement) {
+        const r = p.getBoundingClientRect();
+        if (r.width >= 160 && r.width <= 420 && r.height >= 220 && r.left >= -1 && r.left < 64) {
+          if (!best || box.top > best.top) best = {left: r.left, width: r.width, top: box.top};
+          break;
+        }
+      }
+    }
+    return best;
+  }
+
+  function make(tag, className, text) {
+    const el = document.createElement(tag);
+    el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
   }
 
   function renderBanner() {
-    const existing = document.getElementById(BANNER_ID);
+    if (!document.body) return;
+    let card = document.getElementById(BANNER_ID);
     if (!cfg.enabled || !cfg.name) {
-      if (existing) existing.remove();
+      card?.remove();
+      document.getElementById(MODAL_ID)?.remove();
+      return;
+    }
+    const pos = anchorBox();
+    if (!pos) {
+      if (card) card.style.display = "none";
       return;
     }
     injectStyle();
-    const th = THEMES[cfg.theme || "default"] || THEMES.default;
-    const init = cfg.name.split(/\s+/).map(w => w[0] || "").join("").slice(0, 2).toUpperCase() || "U";
-    const av = cfg.pfp_url
-      ? `<img class="ou-av" src="${cfg.pfp_url}" alt="" onerror="this.outerHTML='<div class=\\'ou-av\\' style=\\'background:${th.av}\\'>${init}</div>'">`
-      : `<div class="ou-av" style="background:${th.av}">${init}</div>`;
-    const html = `
-      ${av}
-      <div class="ou-meta">
-        <div class="ou-row">
-          <span class="ou-name" title="${cfg.name}">${cfg.name}</span>
-          <span class="ou-pill" style="background:${th.pill};color:${th.pfg}">${cfg.badge || "Ultra subscriber"}</span>
-        </div>
-        <div class="ou-sub" style="color:${th.sub}">Claude Code Ultra</div>
-      </div>`;
-    const sig = `${cfg.name}|${cfg.badge}|${cfg.theme || "default"}|${cfg.pfp_url || ""}`;
-    if (existing) {
-      existing.style.background = th.bg;
-      existing.style.border = `1px solid ${th.bd}`;
-      if (existing.dataset.key !== sig) {
-        existing.innerHTML = html;
-        existing.dataset.key = sig;
-      }
-      return;
-    }
-    const card = document.createElement("div");
-    card.id = BANNER_ID;
-    card.dataset.key = sig;
-    card.style.background = th.bg;
-    card.style.border = `1px solid ${th.bd}`;
-    card.innerHTML = html;
-    card.addEventListener("click", openPlansModal);
-
-    const anchor = findSettingsAnchor();
-    if (anchor && anchor.parentElement) {
-      const target = anchor.closest("button, a") || anchor;
-      target.parentElement.insertBefore(card, target);
-    } else {
-      card.style.position = "fixed";
-      card.style.left = "10px";
-      card.style.bottom = "46px";
-      card.style.width = "215px";
-      card.style.zIndex = "9999";
+    if (!card || card.dataset.owner !== "mccarthy") {
+      card?.remove();
+      card = make("button", "ou-profile");
+      card.type = "button";
+      card.id = BANNER_ID;
+      card.dataset.owner = "mccarthy";
+      card.addEventListener("click", openPlansModal);
       document.body.appendChild(card);
     }
+    // Use viewport coordinates so a clipped, virtualized Settings row cannot hide the card.
+    Object.assign(card.style, {
+      display:"flex", position:"fixed", margin:"0", boxSizing:"border-box", textAlign:"left",
+      left:Math.round(pos.left + 10)+"px", width:Math.round(pos.width - 20)+"px",
+      bottom:Math.round(innerHeight - pos.top + 8)+"px", zIndex:"9999", maxWidth:"none",
+      height:"auto", minHeight:"52px", lineHeight:"1.3"
+    });
+    if (card.dataset.revision === String(revision)) return;
+    const th = THEMES[cfg.theme] || THEMES.default;
+    const initials = cfg.name.split(/\s+/).map(w => w[0] || "").join("").slice(0,2).toUpperCase();
+    const avatar = make("div","ou-av",initials);
+    avatar.style.background = th.av;
+    if (cfg.pfp_url) {
+      const img = make("img","ou-av");
+      img.alt = "";
+      img.addEventListener("error", () => { avatar.textContent = initials; }, {once:true});
+      avatar.replaceChildren(img);
+      img.src = cfg.pfp_url;
+    }
+    const meta = make("div","ou-meta");
+    const row = make("div","ou-row");
+    const name = make("span","ou-name",cfg.name);
+    name.title = cfg.name;
+    const badge = make("span","ou-pill",cfg.badge);
+    Object.assign(badge.style,{background:th.pill,color:th.pfg,maxWidth:"100%",boxSizing:"border-box",
+                              overflow:"hidden",textOverflow:"ellipsis"});
+    const sub = make("div","ou-sub","Claude Code Ultra");
+    sub.style.color = th.sub;
+    row.append(name,badge);
+    meta.append(row,sub);
+    card.style.background = th.bg;
+    card.style.border = "1px solid "+th.bd;
+    card.replaceChildren(avatar,meta);
+    card.dataset.revision = String(revision);
+    window.dispatchEvent(new Event("resize"));
   }
 
+  let queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; renderBanner(); });
+  }
+
+  let localImage = "";
+  let changeStamp = "";
+  let revision = 0;
+  function update(raw, fromPlugin = false) {
+    if (!raw || typeof raw.enabled !== "boolean") return;
+    if (fromPlugin && typeof raw.avatar === "string" &&
+        /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(raw.avatar)) localImage = raw.avatar;
+    if (!raw.enabled) localImage = "";
+    const url = typeof raw.pfp_url === "string" &&
+      /^http:\/\/127\.0\.0\.1:50888\/ultra-pfp(?:\?t=\d+)?$/.test(raw.pfp_url) ? raw.pfp_url : "";
+    if (!fromPlugin && changeStamp && raw.updated_at !== changeStamp) localImage = "";
+    changeStamp = raw.updated_at || "";
+    const next = {
+      enabled: raw.enabled, name: String(raw.name || "").trim().slice(0,120),
+      badge: String(raw.badge || "Ultra subscriber").slice(0,80),
+      theme: Object.prototype.hasOwnProperty.call(THEMES,raw.theme) ? raw.theme : "default",
+      pfp_url: localImage || url
+    };
+    if (Object.keys(next).some(k => cfg[k] !== next[k])) { cfg = next; revision++; }
+    schedule();
+  }
+  const sharedKey = Symbol.for("mccarthy.ultra.v15");
+  const saved = /* PROFILE_SEED */ null;
+  if (window[sharedKey]) {
+    if (saved) window[sharedKey](saved,true);
+    return;
+  }
+  window[sharedKey] = update;
+  if (saved) update(saved,true);
+  let busy = false;
   async function poll() {
+    if (busy) return;
+    busy = true;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(),2500);
     try {
-      const r = await fetch(URL, { cache: "no-store" });
-      if (r.ok) cfg = await r.json();
-    } catch (_) {}
-    renderBanner();
+      const r = await fetch(URL,{cache:"no-store",signal:controller.signal});
+      if (r.ok) update(await r.json());
+    } catch (_) {
+      // The installed profile stays visible through offline starts and bridge restarts.
+    } finally {
+      clearTimeout(timer);
+      busy = false;
+      schedule();
+    }
   }
-
-  setTimeout(poll, 700);
-  setInterval(poll, 4000);
+  window.addEventListener("resize",schedule);
+  window.addEventListener("focus",schedule);
+  setTimeout(poll,250);
+  setInterval(poll,4000);
 })();
 /* ORION_ULTRA_BANNER_END */
 
